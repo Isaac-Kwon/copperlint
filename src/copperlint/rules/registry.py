@@ -12,7 +12,8 @@ from typing import Any, Final
 
 import yaml
 
-from copperlint.rules.base import ParamValue, Rule
+from copperlint.rules.base import CopperShapingRule, ParamValue, Rule
+from copperlint.rules.copper_terms import TERM_RULE_IDS
 from copperlint.rules.params import ParamOverrides, overrides_tag, parse_param_overrides, validate_overrides
 from copperlint.rules.weights import PRIORITY_WEIGHTS, UnitScale
 
@@ -45,6 +46,8 @@ class Registry:
             raise RegistryError(f"{rule.id}: SOFT rule needs a default priority")
         if rule.tier == "HARD" and rule.default_priority is not None:
             raise RegistryError(f"{rule.id}: HARD rule has no priority")
+        if isinstance(rule, CopperShapingRule) and rule.id not in TERM_RULE_IDS:
+            raise RegistryError(f"{rule.id}: declares copper terms but has no row in the I-9 table")
         self._rules[rule.id] = rule
         return rule
 
@@ -62,6 +65,10 @@ class Registry:
 
     def ids(self) -> tuple[str, ...]:
         return tuple(sorted(self._rules))
+
+    def copper_rules(self) -> tuple[CopperShapingRule, ...]:
+        """Rules that declare router terms, by id. Empty until a rule implements ``copper_terms``."""
+        return tuple(r for r in self.rules() if isinstance(r, CopperShapingRule))
 
 
 REGISTRY: Final = Registry()

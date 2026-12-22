@@ -51,6 +51,21 @@ def default_parts(n_caps: int = 12) -> dict[str, JsonDict]:
     return parts
 
 
+def small_map_body(ref: str) -> JsonDict:
+    """A 3 x 2 map at 0.5 mm: predicted, exact, HARD up, HARD down and an off cell."""
+    return {
+        "schema": "copperlint/placement-map@0", "map_version": 0, "state_hash": "sha256:" + "a" * 64,
+        "ref": ref, "row": 0, "pose": {"x": 1_000_000, "y": 500_000, "rot": 90_000, "side": 0}, "rot": 90_000,
+        "origin": [10_000_000, 20_000_000], "pitch_nm": 500_000, "pitch_raised_from": None,
+        "i0": 22, "j0": 40, "nx": 3, "ny": 2,
+        "state": [2, 3, 2, 3, 1, 0], "dc": [0, 0, 1, 0, 0, 0], "dm": [0, 0, 5_000, 0, 0, 0],
+        "ds": [4_000, -2_000, 0, 1_000, 0, 0], "dh": [0] * 6, "colour": [6, 1, -1, 5, 4, 4],
+        "hard_down": [], "here": 1, "clip": 4_000,
+        "exact": [{"cell": 1, "why": [["PROX-DECAP", -2_000]]}, {"cell": 3, "why": []}],
+        "not_repriced": ["ROUTE-X"], "spent_predict": 4, "spent_exact": 2, "hard_drift": 0, "soft_gap_max": 0,
+    }  # fmt: skip
+
+
 class FakeBoard:
     def __init__(
         self, spec: SessionSpec, ctx: SessionContext, parts: dict[str, JsonDict] | None = None
@@ -63,6 +78,9 @@ class FakeBoard:
         self.pending_bulk: JsonDict | None = None
         self.placer_calls: list[tuple[str | None, int, str, float | None]] = []
         self.cancelled: list[str] = []
+        self.variant_runs: list[tuple[JsonDict, str]] = []
+        self.map_calls: list[tuple[JsonDict, str]] = []
+        self.map_body: JsonDict | None = None
         self.job_script: list[JsonDict] = []
         """Views get_job sees in turn (the last one stays); empty: the fixed done DRC job."""
         self.job_reads = 0
@@ -737,6 +755,32 @@ class FakeBoard:
 
     def propose_assembly(self, args: Mapping[str, Any], actor: str, should_yield: Any = None) -> JsonDict:
         return {"session": self.sid, "plan_hash_after": "sha256:" + "0" * 64, "written": False}
+
+    def placement_map(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        self.map_calls.append((dict(args), actor))
+        if args.get("ref") == "LOCKED":
+            raise ServiceError("locked", "LOCKED is locked, so it has no map")
+        return {"session": self.sid, **(self.map_body or small_map_body(str(args["ref"])))}
+
+    def variants_run(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        self.variant_runs.append((dict(args), actor))
+        return {"session": self.sid, "kind": "variants_run", "scope": args.get("scope", "board"),
+                "job": "job-9", "applied": False}  # fmt: skip
+
+    def variants_route(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        raise ServiceError("not_implemented", "the fake board has no variants")
+
+    def variants_route_doc(self, scope: str, vid: str) -> JsonDict:
+        raise ServiceError("not_implemented", "the fake board has no variants")
+
+    def variants_svg(self, scope: str, vid: str, opts: Mapping[str, Any]) -> str:
+        raise ServiceError("not_implemented", "the fake board has no variants")
+
+    def variants_preview(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        raise ServiceError("not_implemented", "the fake board has no variants")
+
+    def variants_pick(self, args: Mapping[str, Any], actor: str, login: str | None = None) -> JsonDict:
+        raise ServiceError("not_implemented", "the fake board has no variants")
 
     def set_assembly_review(self, state: str, by: str, actor: str) -> JsonDict:
         raise ServiceError("no_plan", "the fake board has no assembly plan")

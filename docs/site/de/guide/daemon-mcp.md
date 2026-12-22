@@ -1,5 +1,5 @@
 ---
-translates: d1e4a2b2d844
+translates: 17cde28f49a0
 ---
 
 # Daemon und MCP für Coding-Agenten
@@ -173,6 +173,19 @@ Die Planungs-Tools gehören zum [Planner-Agenten](planner.md): `get_planner_cont
 offenen Fragen, und `propose_intent` schreibt belegte Einträge mit `status: proposed`, die das Lint-Ergebnis nicht ändern, bis
 eine Person sie freigibt. `get_project_docs`, `get_netgraph` und `propose_assembly` dienen dazu, den Montageplan eines großen
 Boards zu erstellen; siehe [Ein großes Board planen](planning.md).
+
+## Varianten und Farbkarte
+
+`run_placer` mit `variants` (2 bis 8) erzeugt so viele Platzierungskandidaten für die Platine oder, mit dem Bereich
+`cluster`, für eine Gruppe. Nichts wird angewendet. Gelesen werden sie mit `get_assembly` und `kind: variants`: zuerst die
+Rangtabelle, dann die Verschiebungen jedes Kandidaten seitenweise. Die Person vergleicht und wählt im Fenster (siehe
+[Platzierungsvarianten](variants.md)). Ein Agent wählt nicht und sendet die Verschiebungen eines Kandidaten nicht über `apply_actions`. Er kann Kandidaten
+starten, auflisten und zeigen und die Person auf das Fenster verweisen, wo nur die Person wählt. Routing-Vorschauen laufen auf
+einer Kopie und werden nie angewendet.
+
+Die Farbkarte **Where can it go?** ist eine Fensterfunktion, eine lesende Frage an den Daemon zu einem Bauteil. Sie
+bewegt nichts. Ein Agent kann dieselbe Frage mit `get_placement_map` (Platzierer-Profil) stellen. Siehe
+[Eine Gruppe von Hand platzieren](hand.md#where-can-it-go).
 
 ## Prompts und Skills
 

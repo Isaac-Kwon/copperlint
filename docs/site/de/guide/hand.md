@@ -1,5 +1,5 @@
 ---
-translates: 75703f8a0a19
+translates: a149de0ae1fd
 ---
 
 # Eine Gruppe von Hand platzieren
@@ -87,6 +87,26 @@ abgelehnt. Das Fenster liest dann das Board neu und bietet den Entwurf als Posit
 einer Liste der Änderungen, deren Bauteile sich bewegt haben. Verschobene Bauteile werden held, wie beim Verschieben in
 KiCad. Bei wartendem Entwurf fragt das Öffnen einer anderen Gruppe oder das Verlassen des Tabs, ob angewendet, verworfen
 oder geblieben werden soll.
+
+<a id="where-can-it-go"></a>
+
+## Where can it go?
+
+Wählen Sie in der Gruppenansicht genau ein Bauteil und drücken Sie **Where can it go?**. Das Raster um das Bauteil wird
+danach gefärbt, wie sich die Lint-Bewertung änderte, stünde das Bauteil dort. Es ist nur lesend: Nichts bewegt sich, und
+die Karte ist keine Wahl. Ein Klick auf eine Zelle setzt das Bauteil in Ihrem Entwurf dorthin, und Apply prüft es wie
+gewohnt.
+
+- Kalte Farben (blau) sind besser als die jetzige Position, warme (orange) schlechter. Eine ungefüllte Zelle heißt keine
+  Änderung. Die Legende zeigt die Skala und die SOFT-Änderung an den Enden.
+- **Verified**-Zellen (kräftig, mit Rand) wurden mit dem vollen Lint bewertet. **Predicted**-Zellen (blass) sind schnelle
+  Schätzungen. Der Tooltip sagt, welche es ist, mit der Änderung von HARD und SOFT.
+- Eine **schraffierte** Zelle würde HARD erhöhen, Hand würde sie also ablehnen. Ein kleines Häkchen heißt, dass HARD
+  sinken würde.
+- **Copper not re-priced** listet Regeln, die Leiterbahnen lesen. Kupfer bewegt sich nicht mit dem Bauteil, daher lässt
+  die Karte diese Regeln weg, statt zu raten.
+- Ändern sich Platine oder Entwurf, verblasst die Karte und sagt es. **Refresh** erzeugt sie neu; sie läuft nie von
+  selbst erneut.
 
 ## Hilfe von copperlint
 

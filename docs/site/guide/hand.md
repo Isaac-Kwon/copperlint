@@ -78,6 +78,21 @@ draft again as positions on the new board, listing the changes whose parts moved
 when you move them in KiCad. With a draft waiting, opening another group or leaving the tab asks whether to apply,
 discard or stay.
 
+## Where can it go?
+
+Pick exactly one part in the group view and press **Where can it go?**. The grid around the part is coloured by how the
+lint score would change if the part stood there. It is read only: nothing moves, and the map is not a pick. Click a
+cell to take the part there in your draft, and Apply checks it as usual.
+
+- Cool colours (blue) are better than where the part is now, warm colours (orange) are worse. An unfilled cell means no
+  change. The legend shows the scale and the SOFT change at the ends.
+- **Verified** cells (solid, with an outline) were scored with the full lint. **Predicted** cells (faint) are quick
+  estimates. The tooltip says which one a cell is, with the HARD and SOFT change.
+- A **hatched** cell would raise HARD, so Hand would refuse it. A small check mark means it would lower HARD.
+- **Copper not re-priced** lists rules that read tracks. Copper does not move with the part, so the map leaves those
+  rules out instead of guessing.
+- If the board or the draft changes, the map fades and says so. **Refresh** makes it again; it never reruns by itself.
+
 ## Help from copperlint
 
 Both buttons work on request only, with no AI call, and put their result in the draft, not on the board.

@@ -109,7 +109,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Lint report. Summary: by_rule (rules with findings), clean_rules (found nothing), inactive_rules (could not run), unjudged (parts a rule skipped). Violations fixable first, 6000 chars a page: follow page.next_cursor. Filters: tier, rule, refs, priority, actionable_only; since_hash adds new/resolved/changed. stale_routing: routing findings on parts moved since open (still counted). group_fixes (first page): one action set per rule whose findings repeat one fix, for apply_actions. view=\"summary\": under 1 kB (counts by tier and rule, outline-finding parts, top 10 parts); use it first on a big board. A cursor takes no other argument. violation: <id> alone (since_hash: did it exist there) gives that finding in full (ids, nets, pins) with its fixes; apply_fix takes the fix index, a fix with group moves its parts together (actions).",
+    "description": "Lint report. Summary: by_rule (rules with findings), clean_rules (found nothing), inactive_rules (could not run), unjudged (parts a rule skipped). Fixable violations first, 6000 chars a page: follow page.next_cursor. Filters: tier, rule, refs, priority, actionable_only; since_hash adds new/resolved/changed. stale_routing: routing findings on parts moved since open. group_fixes (first page): one action set per rule whose findings repeat one fix, for apply_actions. view=\"summary\": under 1 kB (counts by tier and rule, outline-finding parts, top 10 parts); use it first on a big board. A cursor takes no other argument. violation: <id> alone (since_hash: did it exist there) gives that finding in full (ids, nets, pins) with its fixes; apply_fix takes the fix index (a fix with group moves its parts together).",
     "inputSchema": {
       "$defs": {
         "cursor": {
@@ -329,6 +329,86 @@
       "type": "object"
     },
     "name": "get_pins"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Read only: how the lint key changes if one part's origin moves to each grid point near it. rows: one char per cell. Pick a cell, then apply_actions (preview first). Locked parts: no map.",
+    "inputSchema": {
+      "$defs": {
+        "ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "ref"
+          ]
+        },
+        {
+          "required": [
+            "id"
+          ]
+        }
+      ],
+      "properties": {
+        "best": {
+          "default": 5,
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "exact_cells": {
+          "default": 8,
+          "maximum": 16,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "pitch_mm": {
+          "default": 0.5,
+          "enum": [
+            0.25,
+            0.5,
+            1,
+            2
+          ]
+        },
+        "radius_mm": {
+          "default": 8,
+          "maximum": 25,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "ref": {
+          "$ref": "#/$defs/ref"
+        },
+        "rot_deg": {
+          "enum": [
+            0,
+            90,
+            180,
+            270
+          ]
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_placement_map"
   },
   {
     "annotations": {
@@ -759,7 +839,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Placer job (wait: get_job wait_s; stop: cancel_job), one undoable step. scratch: first placement; improve: lower the cost; no mode: scratch when over half the movable parts lie off the outline or get_flow says found_placement: ignore, else improve (mode_reason). time_cap_s (default 120): the best so far is applied (time_capped). scope (refs, cluster ids or one cluster) places only those; slack plan keeps the plan's room. Locked, held and routed parts stay.",
+    "description": "Placer job (wait: get_job wait_s; stop: cancel_job), one undoable step. scratch: first placement; improve: lower the cost; no mode: scratch when over half the movable parts lie off the outline or get_flow says found_placement: ignore, else improve (mode_reason). time_cap_s (default 120): the best so far is applied (time_capped). scope (refs, cluster ids or one cluster) places only those; slack plan keeps the plan's room. Locked, held and routed parts stay. variants n: n placement candidates (no scope or one cluster) for a person to compare and pick in the window; nothing is applied; read them with get_assembly kind variants.",
     "inputSchema": {
       "$defs": {
         "cid": {
@@ -870,6 +950,11 @@
           "default": 120,
           "maximum": 600,
           "minimum": 1,
+          "type": "integer"
+        },
+        "variants": {
+          "maximum": 8,
+          "minimum": 2,
           "type": "integer"
         }
       },
@@ -1181,7 +1266,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "What the board needs from a planner. kind: parts (groups of up to 12 refs, or all with full_refs; stored datasheets, fetch policy); suggestions (proposer drafts not in the intent; refs: full entries; sections filters); unknowns (what rules could not judge or did not run); kinds (limit params and CON-* fields you may set); document (doc + pages {from,to} or find); verify (intent citations against stored documents; refs filters); fetch (refused: off).",
+    "description": "What a planner needs. kind: parts (groups of up to 12 refs, or all with full_refs; stored datasheets, fetch policy); suggestions (proposer drafts not in the intent; refs: full entries); unknowns (what rules could not judge); kinds (limit params and CON-* fields you may set); document (doc + pages {from,to} or find); verify (intent citations against stored documents; refs filters); fetch (refused: off).",
     "inputSchema": {
       "$defs": {
         "cursor": {
@@ -1359,7 +1444,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "The assembly plan (staged placement for large boards). kind: card (the current step and its answers, at most 1.5 kB), summary, plan (clusters with label and first member refs, paged), cluster (members {ref, sid, tie, via, slack_mm}, paged; ids: full ids), proposal (the unwritten draft as plan rows, with a diff), ties (the proposer's schematic ties, paged), tree (plan and parts as one tree, loose parts by sheet; works without a plan), hand (hand groups).",
+    "description": "The assembly plan (staged placement for large boards). kind: card (current step, default), summary, plan, cluster (members), proposal (unwritten draft, with a diff), ties, tree (plan and parts; works without a plan), hand, variants (placement candidates; cursor = a variant id pages its moves). plan, cluster and ties are paged. ids: full ids.",
     "inputSchema": {
       "$defs": {
         "clusterId": {
@@ -1413,7 +1498,8 @@
             "proposal",
             "ties",
             "tree",
-            "hand"
+            "hand",
+            "variants"
           ]
         },
         "session": {
@@ -1565,7 +1651,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Create or edit the assembly plan. start 'planner': your grouping (plan); fill (default) forms leaves of decaps, regulator and dedicated-pin parts inside each group, 'graph' also graph dependents; parts no group names stay unassigned. start 'proposal': the automatic draft; 'sheets': a group per schematic sheet; 'empty'. Replacing needs replace + expected_doc_hash. Groups of a person are kept and ops may not change them unless override_person (only if asked). placement: person_only. auto_seed: seed leaves. check: warnings. ops (up to 200): all-or-nothing, valid after the last op; results per op, even on failure. expected_plan_hash guards the plan, expected_doc_hash every field. review: skipped only.",
+    "description": "Create or edit the assembly plan. start 'planner': your grouping (plan); fill (default) forms leaves of decaps, regulator and dedicated-pin parts inside each group, 'graph' also graph dependents; parts no group names stay unassigned. start 'proposal': the automatic draft; 'sheets': a group per schematic sheet; 'empty'. Replacing needs replace + expected_doc_hash. A person's groups are kept; ops may not change them unless override_person (only if asked). placement: person_only. auto_seed: seed leaves. check: warnings. ops (up to 200): all-or-nothing, results per op, even on failure. expected_plan_hash guards the plan, expected_doc_hash every field. review: skipped only.",
     "inputSchema": {
       "$defs": {
         "asmDomain": {

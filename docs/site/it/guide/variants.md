@@ -1,0 +1,78 @@
+---
+translates: e013ba4166d2
+---
+
+# Varianti di piazzamento
+
+Una sola esecuzione dà un solo piazzamento. Se vuoi scegliere, copperlint può produrre più candidati per tutta la scheda
+o per un gruppo di parti (un sottocircuito), ordinarli e mostrarli affiancati. Confronti e scegli tu. Nulla si muove
+finché non premi **Apply**.
+
+I candidati e la mappa a colori sono anteprime. Sono calcolati su copie e disegnati come fantasmi sull'immagine della
+scheda. Solo una persona applica un candidato, nella finestra. Un agente può avviare un insieme e leggerlo, ma non può
+sceglierne uno.
+
+## Creare un insieme
+
+Apri la scheda **Variants**. In alto scrivi lo **Scope** (`board`, oppure l'id di un gruppo) e il numero di
+**Candidates** (da 2 a 8), poi premi **Run candidates**. La scheda non cambia mentre i candidati vengono creati. Un agente
+può chiedere lo stesso con `run_placer` e l'argomento `variants`, e leggere il risultato con `get_assembly`
+(`kind: variants`); l'insieme compare anche in questa scheda.
+
+Gli stessi input danno gli stessi candidati, quindi un insieme si può rifare con lo stesso risultato.
+
+## Leggere la tabella
+
+Ogni riga è un candidato: **Rank**, **Name**, **Strategy**, HARD, SOFT, **Moved** (parti), **Open (coarse)** e, per i
+candidati instradati, **Routed** (completamento), **Vias** e **Open**. Un clic su una colonna ordina per quella.
+
+L'ordine mette prima chi ha meno violazioni HARD, poi la loro entità, poi il conteggio approssimato dei collegamenti
+aperti, poi SOFT. Il conteggio approssimato è una stima. Un candidato instradato su una copia viene riordinato tra gli
+instradati in base al lint di quella copia. Le altre colonne, come la dispersione, servono solo alla lettura. Un
+candidato che non è terminato mostra **failed** e non si può scegliere.
+
+## Confrontarne due
+
+Due immagini, **A** e **B**, stanno affiancate con lo stesso zoom e si muovono insieme. Seleziona una riga per A e premi
+**Space** per mettere un'altra riga in B. **X** le scambia. Sotto ogni immagine ci sono i suoi numeri: completamento,
+via e collegamenti aperti, oppure "Coarse only".
+
+Interruttori per le immagini:
+
+- **Ghost tracks (T)**: le piste di una copia instradata, in tratto tenue.
+- **Heat tiles (C)**: dove il cablaggio sarebbe affollato.
+- **Open links (N)**: i collegamenti ancora non instradati.
+- **Differences (D)**: le parti spostate rispetto alla scheda.
+
+**Route fully (R)** instrada il candidato scelto su una copia, così la sua immagine mostra piste vere. L'instradamento è
+solo un'anteprima: le piste non vengono mai applicate alla tua scheda e la copia non resta accanto ad essa. La copia è fatta dalla scheda così com'è ora nella tua sessione, quindi contano gli spostamenti e le piste non salvati.
+
+## Tasti
+
+Su e Giù, oppure J e K, scelgono una riga. Da 1 a 9 saltano a una riga. Space imposta B, X scambia, T, C, N e D sono gli
+interruttori sopra, R instrada, Invio mostra l'anteprima, Esc la scarta. I tasti funzionano quando il pannello ha il
+focus e ogni tasto ha anche un pulsante.
+
+## Anteprima, poi Apply
+
+**Invio** (o il pulsante **Preview**) mostra il candidato come fantasmi e il numero di HARD prima e dopo. Poi:
+
+- **Apply** porta tutti gli spostamenti sulla scheda come un solo passo. In KiCad **Ctrl+Z** annulla l'intero passo.
+  Funziona solo sulla scheda per cui il candidato è stato creato.
+- **Discard** scarta l'anteprima.
+
+copperlint rifiuta la scelta, senza cambiare nulla, quando:
+
+- farebbe salire il numero di HARD, o il controllo del commit la annullerebbe;
+- una delle sue parti è bloccata, trattenuta o in un gruppo manuale, perché la scelta è tutto o niente;
+- la scheda o il piano sono cambiati dopo la creazione dell'insieme (le righe diventano grigie e la scheda dice di
+  rifare l'esecuzione).
+
+Offline la scelta va nella copia separata e mai nel file della scheda.
+
+## Vedi anche
+
+- La [scheda Plan](plan-tab.md) e l'[assemblaggio a stadi](assembly.md), dove i gruppi vengono preparati e piazzati.
+- [Piazzare un gruppo a mano](hand.md), con la mappa a colori **Where can it go?**.
+- [Dove interviene una persona](human-loop.md) per le altre anteprime e la regola di Apply.
+- [Daemon e MCP](daemon-mcp.md) per il lato agente.

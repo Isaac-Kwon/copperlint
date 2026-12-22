@@ -43,6 +43,8 @@ invent requirements: you move parts until the report is better, in small undoabl
 4. **Preview.** Pass a fix entry (or a `group_fixes` entry) unchanged to `apply_actions {actions, dry_run: true}`;
    a dry run changes nothing. Fix entries marked `executable: false` are not actions. Read `delta`, `improves`, `would_raise_hard`, `legalise_failed_refs`
    and the `violations.new` list: a step that fixes one finding and creates three is not progress.
+   Before a manual move, `get_placement_map {ref}` shows how the key changes for each grid point near that part (read only;
+   a cell is only an input: preview it as a move; copper is not re-priced, see `not_repriced`; locked parts have no map).
 5. **Apply.** `apply_actions {actions, expected_state_hash}` with the hash from your last read. On
    `stale_state` re-read; do not retry with the new hash blindly. `applied: false` means nothing changed.
    Parts that belong together (a crystal and its load caps, one IC's decaps) go in one call.
@@ -58,6 +60,15 @@ invent requirements: you move parts until the report is better, in small undoabl
 - the step budget is spent (50 per transaction, 1000 per session), or the engineer says stop.
 
 Do not chase the last fraction of SOFT cost, and do not trade a HARD finding for a SOFT gain.
+
+## Placement variants
+
+`run_placer {variants: n}` (n from 2 to 8; the whole board, or one `scope: {cluster}`) runs n candidate
+placements. Use it when the person asks for options or two approaches score about the same; not for routine fixes.
+- Read them with `get_assembly {kind: "variants"}`: a rank table, then each candidate's moves (paged). Show the
+  person the choices in a few lines each, with the score and the trade-off.
+- Nothing is applied. You never pick a variant, never apply its moves and never call one the best as if it were
+  chosen. Only the person picks, in the copperlint window; say so and wait.
 
 ## Common traps
 

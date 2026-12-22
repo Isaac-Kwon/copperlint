@@ -19,7 +19,16 @@ from typing import Any
 
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import mm_to_nm
-from copperlint.rules.base import FixAction, KeyKind, Param, Priority, RuleContext, Tier, Violation
+from copperlint.rules.base import (
+    FixAction,
+    InstanceKey,
+    KeyKind,
+    Param,
+    Priority,
+    RuleContext,
+    Tier,
+    Violation,
+)
 from copperlint.rules.builtin import _mixed as mx
 from copperlint.rules.builtin import _paths as pp
 from copperlint.rules.builtin._mixed_copper import Seg, coupled_length, net_segments
@@ -59,6 +68,17 @@ def _cost(measured: int, limit: int) -> float:
     return (measured - limit) / (limit if limit > 1_000_000 else 1_000_000)
 
 
+def pair_keys(victim: str, aggressor: str) -> tuple[InstanceKey, ...]:
+    """Instance keys the limits of one (victim, aggressor) pair are resolved with, most specific first."""
+    return (net_key(victim), net_key(aggressor))
+
+
+def band_nm(ctx: RuleContext, keys: Sequence[InstanceKey], w_a: int, w_b: int) -> int:
+    """Capsule diameter below which two segments of widths ``w_a`` and ``w_b`` count as coupled, nm."""
+    k = float(ctx.limit_for("spacing_w", PARAMS, keys).value)
+    return round(2 * k * max(w_a, w_b))
+
+
 def _evaluate(
     static: BoardStatic, placement: Placement, routing: Routing, intent: Mapping[str, Any], ctx: RuleContext
 ) -> tuple[list[Violation], int, int]:
@@ -78,14 +98,14 @@ def _evaluate(
         for an in aggressors:
             if not asegs[an]:
                 continue
-            keys = (net_key(vn), net_key(an))
+            keys = pair_keys(vn, an)
             space = ctx.limit_for("spacing_w", PARAMS, keys)
             lim_ref = ctx.limit_for("max_coupled_mm", PARAMS, keys)
             k = float(space.value)
             limit = mm_to_nm(float(lim_ref.value))
 
-            def diameter(v: Seg, g: Seg, k: float = k) -> int:
-                return round(2 * k * max(v.width, g.width))
+            def diameter(v: Seg, g: Seg, keys: Sequence[InstanceKey] = keys) -> int:
+                return band_nm(ctx, keys, v.width, g.width)
 
             total, first = coupled_length(vsegs[vn], asegs[an], (0,), diameter)
             if total <= limit or first is None:

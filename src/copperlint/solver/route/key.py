@@ -9,6 +9,9 @@ and limits: 0..2^40) give ``None``, as does a result outside int64.
 
 Build a ``Key`` with keywords only (``Key(open=1, tie=5)``): a positional build would shift a field into its
 neighbour without an error. ``from_words`` reads the six kernel words and checks their count.
+
+The formulas: F1 / F2 the dimensionless, saturating hinges (``w`` at and past the limit, 0 a margin away), F3
+the rule cost, F8 cooling, F9 / F10 the G1 sums of one (term, paying net).
 """
 
 from __future__ import annotations
@@ -84,15 +87,20 @@ def _fit(v: int) -> int | None:
 
 
 def f1(w: int, x: int, limit: int, m: int) -> int | None:
-    """At-most hinge: ``w * max(0, x - (limit - m))^2 / m``."""
+    """At-most hinge, dimensionless and saturating: ``w * min(m, max(0, x - (limit - m)))^2 / m^2``.
+
+    0 up to ``limit - m``, rising to ``w`` at ``limit`` and staying there: bounded by the weight, with no unit
+    of the measure. One floor, at ``/ m^2``.
+    """
     if not 0 <= w <= LIM or not _dom(x) or not _dom(limit) or not 1 <= m <= LIM:
         return None
-    d = max(0, x - (limit - m))
-    return _fit(w * d * d // m)
+    d = min(m, max(0, x - (limit - m)))
+    return _fit(w * d * d // (m * m))
 
 
 def f2(w: int, x: int, limit: int, m: int) -> int | None:
-    """At-least hinge: F1 of the negated measure."""
+    """At-least hinge: F1 of the negated measure, ``w * min(m, max(0, (limit + m) - x))^2 / m^2``: ``w`` at
+    and below ``limit``, 0 from ``limit + m`` on."""
     if not _dom(x) or not _dom(limit):
         return None
     return f1(w, -x, -limit, m)

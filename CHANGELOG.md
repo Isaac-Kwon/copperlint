@@ -4,6 +4,17 @@ User-facing changes per release.
 
 ## Unreleased
 
+### Placement variants, colour map and outline speed
+
+- Placement variants: the daemon makes a set of candidate placements for the board or one subcircuit (several strategies and seeds, ranked by lint, with a coarse routing preview for each and a full one for the top few). A person can run, compare and pick them in the window as a single undoable, HARD-gated step; agents may run them with `run_placer` `variants` and read them with `get_assembly` kind `variants`, but never apply one.
+- Window: a Variants tab (Korean: 배치 후보) lists candidates in a sortable table, shows two side by side with ghost tracks, heat tiles, open links and differences, and previews and picks one. A refused pick shows its reason (would raise HARD, locked, held, stale); there is no apply-anyway.
+- Placement colour map: for one part, the change of the lint key if its origin moved to each point of a grid around it (blue better, orange worse, HARD rises marked), predicted from the rules' deltas and the best cells checked by a full evaluation. Read only; copper-dependent rules are listed as not re-priced. New contract `copperlint/placement-map@0` with a schema and an example.
+- Window and hand tab: "Where can it go?" (key M) draws the map around the picked part; a click on a cell places the part there as a drag would, and Esc hides the map. The layer fades and offers Refresh when the board changes.
+- Daemon and MCP: the map is served at POST /s/{sid}/placement-map; agents get a read-only `get_placement_map` tool in the placer profile, with one character per grid cell and the best cells listed. A call prices the 600 nearest cells and the last answer is reused until the board changes. Locked parts have no map.
+- The session log route no longer returns a person's moves or correction answers to a caller that only holds the daemon token; the window still sees them.
+- Faster board-outline distance in the connector-region and fence checks.
+- Docs: new pages for variants and the colour map.
+
 ### Placer pull, route hashes and fanout nets
 
 - Assembly: a layout copy that is already staged no longer holds its ancestors back in the walk.

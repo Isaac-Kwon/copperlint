@@ -1,0 +1,73 @@
+# Placement variants
+
+One run gives one placement. When you want to choose, copperlint can make several candidates for the whole board or for
+one group of parts (a subcircuit), rank them, and show them side by side. You compare and you pick. Nothing moves
+until you press **Apply**.
+
+Candidates and the colour map are previews. They are drawn on copies and as ghosts on the board picture. Only a person
+applies a candidate, in the window. An agent can start a set and read it, but it has no way to pick.
+
+## Make a set
+
+Open the **Variants** tab. At the top, write the **Scope** (`board`, or the id of a group) and the number of
+**Candidates** (2 to 8), then press **Run candidates**. The board does not change while they are made. An agent can ask
+for the same with `run_placer` and its `variants` argument and read the result with `get_assembly` (`kind: variants`);
+the set then shows up in this tab.
+
+The same inputs give the same candidates, so a set can be made again with the same result.
+
+## Read the table
+
+Each row is one candidate: **Rank**, **Name**, **Strategy**, HARD, SOFT, **Moved** (parts), **Open (coarse)** and, for
+candidates that were routed, **Routed** (completion), **Vias** and **Open**. Click a column to sort by it.
+
+The rank puts fewer HARD findings first, then the size of them, then the coarse count of open links, then SOFT. The
+coarse count is an estimate. A candidate that was routed on a copy is ranked again among the routed ones by the lint
+of that copy. Other columns, such as spread, are only for reading. A candidate that did not finish says **failed**, and
+you cannot pick it.
+
+## Compare two
+
+Two pictures, **A** and **B**, sit side by side, with the same zoom and panning together. Select a row for A and press
+**Space** to put another row in B. **X** swaps them. Under each picture are its numbers: routed completion, vias and
+open links, or "Coarse only".
+
+Toggles for the pictures:
+
+- **Ghost tracks (T)**: the tracks of a routed copy, drawn faintly.
+- **Heat tiles (C)**: where wiring would be crowded.
+- **Open links (N)**: the links that are still unrouted.
+- **Differences (D)**: the parts that moved compared with the board.
+
+**Route fully (R)** routes the chosen candidate on a copy so that its picture shows real tracks. Routing is only a
+preview: the tracks are never applied to your board, and the copy is not kept beside it. The copy is made from the
+board as it is now in your session, so unsaved moves and tracks count.
+
+## Keys
+
+Up and Down, or J and K, select a row. 1 to 9 jump to a row. Space sets B, X swaps, T, C, N and D are the toggles above,
+R routes fully, Enter previews, Esc discards the preview. The keys work while the panel has focus, and every key has a
+button.
+
+## Preview, then Apply
+
+**Enter** (or the **Preview** button) shows the candidate as ghosts and the HARD count before and after. Then:
+
+- **Apply** puts every move on the board as one step. In KiCad, **Ctrl+Z** takes the whole step back. It works
+  only on the board that the candidate was made for.
+- **Discard** drops the preview.
+
+copperlint refuses the pick, and changes nothing, when:
+
+- it would raise the HARD count, or the commit check would roll it back;
+- one of its parts is locked, held or in a hand group, because a pick is all or nothing;
+- the board or the plan changed since the set was made (the rows are greyed and the tab says to run it again).
+
+Offline, a pick goes to the separate copy and never to your board file.
+
+## Related
+
+- [The Plan tab](plan-tab.md) and [staged assembly](assembly.md), where groups are staged and placed.
+- [Placing a group by hand](hand.md), including the colour map **Where can it go?**.
+- [Where a person steps in](human-loop.md) for the other previews and the Apply rule.
+- [Daemon and MCP](daemon-mcp.md) for the agent side.

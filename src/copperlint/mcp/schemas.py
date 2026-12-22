@@ -627,14 +627,14 @@ TOOLS: tuple[ToolDef, ...] = (
     ToolDef(
         "get_lint_report",
         "Lint report. Summary: by_rule (rules with findings), clean_rules (found nothing), inactive_rules "
-        "(could not run), unjudged (parts a rule skipped). Violations fixable first, 6000 chars a page: "
+        "(could not run), unjudged (parts a rule skipped). Fixable violations first, 6000 chars a page: "
         "follow page.next_cursor. Filters: tier, rule, refs, priority, actionable_only; since_hash adds "
-        "new/resolved/changed. stale_routing: routing findings on parts moved since open (still counted). "
+        "new/resolved/changed. stale_routing: routing findings on parts moved since open. "
         "group_fixes (first page): one action set per rule whose findings repeat one fix, for "
         'apply_actions. view="summary": under 1 kB (counts by tier and rule, outline-finding parts, top '
         "10 parts); use it first on a big board. A cursor takes no other argument. violation: <id> alone "
         "(since_hash: did it exist there) gives that finding in full (ids, nets, pins) with its fixes; "
-        "apply_fix takes the fix index, a fix with group moves its parts together (actions).",
+        "apply_fix takes the fix index (a fix with group moves its parts together).",
         _in(
             {
                 "view": {"enum": ["full", "summary"], "default": "full"},
@@ -722,6 +722,34 @@ TOOLS: tuple[ToolDef, ...] = (
             },
             ["pins", "page"],
         ),
+    ),
+    ToolDef(
+        "get_placement_map",
+        "Read only: how the lint key changes if one part's origin moves to each grid point near it. rows: "
+        "one char per cell. Pick a cell, then apply_actions (preview first). Locked parts: no map.",
+        _in(
+            {
+                "ref": ref("ref"),
+                "id": {"type": "string", "minLength": 1, "maxLength": 512},
+                "rot_deg": {"enum": [0, 90, 180, 270]},
+                "pitch_mm": {"enum": [0.25, 0.5, 1, 2], "default": 0.5},
+                "radius_mm": {"type": "integer", "minimum": 1, "maximum": 25, "default": 8},
+                "exact_cells": {"type": "integer", "minimum": 0, "maximum": 16, "default": 8},
+                "best": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5},
+            },
+            anyOf=[{"required": ["ref"]}, {"required": ["id"]}],
+        ),
+        _out(
+            {
+                "state_hash": ref("hash"),
+                "ref": _S,
+                "rows": arr(_S),
+                "best": arr({"type": "object"}),
+                "counts": {"type": "object"},
+            },
+            ["state_hash", "ref", "rows", "best", "counts"],
+        ),
+        idempotent=True,
     ),
     ToolDef(
         "get_facts",
@@ -893,7 +921,9 @@ TOOLS: tuple[ToolDef, ...] = (
         "get_flow says found_placement: ignore, else improve (mode_reason). time_cap_s (default 120): the "
         "best so far is applied (time_capped). "
         "scope (refs, cluster ids or one cluster) places only those; slack plan keeps the plan's room. "
-        "Locked, held and routed parts stay.",
+        "Locked, held and routed parts stay. "
+        "variants n: n placement candidates (no scope or one cluster) for a person to compare and pick "
+        "in the window; nothing is applied; read them with get_assembly kind variants.",
         _in(
             {
                 "mode": {"enum": ["scratch", "improve", "readjust"]},
@@ -907,6 +937,7 @@ TOOLS: tuple[ToolDef, ...] = (
                     ]
                 },
                 "slack": {"enum": ["plan", "none"], "default": "plan"},
+                "variants": {"type": "integer", "minimum": 2, "maximum": 8},
                 "patterns": {
                     "enum": ["rigid", "off"],
                     "default": "rigid",
@@ -915,21 +946,29 @@ TOOLS: tuple[ToolDef, ...] = (
                 **_NOTE,
             }
         ),
-        _out(
-            {
-                "job": {"type": "string", "pattern": "^job-[1-9][0-9]*$"},
-                "mode": {"enum": ["scratch", "improve", "readjust"]},
-                "mode_reason": _S,
-                "time_cap_s": _I,
-                "movable": _I,
-                "held": _I,
-                "pending_bulk_change": nullable(_BULK_OUT),
-                "warning": _S,
-                "patterns_held": _STRS,
-                "pattern_notes": _STRS,
-            },
-            ["job", "mode", "mode_reason", "time_cap_s", "movable", "held"],
-        ),
+        {
+            **_out(
+                {
+                    "job": {"type": "string", "pattern": "^job-[1-9][0-9]*$"},
+                    "mode": {"enum": ["scratch", "improve", "readjust"]},
+                    "mode_reason": _S,
+                    "time_cap_s": _I,
+                    "movable": _I,
+                    "held": _I,
+                    "variants": _I,
+                    "pending_bulk_change": nullable(_BULK_OUT),
+                    "warning": _S,
+                    "patterns_held": _STRS,
+                    "pattern_notes": _STRS,
+                },
+                ["job", "movable", "held"],
+            ),
+            # a normal run reports its mode and time cap; a variants run (it carries ``variants``) does not
+            "oneOf": [
+                {"required": ["mode", "mode_reason", "time_cap_s"], "not": {"required": ["variants"]}},
+                {"required": ["variants"]},
+            ],
+        },
         writes=True,
     ),
     ToolDef(
@@ -1076,9 +1115,9 @@ TOOLS: tuple[ToolDef, ...] = (
     ),
     ToolDef(
         "get_planner_context",
-        "What the board needs from a planner. kind: parts (groups of up to 12 refs, or all with full_refs; "
+        "What a planner needs. kind: parts (groups of up to 12 refs, or all with full_refs; "
         "stored datasheets, fetch policy); suggestions (proposer drafts not in the intent; refs: full "
-        "entries; sections filters); unknowns (what rules could not judge or did not run); kinds (limit "
+        "entries); unknowns (what rules could not judge); kinds (limit "
         "params and CON-* fields you may set); document (doc + pages {from,to} or find); verify (intent "
         "citations against stored documents; refs filters); fetch (refused: off).",
         _in(
@@ -1274,15 +1313,24 @@ set_unassigned: members, ok, reason?."""
 TOOLS = TOOLS + (
     ToolDef(
         "get_assembly",
-        "The assembly plan (staged placement for large boards). kind: card (the current step and its "
-        "answers, at most 1.5 kB), summary, plan (clusters with label and first member refs, paged), "
-        "cluster (members {ref, sid, tie, via, slack_mm}, paged; ids: full ids), proposal (the unwritten "
-        "draft as plan rows, with a diff), ties (the proposer's schematic ties, paged), tree (plan and parts "
-        "as one tree, loose parts by sheet; works without a plan), hand (hand groups).",
+        "The assembly plan (staged placement for large boards). kind: card (current step, default), "
+        "summary, plan, cluster (members), proposal (unwritten draft, with a diff), ties, tree (plan and "
+        "parts; works without a plan), hand, variants (placement candidates; cursor = a variant id pages "
+        "its moves). plan, cluster and ties are paged. ids: full ids.",
         _in(
             {
                 "kind": {
-                    "enum": ["card", "summary", "plan", "cluster", "proposal", "ties", "tree", "hand"],
+                    "enum": [
+                        "card",
+                        "summary",
+                        "plan",
+                        "cluster",
+                        "proposal",
+                        "ties",
+                        "tree",
+                        "hand",
+                        "variants",
+                    ],
                     "default": "card",
                 },
                 "cluster": ref("clusterId"),
@@ -1350,16 +1398,14 @@ TOOLS = TOOLS + (
     ),
     ToolDef(
         "propose_assembly",
-        "Create or edit the assembly plan. start 'planner': your grouping (plan); fill (default) "
-        "forms leaves of decaps, regulator and dedicated-pin parts inside each group, 'graph' also "
-        "graph dependents; parts no group names stay unassigned. "
-        "start 'proposal': the automatic draft; 'sheets': a group per schematic sheet; 'empty'. "
-        "Replacing needs replace + expected_doc_hash. Groups of a person are kept and ops may not "
-        "change them unless override_person (only if asked). "
-        "placement: person_only. auto_seed: seed leaves. check: warnings. "
-        "ops (up to 200): all-or-nothing, valid after the last op; results "
-        "per op, even on failure. expected_plan_hash guards the plan, expected_doc_hash every field. "
-        "review: skipped only.",
+        "Create or edit the assembly plan. start 'planner': your grouping (plan); fill (default) forms "
+        "leaves of decaps, regulator and dedicated-pin parts inside each group, 'graph' also graph "
+        "dependents; parts no group names stay unassigned. start 'proposal': the automatic draft; "
+        "'sheets': a group per schematic sheet; 'empty'. Replacing needs replace + expected_doc_hash. "
+        "A person's groups are kept; ops may not change them unless override_person (only if asked). "
+        "placement: person_only. auto_seed: seed leaves. check: warnings. ops (up to 200): "
+        "all-or-nothing, results per op, even on failure. expected_plan_hash guards the plan, "
+        "expected_doc_hash every field. review: skipped only.",
         _in(
             {
                 "start": {"enum": ["proposal", "planner", "empty", "sheets"]},
@@ -1565,6 +1611,7 @@ STAGE_PROFILES: Final[dict[str, tuple[str, ...]]] = {
         "get_components",
         "get_pins",
         "get_facts",
+        "get_placement_map",
         "apply_actions",
         "apply_fix",
         "transaction",

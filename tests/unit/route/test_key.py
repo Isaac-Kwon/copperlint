@@ -71,9 +71,9 @@ def test_key_sum_adds_field_by_field() -> None:
 
 
 def test_formulas_floor_once() -> None:
-    assert f1(65536, 10, 10, 4) == 65536 * 16 // 4
+    assert f1(65536, 10, 10, 4) == 65536
     assert f1(65536, 0, 100, 4) == 0
-    assert f2(3, 7, 10, 2) == 3 * 25 // 2
+    assert f2(3, 7, 10, 2) == 3
     assert f3(65536, 15, 10, 3) == 65536 * 5 // 3
     assert f3(65536, 5, 10, 3) == 0
     assert f8(100, 15) == 93

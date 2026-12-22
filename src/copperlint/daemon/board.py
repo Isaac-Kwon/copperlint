@@ -73,7 +73,7 @@ from copperlint.core.model import (
 from copperlint.core.units import mdeg_to_deg, mm_to_nm, nm_to_mm
 from copperlint.daemon import kicad_link
 from copperlint.daemon.errors import ServiceError
-from copperlint.daemon.jobs import JobRegistry
+from copperlint.daemon.jobs import Job, JobRegistry
 from copperlint.daemon.service import PlannerInputs
 from copperlint.daemon.views import (
     delta_view,
@@ -102,8 +102,9 @@ from copperlint.session.transaction import (
     TransactionError,
     TxState,
 )
-from copperlint.solver.actions import Resolution, resolve_actions
+from copperlint.solver.actions import Resolution, frozen_rows, resolve_actions
 from copperlint.solver.evaluate import Evaluator
+from copperlint.solver.place_map import MAP_PITCHES_NM, MapRequest, map_evaluator, placement_map
 
 __all__ = ["BoardOptions", "BoardSession", "create_session", "jobs"]
 
@@ -117,6 +118,8 @@ NO_RETRY: Final = RetryPolicy(initial_delay=0.05, max_total=0.0)
 """One attempt; a busy reply raises ``BusyTimeout`` at once (polls, first try of a UI write)."""
 LINT_LOCK: Final = threading.RLock()
 """Lints of all board sessions run one at a time (component-knowledge cache writes are shared)."""
+_MAP_PREDICT_CELLS: Final = 600
+"""Cells one map call prices by default, nearest first (about 6 ms a cell on a complex outline)."""
 MARKER_RADIUS_NM: Final = {"HARD": 1_000_000, "SOFT": 600_000}
 MARKER_WIDTH_NM: Final = 100_000
 WINDOW_TTL_S: Final = 90.0
@@ -358,6 +361,11 @@ class BoardSession:
         self._report: Mapping[str, Any] = {}
         self._reports: OrderedDict[str, Mapping[str, Any]] = OrderedDict()
         self._evaluator: tuple[str, Evaluator] | None = None
+        self._map_cache: tuple[str, JsonDict] | None = (
+            None  # the last map answer, by placement hash + request
+        )
+        self._map_ev: tuple[str, Evaluator] | None = None  # the colour map's evaluator, by placement hash
+        self._map_job: tuple[str, Job] | None = None  # the running large-map job, by request key
         self._last_lint_s = 0.0
         self.stats: dict[str, int] = {
             "lints": 0,
@@ -713,6 +721,8 @@ class BoardSession:
                 self._facts = provider(read.static, read.placement, read.routing, self._lint_intent)
             self._facts_key = (sh, rh)
         self._evaluator = None
+        self._map_ev = None
+        self._map_cache = None
         self._snap_static = None
         if self._log is not None:
             self._log.append(
@@ -2739,6 +2749,20 @@ class BoardSession:
 
         return self._call(run, HUMAN_PRIORITY)
 
+    def scratch_copy_text(self) -> str:
+        """The board as the session holds it now (poses, tracks, vias, zones), as text.
+
+        It is the same read the session makes for its own model (``board_text``): nothing is saved, no file is
+        written, and an open KiCad dialog does not block it. The user's board file is not touched."""
+
+        def run() -> str:
+            self._require_board()
+            assert self._bridge is not None
+            with self._errors():
+                return self._bridge.board_text()
+
+        return self._call(run, AGENT_PRIORITY)
+
     def run_drc(self) -> str:
         def run() -> str:
             self._require_board()
@@ -3416,9 +3440,13 @@ class BoardSession:
             raise ServiceError(
                 "forbidden", f"{job} was started by a person; only the person can stop it", http_status=403
             )
+        if found.kind == "map":
+            self._cancel_map_job(found)
+            return found.view()
         if found.kind not in ("place", "assembly"):
             raise ServiceError(
-                "invalid_arguments", f"{job} is not a placer or assembly job; only those can be cancelled"
+                "invalid_arguments",
+                f"{job} is not a placer, assembly or map job; only those can be cancelled",
             )
         if found.status in ("queued", "running"):
             found.cancel.set()
@@ -3780,6 +3808,251 @@ class BoardSession:
     ) -> JsonDict:
         out = self._assembly().get(kind, cluster, cursor, actor, compact=compact, ids=ids)
         return {"session": self.sid, **out}
+
+    # ------------------------------------------------------------------ placement variants
+
+    def variants_run(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        """Start a variants run (a job); nothing is applied. Agents may run it."""
+        self._require_board()
+        return {"session": self.sid, **self._assembly().variants().run(args, actor)}
+
+    def variants_route(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        """Make the full routing preview of one variant (a job)."""
+        self._require_board()
+        return {"session": self.sid, **self._assembly().variants().route(args, actor)}
+
+    def variants_svg(self, scope: str, vid: str, opts: Mapping[str, Any]) -> str:
+        self._require_board()
+        return str(self._assembly().variants().board_svg(scope, vid, opts))
+
+    def variants_route_doc(self, scope: str, vid: str) -> JsonDict:
+        return self._assembly().variants().route_doc(scope, vid)
+
+    def variants_preview(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        """A person's preview of one variant: moves, score change, new HARD. Nothing is applied."""
+        self._require_board()
+        if self._pending is not None:
+            raise self._pending_error("accept or reject the waiting commit first")
+        return {"session": self.sid, **self._assembly().variants().preview(args, actor)}
+
+    def variants_pick(self, args: Mapping[str, Any], actor: str, login: str | None = None) -> JsonDict:
+        """A person's pick: all moves of one variant as one transaction with the HARD gate."""
+        self._require_board()
+        if self._pending is not None:
+            raise self._pending_error("accept or reject the waiting commit first")
+        return {"session": self.sid, **self._assembly().variants().pick(args, actor, login)}
+
+    # ------------------------------------------------------------------ placement colour map
+
+    def _map_evaluator_for(self, placement: Placement) -> Evaluator:
+        """The colour map's evaluator for ``placement`` (copper rules left out), one cached entry."""
+        assert self._read is not None and self._ruleset is not None
+        h = self._state_hash(placement)
+        if self._map_ev is None or self._map_ev[0] != h:
+            with LINT_LOCK:
+                ev = map_evaluator(
+                    self._read.static,
+                    placement,
+                    self._read.routing,
+                    self._lint_intent,
+                    self._fab_doc,
+                    self._ruleset,
+                    self._facts,
+                )
+            self._map_ev = (h, ev)
+        return self._map_ev[1]
+
+    def _map_job_start(
+        self,
+        key: str,
+        placement: Placement,
+        req: MapRequest,
+        state_hash: str,
+        box: tuple[int, int, int, int] | None,
+        extra: JsonDict,
+    ) -> JsonDict:
+        """Worker thread: start the background job for a large colour map and answer with its id. The job
+        builds its own evaluator, so the worker (and the small synchronous maps) keep running. A running job
+        for the same request is reused; a running job for another one is cancelled."""
+        assert self._read is not None and self._ruleset is not None
+        running = self._map_job
+        if running is not None and running[1].status in ("queued", "running"):
+            if running[0] == key:
+                return {"session": self.sid, "job": running[1].id, "status": running[1].status}
+            self._cancel_map_job(running[1])
+        job = self._jobs.new("map", self.sid, actor="human:ui", cells=int(req.predict_cells or 0))
+        started = time.monotonic()
+        job.progress = lambda: {
+            "cells": int(req.predict_cells or 0),
+            "elapsed_s": int(time.monotonic() - started),
+        }
+        self._jobs.update(job, "running")
+        self._map_job = (key, job)
+        self._emit("job", job=job.id, kind="map", status="running")
+        threading.Thread(
+            target=self._map_job_run,
+            args=(
+                job,
+                key,
+                req,
+                state_hash,
+                box,
+                extra,
+                (
+                    self._read.static,
+                    placement,
+                    self._read.routing,
+                    self._lint_intent,
+                    self._fab_doc,
+                    self._ruleset,
+                    self._facts,
+                ),
+            ),
+            daemon=True,
+            name=f"copperlint-map-{job.id}",
+        ).start()
+        return {"session": self.sid, "job": job.id, "status": "running"}
+
+    def _cancel_map_job(self, job: Job) -> None:
+        """Mark a map job cancelled at once. The engine cannot be interrupted, so its thread runs on and its
+        answer is dropped."""
+        job.cancel.set()
+        if job.status in ("queued", "running"):
+            self._jobs.update(job, "cancelled", result={"cancelled": True})
+            self._emit("job", job=job.id, kind="map", status="cancelled")
+
+    def _map_job_run(
+        self,
+        job: Job,
+        key: str,
+        req: MapRequest,
+        state_hash: str,
+        box: tuple[int, int, int, int] | None,
+        extra: JsonDict,
+        inputs: tuple[Any, ...],
+    ) -> None:
+        try:
+            with LINT_LOCK:
+                ev = map_evaluator(*inputs)
+            pm = placement_map(ev, req, state_hash=state_hash, outline_box=box, locked=False)
+            out: JsonDict = {"session": self.sid, **pm.body(), **extra}
+            if not job.cancel.is_set():
+                self._map_cache = (key, out)
+                self._jobs.update(job, "done", result=out)
+        except ValueError as exc:
+            if not job.cancel.is_set():
+                self._jobs.update(job, "failed", error={"code": "invalid_arguments", "message": str(exc)})
+        except Exception as exc:  # noqa: BLE001 - the job must end
+            _log.exception("colour map job failed in session %s", self.sid)
+            if not job.cancel.is_set():
+                self._jobs.update(job, "failed", error={"code": "internal", "message": str(exc)})
+        finally:
+            self._emit("job", job=job.id, kind="map", status=self._jobs.get(job.id).status)
+
+    def placement_map(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        """Where one part could go: the colour map of the lint-key change for each grid point around it.
+        Read only. With ``cluster`` and ``actions`` (a person's hand draft) the map is for the board with the
+        draft applied (previewed, never legalised); without them, for the board now. Synchronous up to the
+        default cell count; a window request for more answers ``{job, status}`` and runs as a ``map`` job
+        whose result is the map."""
+        self._require_board()
+        cid, actions = args.get("cluster"), args.get("actions")
+        if (cid is None) != (actions is None):
+            raise ServiceError("invalid_arguments", "cluster and actions go together")
+        scope: frozenset[str] = frozenset()
+        if cid is not None:
+            self._person_only(actor)
+            if self.mode == "report":
+                raise ServiceError("read_only", "report sessions are read only")
+            scope = self._assembly().hand_scope(str(cid), list(actions or ()))
+        token = args.get("ref") if args.get("ref") is not None else args.get("id")
+        if not isinstance(token, str) or not token:
+            raise ServiceError("invalid_arguments", "give ref or id")
+        expected = args.get("expected_state_hash")
+
+        def run() -> JsonDict:
+            from copperlint.rules.tokens import resolve_token
+
+            with self._errors():
+                self._ensure_fresh()
+            assert self._read is not None and self._live is not None
+            current = str(self._report["body"]["state_hash"])
+            if expected is not None and expected != current:
+                raise ServiceError(
+                    "stale_state",
+                    "the board changed since that state",
+                    details={"current_state_hash": current},
+                )
+            static = self._read.static
+            draft_hash: str | None = None
+            if cid is not None:
+                prep = self._prepare(
+                    list(actions or ()), expected, False, fresh=False, preview=True, release_keys=scope
+                )
+                placement, state_hash = prep.final, str(prep.after["body"]["state_hash"])
+                draft_hash = state_hash
+            else:
+                placement, state_hash = self._placement_of(self._live), current
+            row = resolve_token(static, self._intent_doc, token)
+            if row is None:
+                raise ServiceError("unknown_component", f"there is no single part {token} on the board")
+            fp = static.footprints[row]
+            if row in frozen_rows(static, placement, self._lint_intent):
+                raise ServiceError(
+                    "locked", f"{fp.ref} is locked, so it has no map", details={"refs": [fp.ref]}
+                )
+            pitch = args.get("pitch_nm", 500_000)
+            if pitch not in MAP_PITCHES_NM:
+                raise ServiceError("invalid_arguments", f"pitch_nm must be one of {list(MAP_PITCHES_NM)}")
+            centre = args.get("centre_nm")
+            ox, oy = static.origin
+            pts = placement.outline.outer.pts
+            box = (
+                (
+                    int(pts[:, 0].min()) + ox,
+                    int(pts[:, 1].min()) + oy,
+                    int(pts[:, 0].max()) + ox,
+                    int(pts[:, 1].max()) + oy,
+                )
+                if len(pts)
+                else None
+            )
+            session_held = self._session.held() if self._session is not None else frozenset()
+            held = fp.fp_uuid in session_held and fp.key not in scope
+            # only a window login may ask for more than the default share of the grid
+            predict = int(args.get("predict_cells", _MAP_PREDICT_CELLS))
+            if is_agent(actor):
+                predict = min(predict, _MAP_PREDICT_CELLS)
+            try:
+                req = MapRequest(
+                    row=row,
+                    rot=None if args.get("rot_mdeg") is None else int(args["rot_mdeg"]),
+                    pitch_nm=int(pitch),
+                    radius_nm=int(args.get("radius_nm", 8_000_000)),
+                    centre_nm=None if centre is None else (int(centre[0]), int(centre[1])),
+                    exact_cells=int(args.get("exact_cells", 8)),
+                    predict_cells=predict,
+                    max_cells=int(args.get("max_cells", 4_225)),
+                )
+                key = f"{self._state_hash(placement)}|{draft_hash}|{held}|{req!r}"
+                if self._map_cache is not None and self._map_cache[0] == key:
+                    return {**self._map_cache[1], "session": self.sid}
+                extra: JsonDict = {}
+                if draft_hash is not None:
+                    extra["draft_hash"] = draft_hash
+                if held:
+                    extra["held"] = True
+                if predict > _MAP_PREDICT_CELLS:  # a large window map is a job (about 30 s cold at full size)
+                    return self._map_job_start(key, placement, req, state_hash, box, extra)
+                ev = self._map_evaluator_for(placement)
+                pm = placement_map(ev, req, state_hash=state_hash, outline_box=box, locked=False)
+            except ValueError as exc:
+                raise ServiceError("invalid_arguments", str(exc)) from exc
+            out: JsonDict = {"session": self.sid, **pm.body(), **extra}
+            self._map_cache = (key, out)
+            return out
+
+        return self._call(run, AGENT_PRIORITY if is_agent(actor) else HUMAN_PRIORITY)
 
     def _assembly_doc_or_none(self) -> JsonDict | None:
         """The parsed plan file for the flow; a missing or broken file counts as no plan."""
