@@ -136,7 +136,8 @@ def _load_backend(board: Path, plan: Path | None) -> tuple[MemoryBackend, str, f
 
     fab = _default_fab(board)
     t0 = time.monotonic()
-    be = MemoryBackend.load(board, fab)
+    # the router checks the intent against its schema, which wants a project name
+    be = MemoryBackend.load(board, fab, {"project": {"name": board.stem}})
     asm = Assembler(be)
     if plan is not None:
         doc = asm_model.loads(plan.read_text(encoding="utf-8"), is_json=plan.suffix == ".json")
