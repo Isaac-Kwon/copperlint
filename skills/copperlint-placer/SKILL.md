@@ -59,6 +59,15 @@ invent requirements: you move parts until the report is better, in small undoabl
 
 Do not chase the last fraction of SOFT cost, and do not trade a HARD finding for a SOFT gain.
 
+## Placement variants
+
+`run_placer {variants: n}` (n from 2 to 8; the whole board, or one `scope: {cluster}`) runs n candidate
+placements. Use it when the person asks for options or two approaches score about the same; not for routine fixes.
+- Read them with `get_assembly {kind: "variants"}`: a rank table, then each candidate's moves (paged). Show the
+  person the choices in a few lines each, with the score and the trade-off.
+- Nothing is applied. You never pick a variant, never apply its moves and never call one the best as if it were
+  chosen. Only the person picks, in the copperlint window; say so and wait.
+
 ## Common traps
 
 - A single fix for one finding is not group-aware: moving a crystal next to its IC leaves the load caps behind
