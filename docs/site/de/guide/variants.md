@@ -1,5 +1,5 @@
 ---
-translates: 7a4fa567be0d
+translates: e013ba4166d2
 ---
 
 # Platzierungsvarianten
@@ -44,7 +44,7 @@ Schalter für die Bilder:
 - **Differences (D)**: die gegenüber der Platine verschobenen Bauteile.
 
 **Route fully (R)** routet den gewählten Kandidaten auf einer Kopie, damit sein Bild echte Leiterbahnen zeigt. Routing ist
-nur eine Vorschau: Die Bahnen werden nie auf Ihre Platine angewendet, und die Kopie bleibt nicht neben ihr liegen.
+nur eine Vorschau: Die Bahnen werden nie auf Ihre Platine angewendet, und die Kopie bleibt nicht neben ihr liegen. Die Kopie wird von der Platine so erstellt, wie sie jetzt in Ihrer Sitzung vorliegt, daher zählen nicht gespeicherte Verschiebungen und Bahnen mit.
 
 ## Tasten
 

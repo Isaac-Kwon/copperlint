@@ -1,0 +1,1 @@
+The full routing preview of a placement variant is now built from the board as the session holds it (poses, tracks and zones, with the variant moves on top) instead of the board file on disk, so it works after any change made in the session. A set that routes its top candidates now records, per candidate, why one was not routed.

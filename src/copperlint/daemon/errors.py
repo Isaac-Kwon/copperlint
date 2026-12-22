@@ -17,6 +17,7 @@ CODES: dict[str, tuple[bool, int]] = {
     "board_changed": (False, 409),
     "not_connected": (True, 503),
     "kicad_busy": (True, 503),
+    "board_copy_failed": (True, 503),
     "paused": (True, 423),
     "escalated": (True, 423),
     "locked": (False, 409),

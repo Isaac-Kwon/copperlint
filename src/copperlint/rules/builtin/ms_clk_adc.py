@@ -29,7 +29,17 @@ from typing import Any
 from copperlint.copper import PadRef
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import mm_to_nm
-from copperlint.rules.base import FixAction, KeyKind, Limit, Param, Priority, RuleContext, Tier, Violation
+from copperlint.rules.base import (
+    FixAction,
+    InstanceKey,
+    KeyKind,
+    Limit,
+    Param,
+    Priority,
+    RuleContext,
+    Tier,
+    Violation,
+)
 from copperlint.rules.builtin import _clock as ck
 from copperlint.rules.builtin import _mixed as mx
 from copperlint.rules.builtin import _paths as pp
@@ -86,6 +96,13 @@ PARAMS: Mapping[str, Param] = {
 
 def _cost(measured: int, limit: int) -> float:
     return (measured - limit) / (limit if limit > 1_000_000 else 1_000_000)
+
+
+def band_nm(ctx: RuleContext, keys: Sequence[InstanceKey], w_a: int, w_b: int) -> int:
+    """Capsule diameter below which two segments of widths ``w_a`` and ``w_b`` count as coupled, nm: the edge
+    gap ``min_gap_mm`` as a centreline distance."""
+    gap = mm_to_nm(float(ctx.limit_for("min_gap_mm", PARAMS, keys).value))
+    return 2 * gap + w_a + w_b
 
 
 def _evaluate(
@@ -170,14 +187,13 @@ def _link_findings(
     if link.route.vias > int(lv.value):
         add("vias", link.route.vias, int(lv.value), "count", lv, {})
     gap_ref = ctx.limit_for("min_gap_mm", PARAMS, keys)
-    gap = mm_to_nm(float(gap_ref.value))
     lim_ref = ctx.limit_for("max_coupled_mm", PARAMS, keys)
     coupled_limit = mm_to_nm(float(lim_ref.value))
     own = set(link.nets)
     clock_segs: list[Seg] = [s for n in link.nets for s in net_segments(model, n)]
 
     def diameter(v: Seg, g: Seg) -> int:
-        return 2 * gap + v.width + g.width
+        return band_nm(ctx, keys, v.width, g.width)
 
     for check, nets in (("analog_near", analog), ("digital_near", digital)):
         for other in sorted(n for n in nets if n not in own):

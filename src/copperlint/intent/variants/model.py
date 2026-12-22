@@ -205,8 +205,16 @@ def validate(doc: Any) -> str:
         _score(d["score"], "$.score")
         _metrics(d["metrics"], "$.metrics")
     else:
-        _keys(d, "$", ("schema", "kind", "set", "id", "base", "coarse", "rudy", "full"))
+        _keys(d, "$", ("schema", "kind", "set", "id", "base", "coarse", "rudy", "full"), ("full_note",))
         _id(d["id"], "va-", "$.id")
+        if "full_note" in d:
+            note = d["full_note"]
+            _need(
+                isinstance(note, str) and 0 < len(note) <= 300,
+                "$.full_note",
+                "a string of 1 to 300 characters",
+            )
+            _need(d["full"] is None, "$.full_note", "only when there is no full route")
     return str(kind)
 
 

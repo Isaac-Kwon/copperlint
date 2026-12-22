@@ -1,5 +1,5 @@
 ---
-translates: 7a4fa567be0d
+translates: e013ba4166d2
 ---
 
 # Varianti di piazzamento
@@ -45,7 +45,7 @@ Interruttori per le immagini:
 - **Differences (D)**: le parti spostate rispetto alla scheda.
 
 **Route fully (R)** instrada il candidato scelto su una copia, così la sua immagine mostra piste vere. L'instradamento è
-solo un'anteprima: le piste non vengono mai applicate alla tua scheda e la copia non resta accanto ad essa.
+solo un'anteprima: le piste non vengono mai applicate alla tua scheda e la copia non resta accanto ad essa. La copia è fatta dalla scheda così com'è ora nella tua sessione, quindi contano gli spostamenti e le piste non salvati.
 
 ## Tasti
 
