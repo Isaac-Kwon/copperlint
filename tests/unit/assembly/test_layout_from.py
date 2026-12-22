@@ -21,8 +21,7 @@ from bench.assembly.memory import MemoryBackend  # noqa: E402
 from copperlint.assembling import Assembler  # noqa: E402
 from copperlint.core.geometry import rotate  # noqa: E402
 from copperlint.intent.assembly import edits, model, plancheck  # noqa: E402
-from copperlint.solver.assemble.body import rigid_poses  # noqa: E402
-from copperlint.solver.assemble.stage import layout_rel  # noqa: E402
+from copperlint.solver.assemble.stage import layout_lead_rot, layout_rel  # noqa: E402
 
 from .boards import build, cap, res, sym  # noqa: E402
 
@@ -158,24 +157,18 @@ def test_layout_rel_by_hand() -> None:
     poses = {0: lead, 1: (12_000_000, 21_000_000, 90_000), 2: (9_000_000, 18_000_000, 270_000)}
     plain = layout_rel(0, poses)
     assert plain == {0: (0, 0, 0), 1: (2_000_000, 1_000_000, 90_000), 2: (-1_000_000, -2_000_000, 270_000)}
-    # turned a quarter about the lead: each offset swings, each part turns with it, the lead stays
-    turned = layout_rel(0, poses, rot_deg=90)
-    for r in (1, 2):
-        dx, dy = rotate((plain[r][0], plain[r][1]), 90_000)
-        assert turned[r] == (dx, dy, (plain[r][2] + 90_000) % 360_000)
-    assert turned[0] == (0, 0, 0)
     # a lead at 0 reflected across x: the lead frame turns half a turn, parts keep their reflected places
     mx = layout_rel(0, poses, mirror="x")
     for r in (1, 2):
         dx, dy = poses[r][0] - lead[0], poses[r][1] - lead[1]
         ex, ey = rotate((-dx, dy), -180_000)
         assert mx[r] == (ex, ey, ((180_000 - poses[r][2]) - 180_000) % 360_000)
-    # both, in that order, are exact (no rounding) at quarter turns
-    both = layout_rel(0, poses, mirror="x", rot_deg=90)
-    for r in (1, 2):
-        dx, dy = rotate((mx[r][0], mx[r][1]), 90_000)
-        assert both[r] == (dx, dy, (mx[r][2] + 90_000) % 360_000)
-    assert layout_rel(0, poses, mirror="y", rot_deg=270) == layout_rel(0, poses, mirror="y", rot_deg=270)
+    # a turn is never in rel (the lead's start rotation carries it), so rel is the same for any rot_deg
+    assert layout_lead_rot(0) == 0
+    assert layout_lead_rot(0, rot_deg=90) == 90_000
+    assert layout_lead_rot(30_000, "x") == 150_000
+    assert layout_lead_rot(30_000, "x", 90) == 240_000
+    assert layout_lead_rot(30_000, "y", 270) == (330_000 + 270_000) % 360_000
 
 
 # --------------------------------------------------------------------------- the run
@@ -222,13 +215,31 @@ def _pose(be: MemoryBackend, key: str) -> tuple[int, int, int]:
     return int(pl.x[r]), int(pl.y[r]), int(pl.rot[r])
 
 
-def _expect(be: MemoryBackend, key: dict[str, str], lay: dict[str, Any]) -> dict[str, tuple[int, int, int]]:
-    """Where the copy's members stand when the source's arrangement is taken over and C3 is its lead."""
-    refs = {"C1": "C3", "C2": "C4"}
-    poses = {i: _pose(be, key[s]) for i, s in enumerate(refs)}
-    rel = layout_rel(0, poses, lay.get("mirror", "none"), lay.get("rot_deg", 0))
-    at = rigid_poses(_pose(be, key["C3"]), rel)
-    return {t: at[i] for i, t in enumerate(refs.values())}
+_TURN = {0: (1, 0, 0, 1), 90: (0, -1, 1, 0), 180: (-1, 0, 0, -1), 270: (0, 1, -1, 0)}
+"""Counter-clockwise quarter turns as matrices ``(a, b, c, d)``: ``(x, y)`` to ``(a*x+b*y, c*x+d*y)``."""
+
+
+def _expect(
+    be: MemoryBackend, key: dict[str, str], lay: dict[str, Any], src: dict[str, tuple[int, int, int]]
+) -> dict[str, tuple[int, int, int]]:
+    """Where the copy's parts stand, worked out by hand from the source poses ``src`` (C1 lead, C2): reflect
+    across x (``x`` to ``-x``, rotation to ``180 - rotation``), turn by ``rot_deg``, and put the lead C3 where
+    it stands. Nothing here comes from ``layout_rel``."""
+    (x1, y1, r1), (x2, y2, r2) = src["C1"], src["C2"]
+    dx, dy = x2 - x1, y2 - y1
+    if lay.get("mirror", "none") == "x":
+        dx, r1, r2 = -dx, (180_000 - r1) % 360_000, (180_000 - r2) % 360_000
+    a, b, c, d = _TURN[lay.get("rot_deg", 0)]
+    turn = lay.get("rot_deg", 0) * 1000
+    x3, y3, _ = _pose(be, key["C3"])
+    return {
+        "C3": (x3, y3, (r1 + turn) % 360_000),
+        "C4": (x3 + a * dx + b * dy, y3 + c * dx + d * dy, (r2 + turn) % 360_000),
+    }
+
+
+def _src(be: MemoryBackend, key: dict[str, str]) -> dict[str, tuple[int, int, int]]:
+    return {r: _pose(be, key[r]) for r in ("C1", "C2")}
 
 
 def test_the_walk_waits_for_the_source_and_the_copy_stands_as_the_source(tmp_path: Path) -> None:
@@ -240,31 +251,69 @@ def test_the_walk_waits_for_the_source_and_the_copy_stands_as_the_source(tmp_pat
     assert card["step_id"] == "st:dst:1"
     assert "layout from" in card["note"]
     _answer(asm)
-    want = _expect(be, key, {})
+    want = _expect(be, key, {}, _src(be, key))
     for ref, pose in want.items():
         assert _pose(be, key[ref]) == pose  # to the nm
-    # the arrangement copied is the source's: relative to its lead, each part sits and turns as in the source
-    rel_src = layout_rel(0, {0: _pose(be, key["C1"]), 1: _pose(be, key["C2"])})
-    rel_dst = layout_rel(0, {0: _pose(be, key["C3"]), 1: _pose(be, key["C4"])})
-    assert rel_dst == rel_src
     assert asm.card()["phase"] == "floor" or asm.card()["step_id"].startswith("st:")
 
 
 def test_a_turned_and_mirrored_copy_keeps_its_shape_through_the_floor(tmp_path: Path) -> None:
-    lay = {"rot_deg": 180, "mirror": "x"}  # a swing by 90 would overlap the lead of this tight pair
+    lay = {"rot_deg": 90, "mirror": "x"}
     be, asm, key = _scenario(tmp_path, **lay)
     _answer(asm)
+    card = asm.card()
+    assert card["step_id"] == "st:dst:1"
+    src = _src(be, key)
     _answer(asm)  # dst staged with the transformed arrangement
-    for ref, pose in _expect(be, key, lay).items():
-        assert _pose(be, key[ref]) == pose
+    assert asm.card()  # the stage step ended
+    want = _expect(be, key, lay, src)
+    for ref, pose in want.items():
+        assert _pose(be, key[ref]) == pose  # a rigid copy: the lead turned with the rest
+    assert card["local"]["hard"] == 0
     for _ in range(2):  # the two floors, one for each root
         card = asm.card()
         assert card["phase"] == "floor", card
         _answer(asm, "choose")
-    for ref, pose in _expect(be, key, lay).items():
-        assert _pose(be, key[ref]) == pose  # still exact after the floor
+    # the floor moves the copy as one piece: its shape, seen from its lead, stays as worked out
+    (x3, y3, r3), (x4, y4, r4) = _pose(be, key["C3"]), _pose(be, key["C4"])
+    (w3x, w3y, w3r), (w4x, w4y, w4r) = want["C3"], want["C4"]
+    shape = rotate((x4 - x3, y4 - y3), -r3)
+    assert shape == rotate((w4x - w3x, w4y - w3y), -w3r)
+    assert (r4 - r3) % 360_000 == (w4r - w3r) % 360_000
     doc = be.read_plan()
     assert doc is not None and doc["plan_hash"] == model.plan_hash(doc)
+
+
+def test_a_waiting_child_holds_its_parent_back(tmp_path: Path) -> None:
+    be, asm, key = _scenario(tmp_path)
+    doc = be.read_plan()
+    assert doc is not None
+
+    def cl(cid: str, refs: list[str], **kw: Any) -> dict[str, Any]:
+        return {
+            "id": cid, "kind": "digital" if refs else "block",
+            "members": [{"id": key[r], "ref": r} for r in refs],
+            "seed": {"id": key[refs[0]], "ref": refs[0]} if refs else None, **kw,
+        }  # fmt: skip
+
+    # the copy sits inside a block, its source is a later root: the block waits with its child
+    doc["clusters"] = [
+        cl("blk", [], order=0),
+        cl(
+            "dst",
+            ["C3", "C4", "R2"],
+            parent="blk",
+            layout_from={"cluster": "src", "by": "offset", "offset": 2},
+        ),
+        cl("src", ["C1", "C2"], order=1),
+    ]
+    doc["progress"] = {}
+    be.write_plan(model.normalize(doc, be.static))
+    assert asm.card()["step_id"] == "st:src:1"
+    _answer(asm)
+    assert asm.card()["step_id"] == "st:dst:1"
+    _answer(asm)
+    assert asm.card()["step_id"] == "st:blk:1"
 
 
 def test_a_retry_stages_without_the_copy(tmp_path: Path) -> None:

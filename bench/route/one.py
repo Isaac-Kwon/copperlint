@@ -89,6 +89,12 @@ def route_record(body: Mapping[str, Any]) -> dict[str, Any]:
         "vias_per_connection": round(counts["vias"] / counts["routed"], 3) if counts["routed"] else None,
         "trace_vias": trace_vias,
         "pour_vias": pour_vias,
+        "fanout_vias": counts.get("fanout_vias", 0),
+        "signal_vias_per_connection": round(
+            (counts["vias"] - counts.get("fanout_vias", 0)) / counts["routed"], 3
+        )
+        if counts["routed"]
+        else None,
         "trace_vias_per_connection": round(trace_vias / trace_routed, 3) if trace_routed else None,
         "pour_open_after_refill": sum(n["connections"] - n["routed_connections"] for n in poured),
         "opens_by_reason": {b: reasons.get(b, 0) for b in (*(k for _, k in OPEN_BUCKETS), "other")},
@@ -206,7 +212,7 @@ def run(spec: BenchBoard, folder: Path, *, repeat: int = 1, freerouting_s: float
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--name", required=True)
-    ap.add_argument("--set", required=True, choices=("synthetic", "public"), dest="set_")
+    ap.add_argument("--set", required=True, choices=("synthetic", "synthetic4", "public"), dest="set_")
     ap.add_argument("--board", type=Path, required=True)
     ap.add_argument("--project", type=Path)
     ap.add_argument("--intent", type=Path)

@@ -1,0 +1,168 @@
+"""Routing preview of a variant: coarse score, RUDY grid, and a full route of a scratch copy that never
+touches the board."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from route_cli_support import board_text
+
+from copperlint.io.kicad_file.kicad_cli import ENV_VAR
+from copperlint.io.kicad_file.reader import parse_board
+from copperlint.oracle.rudy import rudy, rudy_grid
+from copperlint.pipeline import PipelineError, _board_provider, load_fab, load_intent  # pyright: ignore
+from copperlint.variants_route import (
+    PreviewError,
+    apply_moves,
+    coarse_preview,
+    full_preview,
+    route_doc,
+)
+
+MM = 1_000_000
+VID = "va-0123456789"
+BASE = {
+    "state_hash": "sha256:" + "a" * 64,
+    "plan_hash": None,
+    "intent_hash": "sha256:" + "b" * 64,
+    "fab_hash": "sha256:" + "c" * 64,
+    "kernel_version": "0.2.0",
+}
+
+
+@pytest.fixture(autouse=True)
+def no_kicad(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ENV_VAR, str(tmp_path / "missing" / "kicad-cli.exe"))
+
+
+@pytest.fixture
+def board(tmp_path: Path) -> Path:
+    d = tmp_path / "in"
+    d.mkdir()
+    p = d / "board.kicad_pcb"
+    p.write_bytes(board_text().encode("utf-8"))
+    return p
+
+
+def _plain():  # type: ignore[no-untyped-def]
+    read = parse_board(board_text())
+    return read.static, read.placement
+
+
+def test_rudy_grid_matches_rudy() -> None:
+    static, p = _plain()
+    r = rudy(static, p, plane_nets={"GND"})
+    g = rudy_grid(static, p, plane_nets={"GND"})
+    assert g["grid"] == [r.nx, r.ny]
+    assert g["tile_mm"] == r.tile_nm / 1_000_000
+    assert len(g["util_permille"]) == r.nx * r.ny
+    assert all(isinstance(v, int) and v >= 0 for v in g["util_permille"])
+    assert g["peak_utilisation"] == round(r.peak_utilisation, 4)
+    assert max(g["util_permille"]) >= int(r.peak_utilisation * 1000) - 1
+    assert rudy_grid(static, p, plane_nets={"GND"}) == g
+
+
+def test_rudy_grid_caps_the_tile_count() -> None:
+    static, p = _plain()
+    g = rudy_grid(static, p, tile_nm=MM // 2, max_tiles=100)
+    assert g["grid"][0] * g["grid"][1] <= 100
+    assert len(g["util_permille"]) == g["grid"][0] * g["grid"][1]
+
+
+def _model(board: Path):  # type: ignore[no-untyped-def]
+    from copperlint.pipeline import _load_text_and_board  # pyright: ignore
+
+    _t, read = _load_text_and_board(board)
+    facts = _board_provider(board.read_text(encoding="utf-8"), read, None)(
+        read.static, read.placement, read.routing, load_intent(None)
+    )
+    return read, facts
+
+
+def test_apply_moves_changes_only_named_rows(board: Path) -> None:
+    read, _ = _model(board)
+    key = read.static.footprints[0].key
+    moved = apply_moves(read.static, read.placement, {key: (1 * MM, 2 * MM, 90_000)})
+    assert (int(moved.x[0]), int(moved.y[0]), int(moved.rot[0])) == (1 * MM, 2 * MM, 90_000)
+    assert [int(v) for v in moved.x[1:]] == [int(v) for v in read.placement.x[1:]]
+    assert int(read.placement.x[0]) != 1 * MM  # the input is untouched
+    with pytest.raises(PreviewError):
+        apply_moves(read.static, read.placement, {"kicad:nope": (0, 0, 0)})
+
+
+def test_coarse_preview_is_deterministic(board: Path) -> None:
+    read, facts = _model(board)
+    key = read.static.footprints[2].key
+    moves = {key: (9 * MM, 11 * MM, 0)}
+    args = (read.static, read.placement, read.routing, load_intent(None), load_fab(None), facts, moves)
+    a, b = coarse_preview(*args), coarse_preview(*args)
+    assert a == b
+    assert a.connections > 0 and 0 <= a.open <= a.connections
+    assert a.pitch_nm == 500_000 and a.budget == 500_000
+    assert a.rudy["grid"][0] * a.rudy["grid"][1] == len(a.rudy["util_permille"])
+
+
+def test_full_preview_writes_only_in_the_scratch_folder(board: Path, tmp_path: Path) -> None:
+    read, _ = _model(board)
+    key = read.static.footprints[2].key
+    before = (board.read_bytes(), board.stat().st_mtime_ns)
+    scratch = tmp_path / "session-tmp"
+    full = full_preview(board, {key: (9 * MM, 11 * MM, 0)}, scratch, VID, refill=False)
+    assert (board.read_bytes(), board.stat().st_mtime_ns) == before
+    assert list(board.parent.iterdir()) == [board]
+    folder = scratch / "variants" / VID
+    assert folder.is_dir() and sorted(p.parent for p in folder.iterdir()) == [folder] * len(
+        list(folder.iterdir())
+    )
+    # the scratch copy carries the move
+    moved = parse_board((folder / f"{VID}.kicad_pcb").read_text(encoding="utf-8"))
+    assert int(moved.placement.x[2]) == 9 * MM
+    m = full.metrics
+    assert set(m) == {"completion", "vias", "open", "length_mm", "route_open", "routed_key"}
+    assert len(m["routed_key"]) == 3 and m["completion"] <= 1
+    assert full.doc["tracks"] and all(len(t) == 6 for t in full.doc["tracks"])
+    assert full.doc["route_hash"].startswith("sha256:")
+    again = full_preview(board, {key: (9 * MM, 11 * MM, 0)}, tmp_path / "second", VID, refill=False)
+    assert again.doc == full.doc and again.metrics == m
+
+
+def test_full_preview_refuses_a_locked_footprint(board: Path, tmp_path: Path) -> None:
+    text = board.read_text(encoding="utf-8").replace(
+        '(layer "F.Cu")\n', '(layer "F.Cu")\n\t\t(locked yes)\n', 1
+    )
+    board.write_text(text, encoding="utf-8")
+    read, _ = _model(board)
+    locked = [fp.key for i, fp in enumerate(read.static.footprints) if bool(read.placement.locked[i])]
+    assert locked
+    with pytest.raises(PreviewError):
+        full_preview(board, {locked[0]: (0, 0, 0)}, tmp_path / "t", VID, refill=False)
+
+
+def test_scratch_folder_is_never_the_board_folder(board: Path) -> None:
+    # tmp_dir such that tmp_dir/variants/<vid> is the board's folder
+    d = board.parent
+    named = d.parent / "variants"
+    named.mkdir()
+    folder = named / VID
+    folder.mkdir()
+    b = folder / "board.kicad_pcb"
+    b.write_bytes(board.read_bytes())
+    with pytest.raises((PreviewError, PipelineError)):
+        full_preview(b, {}, named.parent, VID, refill=False)
+
+
+def test_route_doc_shape(board: Path, tmp_path: Path) -> None:
+    from copperlint.intent.variants.model import validate
+
+    read, facts = _model(board)
+    coarse = coarse_preview(
+        read.static, read.placement, read.routing, load_intent(None), load_fab(None), facts, {}
+    )
+    doc = route_doc("vs-0123456789", VID, BASE, coarse, None)
+    assert validate(doc) == "route"
+    assert doc["full"] is None and doc["coarse"]["pitch_mm"] == 0.5
+    full = full_preview(board, {}, tmp_path / "x", VID, refill=False)
+    doc = route_doc("vs-0123456789", VID, BASE, coarse, full.doc)
+    assert validate(doc) == "route"
+    assert set(doc["full"]) >= {"completion", "vias", "open", "length_mm", "route_hash", "layers", "tracks"}

@@ -8,6 +8,7 @@ holds for the whole stage (every placer run of it shares one deadline)."""
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -36,7 +37,10 @@ __all__ = [
     "NoStagingSpace",
     "StageRequest",
     "StageResult",
+    "StageMemo",
+    "layout_lead_rot",
     "layout_rel",
+    "stage_key",
     "stage_cluster",
 ]
 
@@ -110,30 +114,72 @@ class StageResult:
     """A placer run of the stage stopped on its candidate budget (a retry with another seed may help)."""
 
 
+def layout_lead_rot(lead_rot: int, mirror: str = "none", rot_deg: int = 0) -> int:
+    """The rotation (millidegrees) the copy's lead starts at: the source lead's rotation after the mirror,
+    plus ``rot_deg``. The turn lives here, not in ``layout_rel``: the arrangement is expressed about the
+    lead's frame, so turning the lead turns the whole copy as one rigid body."""
+    if mirror == "x":
+        rot = (FULL_TURN_MDEG // 2 - lead_rot) % FULL_TURN_MDEG
+    elif mirror == "y":
+        rot = -lead_rot % FULL_TURN_MDEG
+    else:
+        rot = lead_rot % FULL_TURN_MDEG
+    return (rot + rot_deg * 1000) % FULL_TURN_MDEG
+
+
 def layout_rel(
     lead: int,
     poses: Mapping[int, tuple[int, int, int]],
     mirror: str = "none",
-    rot_deg: int = 0,
 ) -> dict[int, tuple[int, int, int]]:
     """The arrangement of ``poses`` (row to ``(x, y, rot)`` of a source cluster's members) as a body ``rel``
     about ``lead``: each member's offset from the lead origin when the lead is at rotation 0, and its
-    rotation relative to the lead's. ``mirror`` ``x`` or ``y`` reflects the arrangement first (a mirrored
-    copy: ``mirror_pose``), then ``rot_deg`` (a multiple of 90) swings every member but the lead about the
-    lead (``compose``), turning each with its offset. Integer arithmetic, exact in nm at quarter turns."""
+    rotation relative to the lead's. ``mirror`` ``x`` or ``y`` reflects the arrangement (a mirrored copy:
+    ``mirror_pose``). A turn of the copy is the lead's start rotation (``layout_lead_rot``), never part of
+    ``rel``. Integer arithmetic, exact in nm at quarter turns."""
     lf = poses[lead]
-    out: dict[int, tuple[int, int, int]] = {}
     if mirror == "none":
-        flipped = {r: pat.rel_of(lf, p) for r, p in poses.items()}
-    else:
-        relation = "mirror_x" if mirror == "x" else "mirror_y"
-        rot = (FULL_TURN_MDEG // 2 - lf[2]) % FULL_TURN_MDEG if mirror == "x" else -lf[2] % FULL_TURN_MDEG
-        copy = (0, 0, rot)
-        flipped = {r: pat.rel_of(copy, pat.mirror_pose(relation, lf, copy, p)) for r, p in poses.items()}
-    turn = (rot_deg * 1000) % FULL_TURN_MDEG
-    for r, rel in flipped.items():
-        out[r] = rel if r == lead or turn == 0 else pat.compose((0, 0, turn), rel)
-    return out
+        return {r: pat.rel_of(lf, p) for r, p in poses.items()}
+    relation = "mirror_x" if mirror == "x" else "mirror_y"
+    rot = layout_lead_rot(lf[2], mirror)
+    copy = (0, 0, rot)
+    return {r: pat.rel_of(copy, pat.mirror_pose(relation, lf, copy, p)) for r, p in poses.items()}
+
+
+class StageMemo:
+    """Memo of stage results of one run, keyed by what the result is a function of (``stage_key``). A hit
+    returns the very result a recompute gives; a result cut by the wall-clock stop is never stored."""
+
+    def __init__(self, limit: int = 256) -> None:
+        self._items: dict[str, StageResult] = {}
+        self._limit = limit
+        self.hits = 0
+        self.misses = 0
+
+    def get(self, key: str) -> StageResult | None:
+        hit = self._items.get(key)
+        if hit is None:
+            self.misses += 1
+        else:
+            self.hits += 1
+        return hit
+
+    def put(self, key: str, res: StageResult) -> None:
+        if res.time_capped or not res.deterministic:
+            return
+        if key not in self._items and len(self._items) >= self._limit:
+            del self._items[next(iter(self._items))]  # oldest first: insertion order is deterministic
+        self._items[key] = res
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+
+def stage_key(cluster: str, step_seed: int, plan_hash: str, state_hash: str, req: StageRequest) -> str:
+    """Key of a stage result: the cluster, the step seed, the plan, the board state the stage reads and the
+    full request (members, child bodies, mode, budgets, frozen rows, fences)."""
+    text = repr((cluster, int(step_seed), plan_hash, state_hash, req))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _sides(placement: Placement, rows: Any) -> dict[int, int]:

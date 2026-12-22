@@ -1,0 +1,1 @@
+- Assembly: a copied cluster layout (layout_from) now turns and mirrors as one rigid body, waiting children hold their parents back, replacing a block with children keeps the root body consistent, restaging a first-run cluster no longer freezes the floor, and stage results can be memoised with strategy hooks for floor order, rotations, nearest site and region.
