@@ -101,17 +101,25 @@ only crosses a boundary), a note in the result says why. Crossings of a partitio
 Where the zones still leave two nets wanting the same cells, `--yield` (or the `yield_by_speed` routing parameter)
 says which one gives way, by the speed rank of each net (quiet, slow, medium, fast):
 
-- `analog_first` (default): analog, reference, hi-Z, guard, ground and power nets never give way. Digital nets do,
+- `analog_first` (default): quiet nets never give way. They are the analog, reference, hi-Z, guard, ground and power
+  nets, the nets between a crystal and its IC, and every net the plan marks analog (a sensor chain, a symmetric pair,
+  a converter's analog or reference pin, an analog or sensitive net class), whatever their speed. Digital nets do,
   the slower one first, so a fast net bends least.
 - `faster`: the fast net gives way first; quiet nets never.
 - `slower`: the quiet net gives way first; fast nets never.
 - `off`: nobody is preferred.
 
-The router routes the nets that give way later within their group, makes a shared cell dearer for them, and rips
-them up first. With `--zones wall`, when the overused cells stop going down, the walled net first in the order is
-routed through its walls, and a walled net left with an open connection is routed once more without its zones. The
-result lists such connections under `partition_zones.relaxed` with the cause `yield` or `unzoned`, and
-`partition_zones.per_net` counts them per net. The order acts only when a zone is built.
+A net that never gives way is never routed through its walls for another net. Elsewhere it is preferred, not
+promised the shorter path: it is routed first within its group, a shared cell costs it less than the others, a
+rip-up round routes it before the failed nets that may give way, and when it is left open the search serves it
+first. When the other net has no way round, it can still move.
+
+With `--zones wall`, when the overused cells stop going down, a walled net that may give way and whose shared cells
+lie next to its wall is routed through its walls (the one first in the order; on a tie the later one in the plan).
+A walled net left with an open connection is routed once more without its zones. The result lists such
+connections under `partition_zones.relaxed` with the cause `yield` or `unzoned`, and `partition_zones.per_net`
+counts them per net with the net's rank, its factor and why it has that rank; `params.costs` holds the factor of
+each rank. The order acts only when a zone is built.
 
 ## Zones and `kicad-cli`
 

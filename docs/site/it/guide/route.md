@@ -1,5 +1,5 @@
 ---
-translates: d0909a7a12bf
+translates: 757138884e20
 ---
 
 # Routing di una copia
@@ -108,18 +108,26 @@ non ricevono ancora né muro né prezzo: nessuna regola li segnala.
 Dove le zone lasciano ancora due net a volere le stesse celle, `--yield` (o il parametro di routing `yield_by_speed`)
 dice quale cede, secondo il rango di velocità di ogni net (quiet, slow, medium, fast):
 
-- `analog_first` (predefinito): i net analogici, di riferimento, hi-Z, di guardia, di massa e di alimentazione non
-  cedono mai. I net digitali cedono, il più lento per primo, così un net veloce viene piegato il meno possibile.
+- `analog_first` (predefinito): i net quieti non cedono mai. Sono i net analogici, di riferimento, hi-Z, di guardia,
+  di massa e di alimentazione, i net tra un quarzo e il suo integrato, e ogni net che il piano segna come analogico
+  (una catena di sensore, una coppia simmetrica, un pin analogico o di riferimento di un convertitore, una classe di
+  net analog o sensitive), qualunque sia la loro velocità. I net digitali cedono, il più lento per primo, così un net
+  veloce viene piegato il meno possibile.
 - `faster`: cede per primo il net veloce; i net quieti mai.
 - `slower`: cede per primo il net quieto; i net veloci mai.
 - `off`: nessuno ha la precedenza.
 
-Il router instrada più tardi, nel loro gruppo, i net che cedono, rende per loro più cara una cella condivisa e li
-strappa per primi. Con `--zones wall`, quando le celle sovrautilizzate smettono di diminuire, il net murato primo
-nell'ordine viene instradato attraverso i suoi muri, e un net murato rimasto con una connessione aperta viene
-instradato ancora una volta senza le sue zone. Il risultato elenca tali connessioni sotto `partition_zones.relaxed` con
-la causa `yield` o `unzoned`, e `partition_zones.per_net` le conta per net. L'ordine agisce solo quando viene costruita
-una zona.
+Un net che non cede mai non viene mai instradato attraverso i suoi muri per un altro net. Altrove ha la precedenza,
+senza che gli sia promesso il percorso più corto: viene instradato per primo nel suo gruppo, una cella condivisa gli
+costa meno che agli altri, un giro di rip-up lo instrada prima dei net falliti che possono cedere, e se resta aperto
+la ricerca lo prende per primo. Quando l'altro net non ha un giro alternativo, può comunque spostarsi.
+
+Con `--zones wall`, quando le celle sovrautilizzate smettono di diminuire, un net murato che può cedere e le cui celle
+condivise toccano il suo muro viene instradato attraverso i suoi muri (il primo nell'ordine; a parità, il più tardo
+nel piano). Un net murato rimasto con una connessione aperta viene instradato ancora una volta senza le sue zone. Il
+risultato elenca tali connessioni sotto `partition_zones.relaxed` con la causa `yield` o `unzoned`, e
+`partition_zones.per_net` le conta per net con il rango del net, il suo fattore e il motivo di quel rango;
+`params.costs` contiene il fattore di ogni rango. L'ordine agisce solo quando viene costruita una zona.
 
 ## Zone e `kicad-cli`
 

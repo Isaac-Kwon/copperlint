@@ -1,5 +1,5 @@
 ---
-translates: d0909a7a12bf
+translates: 757138884e20
 ---
 
 # Eine Kopie routen
@@ -111,18 +111,26 @@ gesperrt noch bepreist: Keine Regel meldet sie.
 Wo die Zonen noch zwei Netze dieselben Zellen wollen lassen, sagt `--yield` (oder der Routing-Parameter
 `yield_by_speed`), welches ausweicht, nach dem Geschwindigkeitsrang jedes Netzes (quiet, slow, medium, fast):
 
-- `analog_first` (Standard): Analoge, Referenz-, Hi-Z-, Guard-, Masse- und Versorgungsnetze weichen nie aus.
-  Digitale Netze weichen aus, das langsamere zuerst, sodass ein schnelles Netz am wenigsten abknickt.
+- `analog_first` (Standard): Ruhige Netze weichen nie aus. Das sind die analogen, Referenz-, Hi-Z-, Guard-, Masse-
+  und Versorgungsnetze, die Netze zwischen einem Quarz und seinem IC und jedes Netz, das der Plan als analog
+  kennzeichnet (eine Sensorkette, ein symmetrisches Paar, ein analoger oder Referenz-Pin eines Wandlers, eine
+  Netzklasse analog oder sensitive), unabhängig von ihrer Geschwindigkeit. Digitale Netze weichen aus, das
+  langsamere zuerst, sodass ein schnelles Netz am wenigsten abknickt.
 - `faster`: Das schnelle Netz weicht zuerst aus; ruhige Netze nie.
 - `slower`: Das ruhige Netz weicht zuerst aus; schnelle Netze nie.
 - `off`: Keines wird bevorzugt.
 
-Der Router routet die ausweichenden Netze innerhalb ihrer Gruppe später, macht eine geteilte Zelle für sie teurer und
-reißt sie zuerst heraus. Mit `--zones wall` wird, wenn die überbelegten Zellen nicht mehr weniger werden, das ummauerte
-Netz, das in der Reihenfolge vorn steht, durch seine Wände geroutet, und ein ummauertes Netz mit einer offenen
-Verbindung wird noch einmal ohne seine Zonen geroutet. Das Ergebnis listet solche Verbindungen unter
-`partition_zones.relaxed` mit der Ursache `yield` oder `unzoned`, und `partition_zones.per_net` zählt sie pro Netz.
-Die Reihenfolge wirkt nur, wenn eine Zone gebaut wird.
+Ein Netz, das nie ausweicht, wird nie für ein anderes Netz durch seine Wände geroutet. Sonst wird es bevorzugt,
+ohne dass ihm der kürzere Weg zugesichert ist: Es wird in seiner Gruppe zuerst geroutet, eine geteilte Zelle kostet
+es weniger als die anderen, eine Rip-up-Runde routet es vor den gescheiterten Netzen, die ausweichen dürfen, und
+bleibt es offen, nimmt die Suche es zuerst. Hat das andere Netz keinen Umweg, kann es sich trotzdem bewegen.
+
+Mit `--zones wall` wird, wenn die überbelegten Zellen nicht mehr weniger werden, ein ummauertes Netz, das ausweichen
+darf und dessen geteilte Zellen an seiner Wand liegen, durch seine Wände geroutet (das in der Reihenfolge vorderste;
+bei Gleichstand das im Plan spätere). Ein ummauertes Netz mit einer offenen Verbindung wird noch einmal ohne seine
+Zonen geroutet. Das Ergebnis listet solche Verbindungen unter `partition_zones.relaxed` mit der Ursache `yield` oder
+`unzoned`, und `partition_zones.per_net` zählt sie pro Netz mit dem Rang des Netzes, seinem Faktor und dem Grund für
+den Rang; `params.costs` enthält den Faktor jedes Rangs. Die Reihenfolge wirkt nur, wenn eine Zone gebaut wird.
 
 ## Zonen und `kicad-cli`
 
