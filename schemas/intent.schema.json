@@ -1231,10 +1231,26 @@
             }
           }
         },
+        "planes": {
+          "description": "Inner copper layers that hold a ground or power plane. An approved entry binds; two approved entries must not give one layer different nets.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["layer", "net", "role"],
+            "additionalProperties": false,
+            "properties": {
+              "layer": {"type": "string", "minLength": 1},
+              "net": {"type": "string", "minLength": 1},
+              "role": {"enum": ["ground", "power"]},
+              "reason": {"type": "string", "minLength": 1}
+            }
+          }
+        },
         "params": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "fanout_max_mm": {"description": "Furthest a plane via may sit from its pad centre; default 2.", "type": "number", "exclusiveMinimum": 0},
             "grid_pitch_mm": {"type": "number", "minimum": 0.05},
             "via_cost": {"type": "integer", "exclusiveMinimum": 0},
             "iterations": {"type": "integer", "minimum": 1, "maximum": 200},

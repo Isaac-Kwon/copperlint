@@ -2,6 +2,8 @@
 
     uv run --no-sync python -m bench.route.run --set synthetic --corpus private/corpus \
         --placed bench/results/local/synthetic [--placed-name noplan]
+    uv run --no-sync python -m bench.route.run --set synthetic4 --corpus private/corpus \
+        --placed bench/results/local
     uv run --no-sync python -m bench.route.run --set public --corpus private/corpus
 
 Each board runs in its own process with a time limit, on a copy under ``--out`` (git-ignored). DRC needs
@@ -23,7 +25,7 @@ from typing import Any
 from copperlint.pipeline import ROOT, default_ruleset
 from copperlint.tools import bench_history
 
-from .boards import BenchBoard, public, synthetic
+from .boards import BenchBoard, public, synthetic, synthetic4
 
 DEFAULT_OUT = ROOT / "bench" / "results" / "local" / "route"
 
@@ -130,9 +132,13 @@ def history_entries(records: Sequence[Mapping[str, Any]], note: str) -> list[dic
 
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--set", choices=("synthetic", "public", "all"), default="all", dest="set_")
+    ap.add_argument("--set", choices=("synthetic", "synthetic4", "public", "all"), default="all", dest="set_")
     ap.add_argument("--corpus", type=Path, default=ROOT / "private" / "corpus", help="local corpus folder")
-    ap.add_argument("--placed", type=Path, help="placed synthetic boards (<name>/<placed-name>.kicad_pcb)")
+    ap.add_argument(
+        "--placed",
+        type=Path,
+        help="placed boards: <name>/<placed-name>.kicad_pcb, synthetic4: <placed>/synthetic4/<name>/...",
+    )
     ap.add_argument(
         "--placed-name", choices=("plan", "noplan"), default="plan", help="which placement to route"
     )
@@ -149,6 +155,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     boards: list[BenchBoard] = []
     if ns.set_ in ("synthetic", "all"):
         boards += synthetic(ns.corpus, ns.placed, ns.placed_name)
+    if ns.set_ == "synthetic4":
+        boards += synthetic4(ns.corpus, ns.placed, ns.placed_name)
     if ns.set_ in ("public", "all"):
         boards += public(
             [
