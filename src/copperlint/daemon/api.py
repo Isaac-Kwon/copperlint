@@ -1077,7 +1077,9 @@ def _placement_map(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
         ):
             raise ServiceError("invalid_arguments", "centre_nm must be [x, y] in nm")
         args["centre_nm"] = centre
-    if doc.get("actions") is not None:
+    if doc.get("actions") is not None or doc.get("cluster") is not None:
+        if not req.login_id:  # a draft is a person's: the bearer token may only map the board as it is
+            raise ServiceError("person_only", "a hand draft needs a window login", http_status=403)
         args["actions"] = _hand_actions(doc)
     return Response.json(_sess(s, m).placement_map(args, ACTOR))
 
