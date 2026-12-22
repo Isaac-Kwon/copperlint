@@ -147,11 +147,13 @@ def layout_rel(
 
 
 class StageMemo:
-    """Memo of stage results of one run, keyed by what the result is a function of (``stage_key``). A hit
-    returns the very result a recompute gives; a result cut by the wall-clock stop is never stored."""
+    """Memo of stage and floor results of one set of runs, keyed by what the result is a function of
+    (``stage_key``, ``floor_key``). A hit returns the very result a recompute gives; a result cut by the
+    wall-clock stop is never stored."""
 
     def __init__(self, limit: int = 256) -> None:
         self._items: dict[str, StageResult] = {}
+        self._floors: dict[str, tuple[Any, ...]] = {}
         self._limit = limit
         self.hits = 0
         self.misses = 0
@@ -171,14 +173,46 @@ class StageMemo:
             del self._items[next(iter(self._items))]  # oldest first: insertion order is deterministic
         self._items[key] = res
 
+    def get_floor(self, key: str) -> tuple[Any, ...] | None:
+        """The floor candidates (``body.Candidate``) stored under ``key``."""
+        hit = self._floors.get(key)
+        if hit is None:
+            self.misses += 1
+        else:
+            self.hits += 1
+        return hit
+
+    def put_floor(self, key: str, cands: Sequence[Any]) -> None:
+        if any(getattr(c, "time_capped", False) for c in cands):
+            return
+        if key not in self._floors and len(self._floors) >= self._limit:
+            del self._floors[next(iter(self._floors))]
+        self._floors[key] = tuple(cands)
+
     def __len__(self) -> int:
-        return len(self._items)
+        return len(self._items) + len(self._floors)
 
 
 def stage_key(cluster: str, step_seed: int, plan_hash: str, state_hash: str, req: StageRequest) -> str:
     """Key of a stage result: the cluster, the step seed, the plan, the board state the stage reads and the
     full request (members, child bodies, mode, budgets, frozen rows, fences)."""
     text = repr((cluster, int(step_seed), plan_hash, state_hash, req))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def floor_key(cluster: str, step_seed: int, plan_hash: str, state_hash: str, req: Any) -> str:
+    """Key of a floor search (``body.body_candidates``): as ``stage_key``, over a ``BodyRequest``. Region
+    polygons go in as their integer points (an array's repr may be shortened)."""
+
+    def region(r: Any) -> Any:
+        if r is None:
+            return None
+        return (r.id, None if r.rows is None else tuple(sorted(r.rows)),
+                tuple((int(x), int(y)) for x, y in r.polygon.pts))  # fmt: skip
+
+    rest = replace(req, region=None, regions=())
+    text = repr((cluster, int(step_seed), plan_hash, state_hash, rest, region(req.region),
+                 tuple(region(r) for r in req.regions)))  # fmt: skip
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 

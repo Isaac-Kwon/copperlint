@@ -15,7 +15,8 @@ zero / false):
   skip at once;
 * stage: ``local_hard`` (count), ``members`` (count), ``kind`` (``leaf`` | ``block``);
 * floor: ``candidates``: list of ``{"index", "new_hard", "d_hard"}``; ``has_children``; ``evicted``: the
-  candidates already pushed placed parts aside (a floor without a free site is retried once that way);
+  candidates already pushed placed parts aside (a floor without a free site is retried once that way; a
+  card without the field is retried at most ``MAX_ATTEMPTS`` times);
 * fill: ``new_hard``: HARD findings among the moved parts that were not there before; ``with_slack``: the
   fill already let the placed bodies loosen; ``region_full``: regions that had no room for every part they
   hold (the fill never puts a part outside its region): a person decides.
@@ -80,7 +81,7 @@ def decide(card: Mapping[str, Any]) -> Answer:
         for c in card.get("candidates") or ():
             if _int(c, "new_hard") == 0 and _int(c, "d_hard") <= 0 and attempts < MAX_ATTEMPTS:
                 return Answer("choose", _int(c, "index"))
-        if not card.get("evicted"):
+        if not card.get("evicted") and attempts < MAX_ATTEMPTS:
             return Answer("retry", None, "no free site; retry pushing the placed parts in the way aside")
         if attempts < MAX_ATTEMPTS and _cut(card):
             return Answer("retry", None, "no candidate without new HARD findings in a cut run")

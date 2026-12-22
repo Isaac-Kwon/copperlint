@@ -16,6 +16,16 @@ the set then shows up in this tab.
 
 The same inputs give the same candidates, so a set can be made again with the same result.
 
+For the whole board, each candidate takes every group off the board and places them all again, then tidies the loose
+parts. A group whose parts are held by tracks stays where it is, and the set lists it as kept. The set also
+carries the board as it is now, as a reference to compare with; it is not a candidate and cannot be picked.
+
+A set that cannot be made says why at once, and no candidate is made:
+
+- there is no assembly plan (propose and approve one first);
+- tracks hold every part a run could move, or a part of every placed group (remove those tracks in KiCad);
+- nothing on the board was placed by Assemble yet (run Assemble first).
+
 ## Read the table
 
 Each row is one candidate: **Rank**, **Name**, **Strategy**, HARD, SOFT, **Moved** (parts), **Open (coarse)** and, for

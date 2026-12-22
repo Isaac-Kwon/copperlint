@@ -7,8 +7,42 @@
     "state_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   "dropped": [],
+  "kept": [
+    {
+      "cluster": "c-power",
+      "reason": "copper"
+    }
+  ],
   "kind": "index",
   "picked": null,
+  "reference": {
+    "label": "now",
+    "metrics": {
+      "coarse": {
+        "connections": 40,
+        "open": 3
+      },
+      "hpwl_mm": 120.5,
+      "moved": 0,
+      "route": null,
+      "rudy_overflow_tiles": null,
+      "rudy_peak": null,
+      "spread_ratio": 0.8
+    },
+    "moves_hash": "sha256:c543e240c3b7b0a5473e99f681f1209b6e08211434476891cbbfe9f80ac9c11c",
+    "score": {
+      "by_rule": {
+        "PLACE-SPREAD": [
+          1,
+          0.0,
+          1.5
+        ]
+      },
+      "hard": 0,
+      "hard_mag": 0.0,
+      "soft": 1.5
+    }
+  },
   "request": {
     "mode": null,
     "n": 2,

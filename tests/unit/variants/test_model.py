@@ -16,7 +16,7 @@ from copperlint.intent.variants.model import (
     validate,
 )
 
-from .helpers import BASE, index, variant
+from .helpers import BASE, index, metrics, score, variant
 
 SCHEMA = Path(__file__).resolve().parents[3] / "schemas" / "variants.schema.json"
 
@@ -86,3 +86,30 @@ def test_docs_match_json_schema() -> None:
     bad = index()
     bad["variants"][0]["strategy"] = "side"
     assert list(v.iter_errors(bad))
+
+
+def _with_reference(doc: dict) -> dict:  # type: ignore[type-arg]
+    doc["reference"] = {
+        "label": "now",
+        "moves_hash": "sha256:" + "0" * 64,
+        "score": score(),
+        "metrics": metrics(),
+    }
+    doc["kept"] = [{"cluster": "c-power", "reason": "copper"}]
+    return doc
+
+
+def test_index_reference_row_and_kept_clusters() -> None:
+    doc = _with_reference(index())
+    assert validate(doc) == "index"
+    assert not list(Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8"))).iter_errors(doc))
+    for bad in (
+        lambda d: d["reference"].update(moves=[]),
+        lambda d: d["reference"].pop("score"),
+        lambda d: d["kept"].append({"cluster": "x"}),
+        lambda d: d["kept"].append({"cluster": "", "reason": "copper"}),
+    ):
+        broken = _with_reference(index())
+        bad(broken)
+        with pytest.raises(VariantsError):
+            validate(broken)

@@ -1,5 +1,5 @@
 ---
-translates: 7a4fa567be0d
+translates: 2119e52c070e
 ---
 
 # Variantes de placement
@@ -20,6 +20,18 @@ demander la même chose avec `run_placer` et son argument `variants`, et lire le
 (`kind: variants`) ; l'ensemble apparaît aussi dans cet onglet.
 
 Les mêmes entrées donnent les mêmes candidats : un ensemble peut être refait avec le même résultat.
+
+Pour toute la carte, chaque candidat retire tous les groupes de la carte et les replace tous, puis range les
+composants isolés. Un groupe dont des composants sont tenus par des pistes reste où il est, et l'ensemble le signale
+comme conservé. L'ensemble porte aussi la carte telle qu'elle est, comme référence de comparaison ; ce n'est pas un
+candidat et on ne peut pas la choisir.
+
+Un ensemble qui ne peut pas être créé le dit tout de suite, et aucun candidat n'est produit :
+
+- il n'y a pas de plan d'assemblage (proposez-en un et approuvez-le d'abord) ;
+- des pistes tiennent tous les composants qu'une exécution pourrait déplacer, ou un composant de chaque groupe placé
+  (supprimez ces pistes dans KiCad) ;
+- rien sur la carte n'a encore été placé par Assemble (lancez Assemble d'abord).
 
 ## Lire le tableau
 

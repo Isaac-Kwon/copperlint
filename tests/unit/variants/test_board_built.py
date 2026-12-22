@@ -21,6 +21,9 @@ GOOD: dict[str, Any] = {
     "t_asm": 10.0,
     "t_runs": 15.0,
     "t_build": 100.0,
+    "computed": 4,
+    "workers": 4,
+    "reference": True,
     "timing_valid": True,
 }
 
@@ -37,10 +40,29 @@ def test_each_criterion_can_fail() -> None:
     assert status({**GOOD, "det_identical": False})["AC3"] == "fail"
     assert status({**GOOD, "board_unchanged": False})["AC4"] == "fail"
     assert status({**GOOD, "distinct": 1})["AC6"] == "fail"
-    assert status({**GOOD, "best_key": [1, 0.0, 0.0]})["AC6"] == "fail"
+    assert status({**GOOD, "reference": False})["AC6"] == "fail"
     assert status({**GOOD, "full_count": 1})["AC6"] == "fail"
     assert status({**GOOD, "t_runs": 25.0})["AC7"] == "fail"
     assert status({**GOOD, "t_build": 181.0})["AC7"] == "fail"
+
+
+def test_a_variant_worse_than_the_default_run_is_reported_not_failed() -> None:
+    # the reference row carries the board as it is: the set always holds the default run to compare with
+    rows = {r["ac"]: r for r in evaluate({**GOOD, "best_key": [1, 0.0, 0.0]})}
+    assert rows["AC6"]["status"] == "pass" and "False (reported only)" in rows["AC6"]["detail"]
+
+
+def test_one_build_leaves_ac3_unjudged() -> None:
+    assert status({**GOOD, "det_identical": None})["AC3"] == "n/a"
+
+
+def test_a_refusal_is_one_line() -> None:
+    doc = {"board": "b.kicad_pcb", "n": 4, "seed": 0, "plan": "proposed", "t_asm": 0.3,
+           "refused": {"code": "copper_held", "message": "22 parts stay", "seconds": 0.001}}  # fmt: skip
+    assert table(doc) == (
+        "board b.kicad_pcb  n 4  seed 0  plan proposed\n"
+        "refused: copper_held: 22 parts stay (check 0.001 s after one assemble 0.3 s)\n"
+    )
 
 
 def test_timing_without_lock_is_not_judged() -> None:
