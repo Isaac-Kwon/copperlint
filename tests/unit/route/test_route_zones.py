@@ -1,7 +1,8 @@
 """Partition zones in a whole route: the mode comes from the option, else the intent; zones off is the route
 without zones; the zones lie on the track layers and list the routed nets; the key's zone cost agrees with the
 lint of the routed copper; partitions without a zone leave a note; in a gap both walled nets need, the yield
-order says which one gives way."""
+order says which one gives way; a walled net left open is routed once more without its zones; the result
+names each relaxed net's yield rank, factor and source."""
 
 from __future__ import annotations
 
@@ -14,7 +15,9 @@ from routed_board_builder import stackup
 from soft_board_builder import MM, Part, build, rect, simple_facts
 
 from copperlint.core.model import Outline, Routing
-from copperlint.solver.route import RouteOptions, RouteResult, route_board
+from copperlint.routing import partition_zones_json
+from copperlint.solver.route import RouteOptions, RouteResult, maze, route_board
+from copperlint.solver.route import commit as commit_module
 from copperlint.solver.wire import WireRules
 
 
@@ -214,3 +217,76 @@ def test_in_a_gap_both_walled_nets_need_the_yield_order_says_who_gives_way() -> 
         assert r.partition_zones is not None and r.partition_zones.summary()["yield_by_speed"] == order
         assert sum(r.units.values()) < spent
     assert _route_gap("analog_first").relaxed == _route_gap("analog_first").relaxed
+
+
+def test_the_result_names_the_rank_factor_and_source_of_each_relaxed_net() -> None:
+    """``analog_first``: S1 gave way; its row in ``per_net`` says why (slow, 2000, no speed information), the
+    cost words hold the factor table and the stall count, and the rows validate against route@0."""
+    r = _route_gap("analog_first")
+    assert r.partition_zones is not None
+    doc = partition_zones_json(r.partition_zones, r.relaxed)
+    assert doc["per_net"] == [
+        {
+            "net": "S1",
+            "relaxed": 1,
+            "yielded": 1,
+            "unzoned": 0,
+            "rank": 1,
+            "factor": 2000,
+            "source": "default",
+        }
+    ]
+    assert doc["yield_by_speed"] == "analog_first" and doc["relaxed"][0]["cause"] == "yield"
+    table = {k: v for k, v in r.costs.items() if k.startswith("yield_")}
+    assert table == {
+        "yield_quiet_permille": 500,
+        "yield_slow_permille": 2000,
+        "yield_medium_permille": 1500,
+        "yield_fast_permille": 1000,
+        "yield_stall": 3,
+    }
+    import json
+    from pathlib import Path
+
+    from jsonschema import Draft202012Validator
+
+    schema = json.loads(
+        (Path(__file__).resolve().parents[3] / "schemas" / "route.schema.json").read_text("utf-8")
+    )
+    pz_schema = schema["properties"]["body"]["properties"]["partition_zones"]
+    item = {**pz_schema["properties"]["per_net"]["items"], "$defs": schema["$defs"]}
+    for row in doc["per_net"]:
+        assert not list(Draft202012Validator(item).iter_errors(row))
+    off = _route_gap("off")
+    assert off.partition_zones is not None
+    rows = partition_zones_json(off.partition_zones, off.relaxed)["per_net"]
+    assert rows == [{"net": "S1", "relaxed": 1, "yielded": 0, "unzoned": 0}], "no yield order: no rank"
+    assert not any(k.startswith("yield_") for k in off.costs)
+
+
+def test_a_walled_net_left_open_is_routed_once_more_without_its_zones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every zoned kernel call returns S1 open (as a capped relaxed search would): the reroute without zones
+    routes it, the result is kept (fewer open), and its connection is relaxed with cause ``unzoned``. With
+    yield ``off`` there is no such reroute."""
+    original = commit_module.Session.run
+
+    def run(self: Any, indices: Any, mode: int, stage: Any = None, **kw: Any) -> Any:
+        out = original(self, indices, mode, stage, **kw)
+        if not kw.get("zoned", True):
+            return out
+        for i, (_pins, conns) in zip(indices, out, strict=True):
+            if self.nets[i].plan.name == "S1":
+                conns[:] = [replace(c, status=maze.NO_PATH, path=()) for c in conns]
+        return out
+
+    monkeypatch.setattr(commit_module.Session, "run", run)
+    r = _route_gap("analog_first")
+    assert r.key.open == 0
+    assert [(net, cause) for net, _, cause in r.relaxed] == [("S1", "unzoned")]
+    assert r.partition_zones is not None
+    rows = partition_zones_json(r.partition_zones, r.relaxed)["per_net"]
+    assert rows[0]["unzoned"] == 1 and rows[0]["yielded"] == 0
+    off = _route_gap("off")
+    assert off.key.open == 1, "yield off: no reroute without zones, S1 stays open"

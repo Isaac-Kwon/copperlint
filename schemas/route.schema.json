@@ -114,7 +114,7 @@
                 "end": {"enum": ["stall", "units", "empty", "max_steps"]}
               }
             },
-            "zone_relaxed": {"description": "Only with `partition_zones`: committed connections whose path enters a cell walled for their net (listed in `partition_zones.relaxed`). A connection that cannot reach its pin with its walls closed, finds no path with them, or runs out of its per-search cap is routed once more with the walls as a search price, so a walled connection with no way round is routed without its walls (a spent unit budget can still leave one open, as without zones, and rarely a via of an earlier path of the same net can block a later connection's via site, as any cost term can); the lint reports what it then costs (PART-AD, AN-DIG-UNDER). With a yield order (`partition_zones.yield_by_speed` not `off`) a negotiation whose overuse stops falling lets the walled net first in that order route through its walls, and a walled net left with an open connection is routed once more without its zones; such connections are counted here too, with their cause in `partition_zones.relaxed`.", "$ref": "#/$defs/count"}
+            "zone_relaxed": {"description": "Only with `partition_zones`: committed connections whose path enters a cell walled for their net (listed in `partition_zones.relaxed`). A connection that cannot reach its pin with its walls closed, finds no path with them, or runs out of its per-search cap is routed once more with the walls as a search price, so a walled connection with no way round is routed without its walls (a spent unit budget can still leave one open, as without zones, and rarely a via of an earlier path of the same net can block a later connection's via site, as any cost term can); the lint reports what it then costs (PART-AD, AN-DIG-UNDER). With a yield order (`partition_zones.yield_by_speed` not `off`) a negotiation whose overuse stops falling lets a walled net that may give way, and whose shared cells lie next to its wall, route through its walls, and a walled net left with an open connection is routed once more without its zones; such connections are counted here too, with their cause in `partition_zones.relaxed`.", "$ref": "#/$defs/count"}
           }
         },
         "counts": {
@@ -267,7 +267,7 @@
               }
             },
             "per_net": {
-              "description": "Per net with a connection in `relaxed`, by net name: how many it has, and of those how many gave way (`yield`) and how many were routed without zones (`unzoned`).",
+              "description": "Per net with a connection in `relaxed`, by net name: how many it has, and of those how many gave way (`yield`) and how many were routed without zones (`unzoned`). With a yield order (`yield_by_speed` not `off`) also the net's yield rank, its factor and where the rank comes from; `params.costs` then holds the factor of each rank (`yield_quiet_permille`, `yield_slow_permille`, `yield_medium_permille`, `yield_fast_permille`) and the stall count (`yield_stall`).",
               "type": "array",
               "items": {
                 "type": "object",
@@ -277,7 +277,10 @@
                   "net": {"type": "string"},
                   "relaxed": {"$ref": "#/$defs/count"},
                   "yielded": {"$ref": "#/$defs/count"},
-                  "unzoned": {"$ref": "#/$defs/count"}
+                  "unzoned": {"$ref": "#/$defs/count"},
+                  "rank": {"description": "The yield rank the factor comes from: 0 quiet (never gives way under `analog_first` and `faster`), 1 slow, 2 medium, 3 fast. A crystal net and a net the intent claims analog rank 0 whatever their speed.", "type": "integer", "minimum": 0, "maximum": 3},
+                  "factor": {"description": "The net's yield factor in thousandths; below 1000 the net never routes through its wall for another net.", "type": "integer", "minimum": 250, "maximum": 4000},
+                  "source": {"description": "Why the net has that rank: `record:<ids>`, `clock:<id>`, `class:<id>`, `profile:<name>`, `diff_pair:<id>`, `converter:<id>`, `name`, `default`, `quiet`, `analog`, `conflict:<analog claim>`, `crystal:<ref>`, or `given` (passed by the caller).", "type": "string"}
                 }
               }
             },

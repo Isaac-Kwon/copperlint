@@ -58,3 +58,13 @@ def words(stream: bytearray | None) -> list[int]:
 
 def run(args: tuple[object, ...], params: np.ndarray, aux: list[int] | None = None) -> bytearray | None:  # type: ignore[type-arg]
     return route_grid2_py(*args[:-1], params, np.array(aux or [], dtype=np.int64))  # type: ignore[arg-type]
+
+
+def nets_at(w: list[int]) -> int:
+    """Where the per-net part of a format 2 stream starts: past the unit block, the key block, the term-state
+    block and the yield block, each read by its length word."""
+    at = 6 + w[5]
+    at += 1 + w[at]  # the key block
+    at += 1 + w[at]  # term states
+    at += 1 + w[at]  # nets that gave way
+    return at

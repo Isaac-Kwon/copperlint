@@ -25,7 +25,7 @@ from copperlint.solver.route.negotiate import UNIT_WORDS
 from copperlint.solver.route.obstacles import BLOCKED, Raster, disc_vs_segment, stamp
 from copperlint.solver.route.plan import POUR, PlanNet
 from copperlint.solver.route.tree import Access, Group, access_points
-from copperlint.solver.route.zones import ZonePlan, insert_section
+from copperlint.solver.route.zones import YIELD_KEEPS, ZonePlan, insert_section
 from copperlint.solver.wire import Obstacles
 
 NS_ROUTE: Final = uuid.UUID("8d1b6c3e-2f4a-4e7b-b1c9-5a0e7d3f9c26")
@@ -251,9 +251,11 @@ class Session:
             aux += [2, len(force), *force]
         zones = self.zones if staged and zoned else None
         section = zones.section(list(indices)) if zones is not None else []
-        if section:
+        sent_yield: list[int] = []
+        if section and zones is not None:
             aux = insert_section(aux, section)
-            aux = insert_section(aux, zones.yield_section(list(indices)) if zones is not None else [])
+            sent_yield = zones.yield_section(list(indices))
+            aux = insert_section(aux, sent_yield)
         stream = maze.route_grid2(*args, np.array(aux, dtype=np.int64)) if staged else maze.route_grid(*args)
         if stream is None:
             if own:
@@ -286,8 +288,15 @@ class Session:
             yielded = data[yield_at + 1 : yield_at + 1 + n_yield]
             if any(not 0 <= i < count for i in yielded) or yielded != sorted(set(yielded)):
                 raise ValueError("routing kernel yield block is not ascending positions of the call")
-            if yielded and not section:
-                raise ValueError("routing kernel names nets that gave way in a call without zones")
+            if yielded and not sent_yield:
+                raise ValueError("routing kernel names nets that gave way in a call without yield factors")
+            if yielded and zones is not None:
+                # only a walled net whose factor allows it may give way (never one below YIELD_KEEPS)
+                for i in yielded:
+                    if zones.wall_masks(indices[i]) == (0, 0) or zones.yields[indices[i]] < YIELD_KEEPS:
+                        raise ValueError(
+                            f"routing kernel says net {indices[i]} gave way: it has no wall or may not"
+                        )
             if not mode:
                 if warm is None:
                     spent = dict(zip(("negotiate", "legal", "ripup"), data[6:9], strict=True))

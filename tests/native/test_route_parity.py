@@ -12,6 +12,7 @@ pytest.importorskip("copperlint_native")
 
 from hypothesis import given, settings  # noqa: E402
 from hypothesis import strategies as st  # noqa: E402
+from lns_helpers import nets_at  # noqa: E402
 
 from copperlint import _native  # noqa: E402
 from copperlint.solver.route import maze  # noqa: E402
@@ -22,6 +23,10 @@ from copperlint.solver.route.obstacles import BLOCKED, RuleClass, stencils  # no
 pytestmark = pytest.mark.native
 
 PITCH = 205_000
+
+
+def _ints(stream: bytes | bytearray) -> list[int]:
+    return np.frombuffer(stream, dtype=np.int64).tolist()  # pyright: ignore[reportUnknownMemberType]
 
 
 @st.composite
@@ -143,7 +148,7 @@ def test_v2_with_full_shares_is_v1(args: tuple[Any, ...]) -> None:
     assert two is not None
     budget = int(args[-1][10])
     if budget == 0 or np.frombuffer(two, dtype=np.int64)[6] < budget:  # word 6: negotiate units
-        assert two[8 * 25 :] == one[8 * 5 :]  # 25 header words
+        assert two[8 * nets_at(_ints(two)) :] == one[8 * 5 :]  # the header words
     unlimited = args[-1].copy()
     unlimited[10] = 0
     call_one = (*args[:-1], unlimited)
@@ -151,7 +156,7 @@ def test_v2_with_full_shares_is_v1(args: tuple[Any, ...]) -> None:
     call_u = (*args[:-1], np.array([*unlimited, *V2_DEFAULTS], dtype=np.int64), np.zeros(0, dtype=np.int64))
     two_u = route_grid2_py(*call_u)  # pyright: ignore[reportCallIssue]
     assert one_u is not None and two_u is not None
-    assert two_u[8 * 25 :] == one_u[8 * 5 :]
+    assert two_u[8 * nets_at(_ints(two_u)) :] == one_u[8 * 5 :]
     assert _native.NATIVE.route_grid(*args) == one
 
 
@@ -469,3 +474,116 @@ def test_v2_walled_trees_native_equals_python(seed: int, yields: bool) -> None:
     want = route_grid2_py(*args)
     assert want is not None
     assert _native.NATIVE.route_grid2(*args) == want
+
+
+def contested_case(seed: int) -> tuple[tuple[Any, ...], list[int] | None, list[int]]:
+    """2-4 two-pin nets from the left to the right edge of a 9..13 x 4..7 grid of 1-2 layers and 1-2 rule
+    classes, a zone over every row but one or two (between the outer columns), most nets walled from it, so
+    the walled nets contest the free rows; sometimes blocked cells and via sites, a via halo, a permuted
+    order, random yield factors, 6 / 12 / 30 iterations, a bounded budget, LNS on. Returns the call, the
+    factors (None without a yield section) and the wall bits."""
+    import random
+
+    from copperlint.solver.route.grid import DIRS
+
+    rng = random.Random(seed)
+    nx, ny = rng.randint(9, 13), rng.randint(4, 7)
+    n = nx * ny
+    nl = rng.randint(1, 2)
+    nk = rng.choice([1, 1, 2])
+    m = rng.randint(2, min(4, ny))
+    off: list[int] = []
+    idx = np.zeros((4, nk, nk, 9, 2), dtype=np.int64)
+    halo = rng.random() < 0.3
+    for a in range(nk):
+        for b in range(nk):
+            for d, (dx, dy) in enumerate(DIRS):
+                idx[0, a, b, d] = (len(off) // 2, 2)
+                off += [0, 0, dx, dy]
+            if halo:
+                idx[3, a, b, 8] = (len(off) // 2, 9)
+                off += [v for dx in (-1, 0, 1) for dy in (-1, 0, 1) for v in (dx, dy)]
+    left, right = rng.sample(range(ny), m), rng.sample(range(ny), m)
+    rows: list[tuple[int, int, int]] = []
+    pin_ptr, net_ptr = [0], [0]
+    pins: set[int] = set()
+    for k in range(m):
+        for c in (left[k] * nx, right[k] * nx + nx - 1):
+            pins.add(c)
+            for layer in sorted(rng.sample(range(nl), rng.randint(1, nl))):
+                rows.append((layer, c, 0))
+            pin_ptr.append(len(rows))
+        net_ptr.append(net_ptr[-1] + 2)
+    dens = rng.choice([0.0, 0.0, 0.05])
+    blk = np.zeros((nk, nl, ny, nx), dtype=np.uint32)
+    for layer in range(nl):
+        for c in range(n):
+            if c not in pins and rng.random() < dens:
+                blk[:, layer, c // nx, c % nx] = BLOCKED
+    via = np.zeros((nk, ny, nx), dtype=np.uint32)
+    for c in range(n):
+        if rng.random() < rng.choice([0.0, 0.3]):
+            via[:, c // nx, c % nx] = BLOCKED
+    free = set(rng.sample(range(ny), rng.randint(1, 2)))
+    runs: list[int] = []
+    for y in range(ny):
+        if y not in free:
+            runs += [y * nx + 1, nx - 2]
+    lmask = (1 << nl) - 1 if rng.random() < 0.7 else rng.randint(1, (1 << nl) - 1)
+    body = [1, 2, rng.choice([8000, 500]), PITCH, lmask, len(runs) // 2, *runs, 0, 0]
+    body += [65536, 0, 0, 1_000_000, 0, 0]
+    walls = [1 if rng.random() < 0.8 else 0 for _ in range(m)]
+    for k in range(m):
+        body += [walls[k], 0, 0, 0, 0]
+    aux = [4, len(body), *body]
+    ys = [rng.choice([250, 500, 999, 1000, 1500, 2000, 2000, 4000]) for _ in range(m)]
+    with_y = rng.random() < 0.9
+    if with_y:
+        yb = [v for k in range(m) if ys[k] != 1000 for v in (k, ys[k])]
+        aux += [5, len(yb), *yb]
+    its = rng.choice([6, 12, 30])
+    window = maze.pack_window(rng.choice([0, 2]), rng.choice([0, 1, 3]))
+    params = [1000, 1414, 200, 1000, 8000, 500, 1500, 200, its, 2_000_000, rng.choice([0, 0, 0, 3000, 30000])]
+    params += [0, rng.choice([1_000_000, 300]), rng.choice([1_000_000, 600]), 0, window]
+    params += [2, 600, 500, 800, rng.choice([0, 0, 1]), rng.randint(-5, 5), 4, 8, 65536, 15, 40, 0, 0]
+    params += [rng.choice([0, 1000]), 0, 0]
+    order = list(range(m))
+    rng.shuffle(order)
+    meta = [(rng.randrange(nk), k + 1, 0, 0) for k in range(m)]
+    args = (
+        nx,
+        ny,
+        nl,
+        nk,
+        blk,
+        via,
+        np.array([1000] * nl, dtype=np.int64),
+        np.array(off, dtype=np.int32).reshape(-1, 2),
+        idx,
+        np.array(rows, dtype=np.int64).reshape(-1, 3),
+        np.array(pin_ptr, dtype=np.int64),
+        np.array(net_ptr, dtype=np.int64),
+        np.array(meta, dtype=np.int64).reshape(-1, 4),
+        np.array(order, dtype=np.int64),
+        np.zeros((2, nk, nl + 1, ny, nx), dtype=np.uint16),
+        np.array(params, dtype=np.int64),
+        np.array(aux, dtype=np.int64),
+    )
+    return args, ys if with_y else None, walls
+
+
+@settings(deadline=None, max_examples=300, derandomize=True)
+@given(st.integers(0, 2**32 - 1))
+def test_v2_contested_rows_native_equals_python(seed: int) -> None:
+    """Walled nets contesting the rows a zone leaves free (the stop rule's cases: nets giving way, several in
+    one call, ties, early stops, bounded budgets, LNS after a give-way): byte-equal, and only a walled net
+    whose factor is at least 1000 gives way."""
+    args, ys, walls = contested_case(seed)
+    want = route_grid2_py(*args)
+    got = _native.NATIVE.route_grid2(*args)
+    assert (want is None) == (got is None)
+    if want is None:
+        return
+    assert got == want
+    gave = gave_way(want)
+    assert all(ys is not None and ys[g] >= 1000 and walls[g] for g in gave)

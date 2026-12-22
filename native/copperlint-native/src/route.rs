@@ -1157,6 +1157,8 @@ struct Router<'a> {
     yields: Option<&'a [i64]>,
     /// Per net: it gave way in negotiation, so its walls are prices for the rest of the call.
     lifted: Vec<bool>,
+    /// The largest yield factor of the call (1000 without the section): F15 divides by it.
+    top: i64,
 }
 
 impl<'a> Router<'a> {
@@ -1204,12 +1206,33 @@ impl<'a> Router<'a> {
             reach: Reach::default(),
             yields,
             lifted: vec![false; n_nets],
+            top: yields.and_then(|y| y.iter().copied().max()).unwrap_or(1000),
         }
     }
 
-    /// The present-cost factor of a net's searches (F15): `pres * yield_permille / 1000`, one floor.
+    /// The present cost of a net's searches (F15): `pres * yield_permille / top`, one floor, so the nets of the
+    /// largest factor pay `pres` as without the section and the others less.
     fn pres_of(&self, net: usize) -> i64 {
-        self.yields.map_or(self.pres, |y| self.pres * y[net] / 1000)
+        self.yields.map_or(self.pres, |y| self.pres * y[net] / self.top)
+    }
+
+    /// The cell `c` (`layer * n + cell`, the via plane for a via) or a 4-neighbour on its layer (every track
+    /// layer for a via) is walled for `net`.
+    fn touches(&self, z: &Zones, net: usize, c: usize) -> bool {
+        let (nx, ny, nl) = (self.input.nx, self.input.ny, self.input.nl);
+        let n = nx * ny;
+        let (layer, cell) = (c / n, c % n);
+        let (x0, y0) = ((cell % nx) as i64, (cell / nx) as i64);
+        let q = ZoneQ::of(z, net, &self.exempt[net]);
+        let mut near = vec![cell];
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let (x, y) = (x0 + dx, y0 + dy);
+            if x >= 0 && x < nx as i64 && y >= 0 && y < ny as i64 {
+                near.push(y as usize * nx + x as usize);
+            }
+        }
+        let mut layers = if layer == nl { 0..nl } else { layer..layer + 1 };
+        layers.any(|l| near.iter().any(|&c2| q.walled(l, c2, (l * n + c2) as u32)))
     }
 
     fn offsets(&self, family: usize, a: usize, b: usize, d: u8) -> &'a [i32] {
@@ -1446,20 +1469,20 @@ impl<'a> Router<'a> {
         over
     }
 
-    /// When negotiation has stalled (spec: zone routing section 9.1, rev 2e): among the walled nets whose centre
-    /// line holds an overused cell, the one first in the yield order (largest factor, then input order) gives
-    /// way: its walls become prices for the rest of the call (`Some(true)`). With none that may give way:
-    /// `Some(false)` when such walled nets are all last in the order (they never give way) and no net that gave
-    /// way earlier still holds an overused cell, so the overuse is the walls' and negotiation stops; `None`
-    /// otherwise (no walled net holds one, or a net that gave way may still move off), negotiation runs on.
-    fn give_way(&mut self, over: &[usize], prints: &[Option<Print>], y: &[i64]) -> Option<bool> {
+    /// When negotiation has stalled (see the Python reference's module text): among the walled nets that have
+    /// not given way and hold a cell of the `plateau` (sorted; the cells overused in every iteration since the
+    /// count last fell) that is on or next to a cell walled for them, the one with the largest factor gives way
+    /// (on a tie the last in the input order): its walls become prices for the rest of the call
+    /// (`Some(true)`). With none: `Some(false)` when every overused cell lies on the centre line of a walled net
+    /// that never gives way and no net that gave way holds one, so negotiation stops; `None` otherwise, it runs
+    /// on.
+    fn give_way(&mut self, over: &[usize], plateau: &[usize], prints: &[Option<Print>], y: &[i64]) -> Option<bool> {
         let z = self.zones?;
         let per_class = self.hist.len();
-        let mut marked = vec![false; per_class];
-        for &c in over {
-            marked[c] = true;
-        }
-        let (mut walled_on, mut moving, mut pick) = (false, false, None::<usize>);
+        let mut sorted_over = over.to_vec();
+        sorted_over.sort_unstable();
+        let (mut moving, mut pick) = (false, None::<usize>);
+        let mut covered: Vec<usize> = Vec::new();
         for &net in self.input.order {
             let net = net as usize;
             let m = &z.nets[net];
@@ -1467,15 +1490,22 @@ impl<'a> Router<'a> {
                 continue;
             }
             let Some(print) = &prints[net] else { continue };
-            if !print.used.iter().any(|&i| marked[i % per_class]) {
+            let held: Vec<usize> =
+                print.used.iter().map(|&i| i % per_class).filter(|c| sorted_over.binary_search(c).is_ok()).collect();
+            if held.is_empty() {
                 continue;
             }
             if self.lifted[net] {
                 moving = true;
                 continue;
             }
-            walled_on = true;
-            if y[net] >= YIELD_KEEPS && pick.is_none_or(|p| y[net] > y[p]) {
+            if y[net] < YIELD_KEEPS {
+                covered.extend(held);
+                continue;
+            }
+            if pick.is_none_or(|p| y[net] >= y[p])
+                && held.iter().any(|&c| plateau.binary_search(&c).is_ok() && self.touches(z, net, c))
+            {
                 pick = Some(net);
             }
         }
@@ -1483,7 +1513,9 @@ impl<'a> Router<'a> {
             self.lifted[net] = true;
             return Some(true);
         }
-        (walled_on && !moving).then_some(false)
+        covered.sort_unstable();
+        covered.dedup();
+        (!moving && covered.len() == sorted_over.len()).then_some(false)
     }
 
     /// The legal pass in `order`: a net not in `again` keeps its route when no net before it has a cell of it.
@@ -1682,8 +1714,9 @@ impl<'a> Router<'a> {
             }
             let mut blame: Vec<usize> = order.iter().copied().filter(|&net| is_open(&results[net])).collect();
             if let Some(y) = self.yields {
-                // the yielding net is blamed first; equal factors keep plan order (the sort is stable)
-                blame.sort_by_key(|&net| Reverse(y[net]));
+                // the smaller factor is served first, so an open net that never gives way comes before every
+                // net that may; equal factors keep plan order (the sort is stable)
+                blame.sort_by_key(|&net| y[net]);
             }
             blame.extend(force.iter().copied().filter(|&net| tainted[net] && !is_open(&results[net])));
             if blame.is_empty() {
@@ -1719,7 +1752,9 @@ impl<'a> Router<'a> {
                 for &i in &used {
                     self.seen[i] = false;
                 }
-                conflicts.sort_by_key(|&(shared, at, _)| (Reverse(shared), at));
+                let y = self.yields;
+                // the most shared cells first, then the larger yield factor, then plan order
+                conflicts.sort_by_key(|&(shared, at, net)| (Reverse(shared), Reverse(y.map_or(0, |y| y[net])), at));
             }
             let mut ripped = vec![target];
             ripped.extend(conflicts.iter().take(self.p.lns_k as usize - 1).map(|c| c.2));
@@ -1855,8 +1890,10 @@ impl<'a> Router<'a> {
             }
             self.stamp_all(&order, &prints);
         } else if self.p.mode == 0 {
-            // with NET_YIELD: the smallest overused count so far and the iterations since it
+            // with NET_YIELD: the smallest overused count so far, the iterations since it and the cells overused
+            // in every one of them (sorted)
             let (mut least, mut stall) = (usize::MAX, 0i64);
+            let mut plateau: Vec<usize> = Vec::new();
             'iterations: for it in 1..=self.p.iterations {
                 iterations_run = it;
                 for &net in input.order {
@@ -1900,14 +1937,21 @@ impl<'a> Router<'a> {
                     break;
                 }
                 if let Some(y) = self.yields {
+                    let mut now = over.clone();
+                    now.sort_unstable();
                     if over.len() < least {
-                        (least, stall) = (over.len(), 0);
+                        (least, stall, plateau) = (over.len(), 0, now);
                     } else {
                         stall += 1;
+                        plateau.retain(|c| now.binary_search(c).is_ok());
                     }
                     if stall >= YIELD_STALL {
-                        match self.give_way(&over, &prints, y) {
-                            Some(true) => (least, stall) = (over.len(), 0),
+                        match self.give_way(&over, &plateau, &prints, y) {
+                            Some(true) => {
+                                let mut now = over.clone();
+                                now.sort_unstable();
+                                (least, stall, plateau) = (over.len(), 0, now);
+                            }
                             Some(false) => break,
                             None => {}
                         }
@@ -1960,8 +2004,14 @@ impl<'a> Router<'a> {
                         *at = (*at + self.p.hist_add).min(self.p.hist_cap);
                     }
                 }
-                let rest: Vec<usize> = order.iter().copied().filter(|net| !failed.contains(net)).collect();
-                order = failed.iter().copied().chain(rest).collect();
+                // failed nets first, the rest after them, each in the old order; with yield factors the nets that
+                // never give way come before every net that may (the sort is stable)
+                let mut is_failed = vec![false; n_nets];
+                for &net in &failed {
+                    is_failed[net] = true;
+                }
+                let yields = self.yields;
+                order.sort_by_key(|&net| (yields.is_some_and(|y| y[net] >= YIELD_KEEPS), !is_failed[net]));
                 self.legal_pass(&order, &failed, &mut results, &mut prints)?;
                 let now = open(&results);
                 if now >= best_open {
@@ -2269,7 +2319,7 @@ mod tests {
         let two = run2(&b, &v2_params(&b), &[]).unwrap();
         assert_eq!((two[0], two[5], two[15], two[16]), (2, 10, 0, 6), "no zones: nothing relaxed");
         assert_eq!(two[6] + two[7] + two[8], two[2], "units add up to the expansions");
-        assert_eq!(&two[25..], &one[5..]);
+        assert_eq!(&two[key_of(&two).2..], &one[5..]);
         assert_eq!(
             &two[17..25],
             [0, 0, 0, 0, 0, two[22], 0, 0],
@@ -2523,7 +2573,7 @@ mod tests {
         let plain = run2(&b, &p, &zones).unwrap();
         assert!(yielded(&plain).is_empty(), "without NET_YIELD nobody gives way");
         assert_eq!(plain[1], 30, "the wall-made overuse runs to the iteration cap");
-        for (y0, y1, who) in [(2000, 500, 0), (500, 2000, 1), (2000, 1500, 0), (1000, 1000, 0)] {
+        for (y0, y1, who) in [(2000, 500, 0), (500, 2000, 1), (2000, 1500, 0), (1000, 1000, 1)] {
             let mut aux = zones.clone();
             let body: Vec<i64> = [(0, y0), (1, y1)]
                 .into_iter()
@@ -2533,7 +2583,7 @@ mod tests {
             aux.extend([TAG_YIELD, body.len() as i64]);
             aux.extend(body);
             let out = run2(&b, &p, &aux).unwrap();
-            assert_eq!(yielded(&out), vec![who], "the larger factor gives way, a tie the first net");
+            assert_eq!(yielded(&out), vec![who], "the larger factor gives way, on a tie the last net in the order");
             assert!(out[1] < 30, "negotiation ends before the cap");
             assert_eq!(out[3], 0, "no cell is left overused");
             assert!(out[15] >= 1, "its path enters its wall and is counted relaxed");

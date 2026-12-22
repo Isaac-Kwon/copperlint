@@ -8,9 +8,10 @@ Partition zones (``RouteOptions.zones`` or the intent's ``zone_mode``; off by de
 of the analog / digital partitions and the converter bodies the lint judges (``zones.build_zones``, with the
 lint engine's rules, weights and overrides). Off, or with no zone to build, the kernel calls and the result
 are as before. With a zone built, the yield order (``RouteOptions.yield_by_speed`` or the intent's
-``yield_by_speed``, default ``analog_first``) gives every net a factor: inside a plan tier the nets that yield
-less are routed and committed first, the kernel calls carry the factors (``NET_YIELD``), and a walled net that
-keeps an open connection is routed once more without its zones.
+``yield_by_speed``, default ``analog_first``) gives every net a factor: inside a plan tier the nets that never
+give way are routed and committed first (the others keep their plan order), the kernel calls carry the
+factors (``NET_YIELD``), and a walled net that keeps an open connection is routed once more without its
+zones.
 """
 
 from __future__ import annotations
@@ -53,7 +54,7 @@ from copperlint.solver.route.obstacles import BLOCKED, RuleClass, rasterise, ste
 from copperlint.solver.route.plan import POUR, PlanNet, RouteOptions, RoutingPlan, make_plan
 from copperlint.solver.route.planes import PlaneMap, PlaneRow
 from copperlint.solver.route.tree import Group, pin_of, prim_order
-from copperlint.solver.route.zones import ZonePlan, build_zones
+from copperlint.solver.route.zones import YIELD_STALL, ZonePlan, build_zones, quiet_first, yield_permille
 from copperlint.solver.wire import Obstacles, WireRules
 
 KERNEL_VERSION: Final = 0
@@ -463,9 +464,11 @@ def _prepare(
             zone_notes,
         )
     if zone_plan is not None and zone_plan.yields:
-        # inside a plan tier the nets that yield less go first (routing order, kernel order, commit order)
+        # inside a plan tier the nets that never give way go first, the rest keep their plan order (routing
+        # order, kernel order, commit order)
         factor = dict(zip((nz.net for nz in zone_plan.nets), zone_plan.yields, strict=True))
-        ordered = sorted(plan.nets, key=lambda n: (n.tier, factor[n.name], n.hpwl, n.name))
+        at = quiet_first([n.tier for n in plan.nets], [factor[n.name] for n in plan.nets])
+        ordered = [plan.nets[i] for i in at]
         plan = replace(plan, nets=tuple(ordered))
         zone_plan = zone_plan.reordered([n.name for n in ordered])
     owners = {n.name: i + 1 for i, n in enumerate(plan.nets)}
@@ -659,6 +662,12 @@ def route_board(
             )
     zone_plan = session.zones if session is not None else None
     zone_costs = {"zone_mult": zone_plan.zone_mult} if zone_plan is not None else {}
+    if zone_plan is not None and zone_plan.yields:
+        # the factor table of the order used (by rank) and the stall count of the stop rule
+        order = zone_plan.yield_by_speed
+        for rank, name in enumerate(("quiet", "slow", "medium", "fast")):
+            zone_costs[f"yield_{name}_permille"] = yield_permille(order, rank)
+        zone_costs["yield_stall"] = YIELD_STALL
     return RouteResult(
         tuple(sorted(results, key=lambda r: r.name)),
         tuple(tracks),

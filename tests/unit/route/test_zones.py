@@ -30,6 +30,7 @@ from copperlint.solver.route.zones import (
     gate_mask,
     insert_section,
     polygon_mask,
+    quiet_first,
     ring_spans,
     to_runs,
     window_mask,
@@ -682,3 +683,41 @@ def test_without_speed_information_digital_nets_share_one_factor() -> None:
     factor = dict(zip(nets, plan.yields, strict=True))
     assert {factor[n] for n in ("N3", "N4", "N7", "N8")} == {2000}, "every digital net ranks slow"
     assert {factor[n] for n in ("N1", "N2", "GND")} == {500}
+
+
+def test_each_net_carries_its_yield_rank_and_source_and_a_conflict_net_gets_a_note() -> None:
+    """``mixed_board`` with a converter on D1 whose analog pin is N3 (digital by partition): N3 ranks 0 with
+    its claim as the source, never gives way, and the plan says so in a note; the per-net table names rank,
+    factor and source."""
+    static, pl, it = mixed_board()
+    adc = {"id": "ADC", "part": "D1", "analog_pins": ["D1.1"], "digital_pins": ["D1.2"]}
+    it = {**it, "data_converters": [{**adc, "provenance": {"source": "test"}, "status": "approved"}]}
+    nets = sorted(n.name for n in static.nets)
+    plan = build_zones(
+        static, pl, it, grid=GRID, layers=LAYERS, nets=nets, facts=simple_facts(static),
+        params=ZoneParams(mode="wall"),
+    )  # fmt: skip
+    assert plan is not None
+    why = plan.yield_of()
+    assert why["N3"] == (0, 500, "conflict:converter:ADC")
+    assert why["N4"] == (2, 1500, "converter:ADC")
+    assert why["N1"] == (0, 500, "quiet")
+    assert any(n.startswith("net N3: the intent claims it analog (converter:ADC)") for n in plan.notes)
+    again = plan.reordered(list(reversed(nets)))
+    assert again.yield_of() == why
+    off = build_zones(
+        static, pl, it, grid=GRID, layers=LAYERS, nets=nets, facts=simple_facts(static),
+        params=ZoneParams(mode="wall", yield_by_speed="off"),
+    )  # fmt: skip
+    assert off is not None and off.yield_of() == {} and off.ranks == () and off.sources == ()
+    assert not any("claims it analog" in n for n in off.notes)
+
+
+def test_quiet_first_moves_only_the_nets_that_never_give_way() -> None:
+    """Inside each tier the nets below 1000 come first; every other net keeps its plan place (no sort by
+    factor: a medium net stays ahead of a slow one when the plan puts it there)."""
+    tiers = [1, 1, 1, 3, 3, 3, 3]
+    factors = [2000, 500, 1000, 1500, 2000, 500, 1000]
+    assert quiet_first(tiers, factors) == [1, 0, 2, 5, 3, 4, 6]
+    assert quiet_first(tiers, [1000] * 7) == list(range(7))
+    assert quiet_first([], []) == []

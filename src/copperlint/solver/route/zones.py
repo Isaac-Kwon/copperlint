@@ -38,12 +38,14 @@ some of the nets. The kernel walls a net off its ``wall_*`` cells except its own
 only on zones whose crossing weight is not 0.
 
 Who gives way where the zones leave a conflict (``yield_by_speed``, spec zone routing section 9): each net
-gets a yield factor in thousandths from its speed rank (``_signal.speed_rank``) and the order, by its
-position in the order: 2000, 1500, 1000, 500 (heuristic). ``analog_first`` (default) puts slow, medium,
-fast digital nets, then quiet ones (analog, reference, guard, ground, power); ``faster`` fast, medium, slow,
-quiet; ``slower`` quiet, slow, medium, fast; ``off`` gives no factor. ``ZonePlan.yield_section`` is the
-``NET_YIELD`` payload (tag 5); only a call that carries zones carries it. The last in the order (500)
-never gives its wall away.
+gets a yield factor in thousandths from its yield rank (``_signal.yield_ranked``: the speed rank, with crystal
+nets and nets the intent claims analog at 0 whatever their speed) and the order, by its position in the
+order: 2000, 1500, 1000, 500 (heuristic). ``analog_first`` (default) puts slow, medium, fast digital nets,
+then quiet ones (analog, reference, guard, crystal, ground, power); ``faster`` fast, medium, slow, quiet;
+``slower`` quiet, slow, medium, fast; ``off`` gives no factor. ``ZonePlan.yield_section`` is the
+``NET_YIELD`` payload (tag 5); only a call that carries zones carries it. A factor below ``YIELD_KEEPS``
+(the last in the order, 500) never gives its wall away, and :func:`quiet_first` puts such nets first in
+their plan tier.
 
 Core purity: this module imports no KiCad, network or file-writing code. Unknowns of the rules it reads go
 to throw-away contexts and come back as notes, once, so they do not pile up in a caller's report.
@@ -99,6 +101,11 @@ YIELD_RANKS: Final = {"analog_first": (1, 2, 3, 0), "faster": (3, 2, 1, 0), "slo
 """Speed ranks (3 fast, 2 medium, 1 slow, 0 quiet) in yield order, most first."""
 YIELD_PERMILLE: Final = (2000, 1500, 1000, 500)
 """HEURISTIC. The factor of each position in the yield order (the kernel's bounds are 250..4000)."""
+YIELD_KEEPS: Final = 1000
+"""A net whose factor is below this never gives way (the kernel's rule): it never routes through its wall for
+another net, and it is first in its plan tier."""
+YIELD_STALL: Final = 3
+"""HEURISTIC. The kernel's stall count before a walled net gives way (reported in route@0)."""
 Q16: Final = 65536
 
 Relation = Literal["own", "crossing", "foreign", "none"]
@@ -178,6 +185,12 @@ class ZonePlan:
     """The yield order (``off``: no ``NET_YIELD`` section)."""
     yields: tuple[int, ...] = ()
     """Per net (in ``nets`` order) its yield factor in thousandths; empty when the order is ``off``."""
+    ranks: tuple[int, ...] = ()
+    """Per net (in ``nets`` order) the yield rank its factor comes from (0 quiet .. 3 fast); empty when the
+    order is ``off``."""
+    sources: tuple[str, ...] = ()
+    """Per net (in ``nets`` order) why it has that rank (``_signal.speed_source``'s words, ``crystal:<ref>``,
+    or ``given`` for a rank the caller passed); empty when the order is ``off``."""
 
     def payload(self, indices: Sequence[int] | None = None) -> list[int]:
         """The words of the ``ZONES`` section: ``[n_zones, mode, zone_mult, pitch_nm, per zone ..., per net
@@ -234,7 +247,18 @@ class ZonePlan:
             self,
             nets=tuple(self.nets[i] for i in idx),
             yields=tuple(self.yields[i] for i in idx) if self.yields else (),
+            ranks=tuple(self.ranks[i] for i in idx) if self.ranks else (),
+            sources=tuple(self.sources[i] for i in idx) if self.sources else (),
         )
+
+    def yield_of(self) -> dict[str, tuple[int, int, str]]:
+        """Per net name ``(yield rank, factor, rank source)``; empty when the order is ``off``."""
+        if not self.yields:
+            return {}
+        return {
+            nz.net: (r, f, src)
+            for nz, r, f, src in zip(self.nets, self.ranks, self.yields, self.sources, strict=True)
+        }
 
     def without(self, names: Iterable[str], why: str) -> ZonePlan:
         """The plan with no wall, price or pad-tree cost for the nets ``names`` (each one that had a pair is
@@ -755,7 +779,7 @@ def build_zones(
     masks: dict[str, list[int]] = {n: [0, 0, 0, 0] for n in nets}
     mst_words: dict[str, list[int]] = {n: [0] * len(zones) for n in nets}
     ranks: dict[str, int] = {}
-    if zp.wall_min_speed > 0 or zp.yield_by_speed != "off":
+    if zp.wall_min_speed > 0:
         ranks = {**_signal.speed_rank(static, intent, speed_ctx), **(speed_rank or {})}
     for zone in zones:
         inside_f, gate_f, has_window = flat[zone.id]
@@ -805,12 +829,26 @@ def build_zones(
     for row in masks.values():
         row[0] &= ~row[2]
         row[1] &= ~row[3]
+    order = zp.yield_by_speed
+    yranked: dict[str, tuple[int, str]] = {}
+    if order != "off":
+        yranked = {
+            **_signal.yield_ranked(static, intent, speed_ctx),
+            **{n: (r, "given") for n, r in (speed_rank or {}).items()},
+        }
+        for n in nets:
+            r, src = yranked.get(n, (0, "quiet"))
+            if src.startswith("conflict:"):
+                notes.append(
+                    f"net {n}: the intent claims it analog ({src.removeprefix('conflict:')}) and the "
+                    f"partitions or a digital entry claim it digital; yield rank {r}, it never gives way"
+                )
     _unknowns(notes, (ad_ctx, gnd_ctx, adu_ctx, speed_ctx))
     nz = tuple(
         NetZones(n, masks[n][0], masks[n][1], masks[n][2], masks[n][3], tuple(mst_words[n])) for n in nets
     )
     kept = {z.id for z in zones}
-    order = zp.yield_by_speed
+    yrank = [yranked.get(n, (0, "quiet")) for n in nets] if order != "off" else []
     return ZonePlan(
         zp.mode,
         zp.zone_mult,
@@ -822,8 +860,17 @@ def build_zones(
         grid.p,
         len(lay.specs),
         order,
-        () if order == "off" else tuple(yield_permille(order, ranks.get(n, 0)) for n in nets),
+        tuple(yield_permille(order, r) for r, _ in yrank),
+        tuple(r for r, _ in yrank),
+        tuple(src for _, src in yrank),
     )
+
+
+def quiet_first(tiers: Sequence[int], factors: Sequence[int]) -> list[int]:
+    """Positions of a plan's nets (``tiers`` and ``factors`` in plan order, tiers ascending) in commit order:
+    inside each tier the nets that never give way (factor below ``YIELD_KEEPS``) first, every other net in
+    its old place relative to the others (the full sort by factor is not used)."""
+    return sorted(range(len(tiers)), key=lambda i: (tiers[i], factors[i] >= YIELD_KEEPS, i))
 
 
 def yield_permille(order: str, rank: int) -> int:
@@ -891,9 +938,11 @@ __all__ = [
     "MAX_FACTOR",
     "MAX_ZONES",
     "MODES",
+    "YIELD_KEEPS",
     "YIELD_ORDERS",
     "YIELD_PERMILLE",
     "YIELD_RANKS",
+    "YIELD_STALL",
     "YIELD_TAG",
     "ZONES_TAG",
     "CostOnly",
@@ -907,6 +956,7 @@ __all__ = [
     "insert_section",
     "intent_zone_params",
     "polygon_mask",
+    "quiet_first",
     "read_zone_params",
     "ring_spans",
     "to_runs",

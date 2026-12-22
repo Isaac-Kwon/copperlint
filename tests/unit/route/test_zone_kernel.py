@@ -425,10 +425,10 @@ def test_a_stalled_negotiation_lets_the_first_net_in_the_yield_order_give_way(ke
     assert plain is not None
     assert yielded(plain) == [], "without NET_YIELD nobody gives way"
     assert plain[1] == 30 and plain[3] > 0, "the wall-made overuse runs to the iteration cap"
-    for factors, who in (([2000, 500], 0), ([500, 2000], 1), ([2000, 1500], 0), ([1000, 1000], 0)):
+    for factors, who in (([2000, 500], 0), ([500, 2000], 1), ([2000, 1500], 0), ([1000, 1000], 1)):
         out = call(kernel, args, contested(factors))
         assert out is not None
-        assert yielded(out) == [who], "the larger factor gives way, on a tie the first net"
+        assert yielded(out) == [who], "the larger factor gives way, on a tie the last net in the order"
         assert out[1] < 30 and out[3] == 0, "negotiation ends before the cap with no cell overused"
         assert out[15] >= 1, "its path enters its wall and is counted relaxed"
         paths = [cells for _, cells in conns(out)]
@@ -462,3 +462,59 @@ def test_python_and_native_agree_on_the_yield_cases() -> None:
     ):
         args = board(9, 5, 1, nets)
         assert call(route_grid2_py, args, aux) == call(_native_call, args, aux)
+
+
+CROSSING = [(6, 11), (1, 31), (24, 29)]
+"""Three nets on a 6 x 6 grid whose straight routes cross."""
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_the_nets_of_the_largest_factor_pay_the_present_price_as_without_the_section(kernel: Kernel) -> None:
+    """F15 divides by the call's largest factor: when every net has it, the routes are those of a call with
+    no yield section; a smaller factor prices a net's crowded cells lower than that."""
+    args = board(6, 6, 1, CROSSING)
+    plain = call(kernel, args, [])
+    assert plain is not None
+    assert call(kernel, args, yield_section([2000, 2000, 2000])) == plain
+    assert call(kernel, args, yield_section([4000, 4000, 4000])) == plain
+
+
+def _crossing_below(rows: int) -> list[Any]:
+    """The contested board (rows 0..4) with ``rows`` more rows under it: on row 6 net 2 runs from column 0 to
+    8, net 3 from (4, 5) down to (4, 7), rows 5 and 7 blocked except those two pins, so nets 2 and 3 must
+    share (4, 6) whatever the prices."""
+    nets = [*CONTESTED, (54, 62), (49, 67)]
+    args = board(9, 5 + rows, 1, nets)
+    for x in range(9):
+        if x != 4:
+            args[4][0, 0, 5, x] = BLOCKED
+            args[4][0, 0, 7, x] = BLOCKED
+    return args
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_a_net_that_never_gives_way_does_not_stop_negotiation_while_other_overuse_is_left(
+    kernel: Kernel,
+) -> None:
+    """Both walled nets of the contested rows never give way, and two unwalled nets cross below them: the
+    overuse is not only the walls', so negotiation runs on to the cap instead of stopping at the stall."""
+    args = _crossing_below(3)
+    masks = [[1, 0, 0, 0, 0], [1, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]
+    zone = zone_section(2, CONTESTED_ZONE, [], PART, masks)
+    out = call(kernel, args, [*zone, *yield_section([500, 500, 1000, 1000])])
+    assert out is not None
+    assert yielded(out) == []
+    assert out[1] == 30, "no stop at the first stall"
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_a_walled_net_whose_overuse_is_away_from_its_wall_does_not_give_way(kernel: Kernel) -> None:
+    """Net 2 (factor 2000) is walled from a zone in a corner far from the one cell it must share with net 3:
+    giving its wall away would not help, so it keeps it and negotiation runs on to the cap."""
+    args = _crossing_below(3)
+    masks = [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [1, 0, 0, 0, 0], [0, 0, 0, 0, 0]]
+    zone = zone_section(2, [(0, 1)], [], PART, masks)
+    out = call(kernel, args, [*zone, *yield_section([1000, 1000, 2000, 1000])])
+    assert out is not None
+    assert yielded(out) == [], "the shared cell does not touch its wall"
+    assert out[1] == 30
