@@ -80,8 +80,10 @@ With approved `partitions` in the design intent, the router can keep each net ou
 to, read the way the lint reads them: the region `PART-AD` measures, and the bodies of the converters, references
 and analog boundary parts that `AN-DIG-UNDER` protects.
 
-- `--zones wall` closes those cells to the foreign nets. When a connection has no other path, it is routed through
-  the wall once more and counted in `stats.zone_relaxed` of the result.
+- `--zones wall` closes those cells to the foreign nets. When a connection has no other path, or the search for one
+  runs out of its per-search limit, it is routed through the wall once more, so the wall does not leave it open (a
+  spent unit budget still can, as without zones). The result counts it in `stats.zone_relaxed` and lists it with
+  its net under `partition_zones.relaxed`.
 - `--zones cost` adds a price for each step into such a cell instead (`zone_mult` in the routing `params`, in
   thousandths of a base step).
 - `--zones off` routes without zones. Without the option, the `zone_mode` routing parameter decides; its default is
@@ -90,7 +92,8 @@ and analog boundary parts that `AN-DIG-UNDER` protects.
 Some pairs get a price even in `wall` mode, for example a net with a pad inside the partition. The result lists them
 with the reason under `partition_zones.cost_only`, and the summary prints them. Poured nets get no wall and no price,
 and the zones lie on the track layers only. A board without partitions builds no zone, so its result is the same
-as with `--zones off`. Crossings of a partition boundary are not walled or priced yet: no rule reports them.
+as with `--zones off`. When a board has partitions but no zone is built (for example `PART-AD` is off, or every net
+only crosses a boundary), a note in the result says why. Crossings of a partition boundary are not walled or priced yet: no rule reports them.
 
 ## Zones and `kicad-cli`
 

@@ -1,5 +1,5 @@
 ---
-translates: ac5d6c2fc243
+translates: 8cdb0d9e0cb4
 ---
 
 # Eine Kopie routen
@@ -88,8 +88,10 @@ Mit freigegebenen `partitions` im Design-Intent kann der Router jedes Netz aus d
 fremd sind, so gelesen, wie der Lint sie liest: die Region, die `PART-AD` misst, und die Körper der Wandler, Referenzen
 und analogen Grenzbauteile, die `AN-DIG-UNDER` schützt.
 
-- `--zones wall` sperrt diese Zellen für die fremden Netze. Hat eine Verbindung keinen anderen Weg, wird sie noch einmal
-  durch die Wand geroutet und in `stats.zone_relaxed` des Ergebnisses gezählt.
+- `--zones wall` sperrt diese Zellen für die fremden Netze. Hat eine Verbindung keinen anderen Weg, oder erschöpft die
+  Suche danach ihre Grenze pro Suche, wird sie noch einmal durch die Wand geroutet; die Wand lässt sie also nicht offen
+  (ein aufgebrauchtes Einheitenbudget kann es weiterhin, wie ohne Zonen). Das Ergebnis zählt sie in
+  `stats.zone_relaxed` und listet sie mit ihrem Netz unter `partition_zones.relaxed`.
 - `--zones cost` berechnet stattdessen für jeden Schritt in eine solche Zelle einen Preis (`zone_mult` in den Routing-`params`,
   in Tausendsteln eines Grundschritts).
 - `--zones off` routet ohne Zonen. Ohne die Option entscheidet der Routing-Parameter `zone_mode`; sein Standard ist
@@ -98,7 +100,8 @@ und analogen Grenzbauteile, die `AN-DIG-UNDER` schützt.
 Manche Paare erhalten auch im Modus `wall` nur einen Preis, zum Beispiel ein Netz mit einem Pad in der Partition. Das
 Ergebnis listet sie mit dem Grund unter `partition_zones.cost_only`, und die Zusammenfassung gibt sie aus. Gepourte
 Netze erhalten weder Wand noch Preis, und die Zonen liegen nur auf den Leiterbahnlagen. Ein Board ohne Partitionen baut
-keine Zone, sein Ergebnis ist also dasselbe wie mit `--zones off`. Querungen einer Partitionsgrenze werden noch weder
+keine Zone, sein Ergebnis ist also dasselbe wie mit `--zones off`. Hat ein Board Partitionen, aber es entsteht keine
+Zone (zum Beispiel ist `PART-AD` aus, oder jedes Netz quert nur eine Grenze), sagt eine Notiz im Ergebnis, warum. Querungen einer Partitionsgrenze werden noch weder
 gesperrt noch bepreist: Keine Regel meldet sie.
 
 ## Zonen und `kicad-cli`

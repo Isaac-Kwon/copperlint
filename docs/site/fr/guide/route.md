@@ -1,5 +1,5 @@
 ---
-translates: ac5d6c2fc243
+translates: 8cdb0d9e0cb4
 ---
 
 # Router une copie
@@ -88,8 +88,10 @@ Avec des `partitions` approuvées dans l'intention de conception, le routeur peu
 qui lui sont étrangères, lues comme le lint les lit : la région que mesure `PART-AD`, et les corps des convertisseurs,
 des références et des composants analogiques de frontière que protège `AN-DIG-UNDER`.
 
-- `--zones wall` ferme ces cellules aux nets étrangers. Quand une connexion n'a pas d'autre chemin, elle est routée une
-  fois de plus à travers le mur et comptée dans `stats.zone_relaxed` du résultat.
+- `--zones wall` ferme ces cellules aux nets étrangers. Quand une connexion n'a pas d'autre chemin, ou que sa recherche
+  épuise sa limite par recherche, elle est routée une fois de plus à travers le mur : le mur ne la laisse donc pas
+  ouverte (un budget d'unités épuisé le peut encore, comme sans zones). Le résultat la compte dans
+  `stats.zone_relaxed` et la liste avec son net sous `partition_zones.relaxed`.
 - `--zones cost` ajoute plutôt un prix à chaque pas vers une telle cellule (`zone_mult` dans les `params` de routage, en
   millièmes d'un pas de base).
 - `--zones off` route sans zones. Sans l'option, le paramètre de routage `zone_mode` décide ; sa valeur par défaut est
@@ -98,7 +100,9 @@ des références et des composants analogiques de frontière que protège `AN-DI
 Certaines paires reçoivent un prix même en mode `wall`, par exemple un net qui a un pad dans la partition. Le résultat
 les liste avec la raison sous `partition_zones.cost_only`, et le résumé les affiche. Les nets traités en plan de masse
 ne reçoivent ni mur ni prix, et les zones ne couvrent que les couches de pistes. Une carte sans partitions ne construit
-aucune zone : son résultat est le même qu'avec `--zones off`. Les traversées d'une frontière de partition ne sont pas
+aucune zone : son résultat est le même qu'avec `--zones off`. Quand une carte a des partitions mais qu'aucune zone
+n'est construite (par exemple `PART-AD` est désactivée, ou chaque net ne fait que traverser une frontière), une note du
+résultat dit pourquoi. Les traversées d'une frontière de partition ne sont pas
 encore murées ni tarifées : aucune règle ne les signale.
 
 ## Zones et `kicad-cli`

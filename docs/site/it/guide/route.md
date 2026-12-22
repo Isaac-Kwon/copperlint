@@ -1,5 +1,5 @@
 ---
-translates: ac5d6c2fc243
+translates: 8cdb0d9e0cb4
 ---
 
 # Routing di una copia
@@ -84,8 +84,10 @@ Con `partitions` approvate nell'intent di progetto, il router può tenere ogni n
 estranee, lette come le legge il lint: la regione che misura `PART-AD`, e i corpi dei convertitori, dei riferimenti e
 dei componenti analogici di confine che `AN-DIG-UNDER` protegge.
 
-- `--zones wall` chiude queste celle ai net estranei. Quando una connessione non ha altro percorso, viene instradata
-  ancora una volta attraverso il muro e contata in `stats.zone_relaxed` del risultato.
+- `--zones wall` chiude queste celle ai net estranei. Quando una connessione non ha altro percorso, o la sua ricerca
+  esaurisce il limite per ricerca, viene instradata ancora una volta attraverso il muro: il muro quindi non la lascia
+  aperta (un budget di unità esaurito può ancora farlo, come senza zone). Il risultato la conta in
+  `stats.zone_relaxed` e la elenca con il suo net sotto `partition_zones.relaxed`.
 - `--zones cost` aggiunge invece un prezzo a ogni passo verso una tale cella (`zone_mult` nei `params` di routing, in
   millesimi di un passo base).
 - `--zones off` instrada senza zone. Senza l'opzione decide il parametro di routing `zone_mode`; il valore predefinito
@@ -94,7 +96,9 @@ dei componenti analogici di confine che `AN-DIG-UNDER` protegge.
 Alcune coppie ricevono un prezzo anche in modalità `wall`, per esempio un net con un pad dentro la partizione. Il
 risultato le elenca con il motivo sotto `partition_zones.cost_only`, e il riepilogo le stampa. I net in pour non
 ricevono né muro né prezzo, e le zone stanno solo sugli strati delle piste. Una scheda senza partizioni non costruisce
-alcuna zona, quindi il suo risultato è lo stesso che con `--zones off`. Gli attraversamenti di un confine di partizione
+alcuna zona, quindi il suo risultato è lo stesso che con `--zones off`. Quando una scheda ha partizioni ma non viene
+costruita alcuna zona (per esempio `PART-AD` è disattivata, o ogni net attraversa soltanto un confine), una nota nel
+risultato dice perché. Gli attraversamenti di un confine di partizione
 non ricevono ancora né muro né prezzo: nessuna regola li segnala.
 
 ## Zone e `kicad-cli`
