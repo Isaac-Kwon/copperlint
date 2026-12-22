@@ -1,0 +1,1 @@
+- PROX-GROUP now gives the placer a below-limit gradient, so `max_spread_ratio` of a group (default 8, planner groups 2.5, per-group limits) pulls its members together even while the group is inside the limit; a smaller ratio pulls harder. Lint reports are unchanged.
