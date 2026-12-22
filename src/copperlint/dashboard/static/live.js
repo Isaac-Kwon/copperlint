@@ -13,6 +13,7 @@ import { confirmSend, editingLimits, initPending, renderGovernance, renderPendin
 import { initSignoff, openSignoff } from "./signoff.js";
 import { initCapture, reloadCapture, renderCapture } from "./capture.js";
 import { closePartMenu, drawGhosts, initPreview, openAllow, openPartMenu, openWaive, previewFix, previewPlace, previewStep, renderPreviewBar, resetPreview } from "./preview.js";
+import { clearMap, initPlaceMap, renderMapBar, renderMapLayer } from "./placemap.js";
 import { drawAsmPic, hoverCandidate } from "./asmpic.js";
 import { daemonHostResult, daemonView, settingsRows } from "./toolsview.js";
 import {
@@ -317,6 +318,7 @@ async function refreshAll() {
   S.selected = -1;
   S.meta = null;
   S.partSel = { ids: [], refs: [] };
+  clearMap();
   S.model.log = [];
   S.model.checkpoints = [];
   S.model.selection = { ids: [], refs: [], origin: null };
@@ -776,6 +778,8 @@ function renderHits() {
     B.byRef = findingsByRef(S.shown);
   }
   renderShapes();
+  renderMapLayer(S.meta, picWidth(), B.size.h * B.view.z);
+  renderMapBar(S.meta && S.partSel.refs.length === 1 ? S.partSel.refs[0] : "");
   renderIntent(S.meta, picWidth(), B.size.h * B.view.z);
   renderParts();
   renderLint();
@@ -3407,6 +3411,7 @@ export async function start(boot, { fetchImpl } = {}) {
   onHandIndex(() => {
     if (S.tab === "asm") renderAsm();
   });
+  initPlaceMap({ api: () => api, sid, hash: () => info()?.state_hash || "", toast, redraw: () => renderHits() });
   initPlan({ api, sid, info, toast, act, guarded, setTab, selection: () => S.model.selection });
   initFacts({
     api: () => api,
