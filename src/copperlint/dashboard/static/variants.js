@@ -147,7 +147,7 @@ async function run() {
     startPoll();
   } catch (e) {
     V.busy = false;
-    V.note = e?.code === "board_unsaved" ? t("var.msg.unsaved", "The board file differs from the board as it is now. Save it in KiCad, then route again.") : e?.code === "assembly_busy" ? t("var.msg.busy", "Another assembly job is running on this scope. Wait for it, then run again.") : errorText(e);
+    V.note = e?.code === "assembly_busy" ? t("var.msg.busy", "Another assembly job is running on this scope. Wait for it, then run again.") : errorText(e);
     renderVariants();
   }
 }
@@ -168,7 +168,7 @@ async function routeFully(id) {
     startPoll();
   } catch (e) {
     V.busy = false;
-    V.note = e?.code === "board_unsaved" ? t("var.msg.unsaved", "The board file differs from the board as it is now. Save it in KiCad, then route again.") : errorText(e);
+    V.note = e?.code === "board_copy_failed" ? t("var.msg.unsaved", "copperlint could not copy the board as it is now in this session. Close any open dialog in KiCad and check that KiCad is still connected, then route again.") : errorText(e);
     renderVariants();
   }
 }

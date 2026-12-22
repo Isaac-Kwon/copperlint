@@ -1718,5 +1718,5 @@ export default {
   "var.err.failed": "이 후보는 끝까지 만들어지지 않아 고를 수 없습니다.",
   "var.err.unknown": "이 후보는 더 이상 세트에 없습니다.",
   "var.err.other": "거부됨: {message}",
-  "var.msg.unsaved": "보드 파일이 현재 보드와 다릅니다. KiCad에서 저장한 뒤 다시 배선하세요.",
+  "var.msg.unsaved": "copperlint가 이 세션의 현재 보드를 복사하지 못했습니다. KiCad에서 열린 대화 상자를 닫고 KiCad가 연결되어 있는지 확인한 뒤 다시 배선하세요.",
 };

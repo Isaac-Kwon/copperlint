@@ -320,17 +320,92 @@ def test_variant_routes_and_their_auth() -> None:
 
 
 def test_the_full_route_needs_the_session_copy_not_the_file(svc: dv.VariantService) -> None:
-    """A session that cannot write its copy says why; there is no comparison with the file on disk."""
+    """A session that cannot copy its board says why, with a fixed sentence and the error's own code."""
 
     def fail() -> str:
-        raise dv.ServiceError("unavailable", "KiCad is not connected")
+        raise dv.ServiceError(
+            "kicad_busy", "dialog open in C:/Users/someone/AppData/copy-1a2b/board.kicad_pcb"
+        )
 
     svc.s.scratch_copy_text = fail  # type: ignore[attr-defined]
-    text, why = svc._source_text()  # pyright: ignore[reportPrivateUsage]
-    assert text is None and "KiCad is not connected" in why
+    text, why, cause = svc._source_text()  # pyright: ignore[reportPrivateUsage]
+    assert text is None and cause == "kicad_busy" and "KiCad was busy" in why
+    assert "C:" not in why and "copy-" not in why
     svc.s.scratch_copy_text = lambda: "(kicad_pcb)"  # type: ignore[attr-defined]
-    assert svc._source_text() == ("(kicad_pcb)", "")  # pyright: ignore[reportPrivateUsage]
-    assert not hasattr(dv, "_file_matches")
+    assert svc._source_text() == ("(kicad_pcb)", "", "")  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_failed_board_copy_is_retryable_not_a_500(svc: dv.VariantService) -> None:
+    def fail() -> str:
+        raise dv.ServiceError("not_connected", "gone")
+
+    svc.s.scratch_copy_text = fail  # type: ignore[attr-defined]
+    svc.s._board_path = svc.s._tmp_dir / "b.kicad_pcb"  # type: ignore[attr-defined]
+    svc.asm._running = lambda: False  # type: ignore[attr-defined]
+    err = code(svc.route, {"scope": "board", "id": OK}, "human:ui")
+    assert err.code == "board_copy_failed" and err.retryable and err.http_status == 503
+    assert err.details == {"cause": "not_connected"}
+
+
+def test_a_route_note_is_fixed_text_without_paths() -> None:
+    from copperlint.pipeline import PipelineError
+    from copperlint.variants_route import PreviewError
+
+    for exc in (PreviewError("C:/x/y"), PipelineError("/home/u/z"), OSError("C:/q"), ValueError("/r")):
+        note = dv._route_note(exc)  # pyright: ignore[reportPrivateUsage]
+        assert note.startswith("the full route failed") and "/" not in note and "C:" not in note
+
+
+def test_a_set_file_with_a_route_note_is_written_and_read_back(tmp_path: Path) -> None:
+    """The route document the run writes for an unrouted candidate must pass the validator."""
+    base = {**BASE}
+    doc = {
+        "schema": vm.SCHEMA, "kind": "route", "set": SET, "id": OK, "base": base,
+        "coarse": {}, "rudy": {}, "full": None, "full_note": "KiCad was busy",
+    }  # fmt: skip
+    path = tmp_path / f"{OK}.route.json"
+    dv._write(path, doc)  # pyright: ignore[reportPrivateUsage]
+    assert vm.loads(path.read_text(encoding="utf-8"))["full_note"].startswith("KiCad was busy")
+    with pytest.raises(vm.VariantsError):
+        vm.validate({**doc, "full": {}})  # a note only when there is no full route
+    with pytest.raises(vm.VariantsError):
+        vm.validate({**doc, "full_note": "x" * 301})
+
+
+def test_the_session_copy_is_a_read_not_a_save() -> None:
+    """``scratch_copy_text`` reads the board text through the bridge; it writes nothing and keeps the code."""
+    from copperlint.daemon.board import BoardSession, BusyTimeout
+
+    class Bridge:
+        def __init__(self, exc: Exception | None) -> None:
+            self.exc = exc
+            self.calls: list[str] = []
+
+        def board_text(self) -> str:
+            self.calls.append("board_text")
+            if self.exc is not None:
+                raise self.exc
+            return "(kicad_pcb)"
+
+        def save_copy(self, path: str) -> None:  # must never be used
+            raise AssertionError("no save")
+
+    errors: Any = BoardSession._errors  # pyright: ignore[reportPrivateUsage]
+
+    def stub(exc: Exception | None) -> Any:
+        me = SimpleNamespace(
+            _call=lambda fn, _prio: fn(), _require_board=lambda: None, _bridge=Bridge(exc), _tmp_dir=None
+        )
+        me._errors = lambda: errors(me)
+        return me
+
+    scratch: Any = BoardSession.scratch_copy_text
+    ok = stub(None)
+    assert scratch(ok) == "(kicad_pcb)" and ok._bridge.calls == ["board_text"]
+    busy = stub(BusyTimeout("dialog"))
+    with pytest.raises(ServiceError) as e:
+        scratch(busy)
+    assert e.value.code == "kicad_busy"
 
 
 # -- scope, parked parts, ids and paths
