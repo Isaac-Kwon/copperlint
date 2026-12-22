@@ -1,8 +1,9 @@
 {
-  "body_hash": "sha256:454aa4db0525f4e61026382ddb80bcc85c8004ea4c04df08e3000596a071ee25",
+  "body_hash": "sha256:7f3337f905cd2f70360d63ac93ea86a070f475929db052ae130e092cbfc1c22a",
   "counts": {
     "connections": 48,
     "fanout_vias": 14,
+    "force_closed": 0,
     "joins": {
       "solid": 0,
       "thermal": 0,

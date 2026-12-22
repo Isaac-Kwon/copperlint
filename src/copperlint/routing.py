@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -236,6 +236,71 @@ def _tombstone_after(
             notes.append(
                 f"{ref}: tombstone ratio {v['measured']:.1f} on the refilled copy, not fixed by the guard"
             )
+    return out
+
+
+MAX_REFS: Final = 16
+
+
+def _hard_rows(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    fab: Mapping[str, Any],
+    facts: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """The HARD findings alone (their rows), in the lint's order."""
+    full = default_ruleset()
+    hard = replace(full, rules=tuple(r for r in full.rules if r.tier == "HARD"))
+    body = lint(static, placement, routing, intent, fab, hard, facts=facts)["body"]
+    return [v for v in body["violations"] if v.get("tier") == "HARD"]
+
+
+def _hard_rises(
+    before_rows: Sequence[Mapping[str, Any]],
+    after_rows: Sequence[Mapping[str, Any]],
+    nets_json: Sequence[Mapping[str, Any]],
+    board_nets: Collection[str] | None = None,
+) -> list[dict[str, Any]]:
+    """The HARD findings of the routed copy that are new or larger than on the input: connections the router
+    closed although a HARD rule breaks. Reporting only; sorted by net, rule, finding."""
+    was = {str(r["id"]): mm_to_nm(r["magnitude_mm"]) for r in before_rows}
+    routed = {str(n["net"]): int(n["routed_connections"]) for n in nets_json if n["routed_connections"] > 0}
+    names_on_board = frozenset(board_nets if board_nets is not None else (str(n["net"]) for n in nets_json))
+    out: list[dict[str, Any]] = []
+    for row in after_rows:
+        now = mm_to_nm(row["magnitude_mm"])
+        before = was.get(str(row["id"]), 0)
+        if str(row["id"]) in was and now <= before:
+            continue
+        names: list[str | None] = []
+        for label in row.get("nets", []):
+            # a series chain is labelled ``A+B``: split it as the length rule does (the label is no board
+            # net and every part is one), then take each routed part
+            parts = str(label).split("+")
+            if (
+                label in names_on_board
+                or "+" not in str(label)
+                or not all(p in names_on_board for p in parts)
+            ):
+                parts = [str(label)]
+            for part in parts:
+                if part in routed and part not in names:
+                    names.append(part)
+        for name in names or [None]:
+            out.append(
+                {
+                    "net": name,
+                    "rule": str(row["rule"]),
+                    "finding": str(row["id"]),
+                    "magnitude_nm": now,
+                    "rise_nm": now - before,
+                    "connections": 0 if name is None else routed[name],
+                    "refs": sorted(str(r) for r in row.get("refs", []))[:MAX_REFS],
+                }
+            )
+    out.sort(key=lambda e: (e["net"] or "", e["rule"], e["finding"]))
     return out
 
 
@@ -590,6 +655,14 @@ def route_file(
     if cli is not None:
         model = CopperModel(read_after.static, read_after.placement, read_after.routing)
     nets = _nets_json(result, joined, stitched, model, project, notes)
+    hard_rises = _hard_rises(
+        _hard_rows(static, placement, routing, intent_doc, fab_doc, facts),
+        _hard_rows(
+            read_after.static, read_after.placement, read_after.routing, intent_doc, fab_doc, facts_after
+        ),
+        nets,
+        [n.name for n in static.nets],
+    )
 
     out.write_bytes(text.encode("utf-8"))
     if dru is not None:
@@ -647,8 +720,10 @@ def route_file(
             "vias": len(result.vias) + len(stitched),
             "zones": len(zones),
             "joins": {k: kinds[k] for k in ("thermal", "solid", "trace")},
+            "force_closed": len(hard_rises),
         },
         "nets": nets,
+        "force_closed": hard_rises,
         "joins": [_join_json(j) for j in joined.joins],
         "tombstone": {"guarded": [_guard_json(g) for g in joined.guards]},
         "pours": [{"name": z.name, "net": z.net, "layer": z.layer} for z in joined.zones],
@@ -719,6 +794,12 @@ def pitch_from_mm(mm: float | None) -> int:
     return mm_to_nm(mm)
 
 
+def forced_count(entries: Sequence[Mapping[str, Any]]) -> int:
+    """Connections named by force-closed entries, each net counted once (the entry count when that is 0)."""
+    per_net = {str(e["net"]): int(e["connections"]) for e in entries if e["net"] is not None}
+    return sum(per_net.values()) or len(entries)
+
+
 def summary_text(doc: Mapping[str, Any]) -> str:
     b = doc["body"]
     c = b["counts"]
@@ -728,6 +809,20 @@ def summary_text(doc: Mapping[str, Any]) -> str:
         f"({c['tracks']} tracks, {c['vias']} vias, {c['zones']} zones)",
         f"pad joins: {j['thermal']} thermal, {j['solid']} solid, {j['trace']} by track",
     ]
+    forced = b.get("force_closed", [])
+    if forced:
+        block = [
+            f"FORCE-CLOSED: {forced_count(forced)} connection(s) closed although they break a HARD rule:"
+        ]
+        for e in forced:
+            what = (
+                f"breaks {e['rule']}"
+                if e["magnitude_nm"] == 0
+                else f"{e['rule']} over by {nm_to_mm(e['magnitude_nm']):.3f} mm"
+            )
+            name = e["net"] or "<no routed net>"
+            block.append(f"  {name}: {what} ({e['finding']}); closed anyway, see the lint report")
+        lines[1:1] = block
     for n in b["nets"]:
         if n["status"] not in ("routed", "poured"):
             lines.append(

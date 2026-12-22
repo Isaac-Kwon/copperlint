@@ -93,6 +93,8 @@ connection, the two pins and a reason (for example `blocked: no path on the grid
   `ROUTE-OPEN`, `ROUTE-VIA` and `TOMBSTONE`.
 - `--verify-drc` runs the KiCad DRC on both and reports new findings. It needs `kicad-cli`.
 
+The router can close a connection although that breaks a HARD rule, for example a longer path than a length limit allows. Each such connection is listed under `force_closed` in the result file and printed as `FORCE-CLOSED` in the summary; the lint report of the copy holds the finding.
+
 The exit code is 2 for a usage or input error, 1 when `--verify-drc` finds new DRC findings, and 0 otherwise. **An
 exit code of 0 does not mean that every net is routed**: check the summary or the result file.
 

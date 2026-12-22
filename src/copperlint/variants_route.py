@@ -39,7 +39,7 @@ from copperlint.pipeline import (
     load_intent,
 )
 from copperlint.placing import check_output_path
-from copperlint.routing import route_file
+from copperlint.routing import forced_count, route_file
 from copperlint.rules.engine import lint
 from copperlint.rules.report import score_key
 from copperlint.solver.place.config import PlaceConfig
@@ -51,6 +51,8 @@ SCHEMA: Final = "copperlint/variants@0"
 MAX_TRACKS: Final = 20_000
 """Tracks kept in a route document; the rest is counted in ``more``."""
 MAX_OPEN: Final = 2_000
+MAX_FORCED: Final = 50
+"""Force-closed entries kept in a route document; the rest is counted in ``force_closed_more``."""
 
 __all__ = [
     "CoarsePreview",
@@ -265,7 +267,12 @@ def full_preview(
     }
     if len(new_tracks) > MAX_TRACKS:
         doc["more"] = len(new_tracks) - MAX_TRACKS
+    forced = list(body.get("force_closed", []))
+    doc["force_closed"] = forced[:MAX_FORCED]
+    if len(forced) > MAX_FORCED:
+        doc["force_closed_more"] = len(forced) - MAX_FORCED
     metrics: dict[str, Any] = {
+        "force_closed": forced_count(forced),
         "completion": completion,
         "vias": len(vias),
         "open": int(c["unrouted"]),

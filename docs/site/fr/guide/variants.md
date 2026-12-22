@@ -1,5 +1,5 @@
 ---
-translates: 1206b59fa062
+translates: 9b653b77e1cc
 ---
 
 # Variantes de placement
@@ -58,6 +58,9 @@ Boutons d'affichage :
 
 **Route fully (R)** route le candidat choisi sur une copie pour que son image montre de vraies pistes. Le routage n'est
 qu'un aperçu : les pistes ne sont jamais appliquées à votre carte et la copie n'est pas gardée à côté d'elle. La copie est faite à partir de la carte telle qu'elle est maintenant dans votre session, donc les déplacements et pistes non enregistrés comptent.
+
+Si le routeur a fermé une connexion alors qu'une règle HARD est enfreinte, un avertissement sous l'image l'indique et
+liste les cinq premières.
 
 ## Touches
 

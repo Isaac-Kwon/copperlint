@@ -133,3 +133,31 @@ def test_a_picked_index_follows_the_schema_and_the_validator() -> None:
         assert list(v.iter_errors(doc))
         with pytest.raises(VariantsError):
             validate(doc)
+
+
+def _forced_route() -> dict:  # type: ignore[type-arg]
+    return {
+        "completion": 1.0,
+        "vias": 2,
+        "open": 0,
+        "length_mm": 12.5,
+        "route_open": 0,
+        "routed_key": [0, 0.0, 1.5],
+        "force_closed": 3,
+    }
+
+
+def test_route_metrics_may_carry_force_closed() -> None:
+    schema = Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8")))
+    v = variant()
+    v["metrics"] = metrics(route=_forced_route())
+    doc = index()
+    doc["variants"][0]["metrics"] = metrics(route=_forced_route())
+    for d in (v, doc):
+        assert validate(d)
+        assert loads(dumps(d)) == d
+        assert not list(schema.iter_errors(d))
+    for bad in (-1, 1.5, "3"):
+        v["metrics"]["route"]["force_closed"] = bad
+        with pytest.raises(VariantsError):
+            validate(v)

@@ -33,3 +33,10 @@ test("Korean: tool texts keep daemon values and fill placeholders", () => {
   });
   assert.equal(documentFileProblem(null), "Choose a file first.");
 });
+
+test("Korean: the force-closed warning keys exist", async () => {
+  const ko = (await import("../../src/copperlint/dashboard/static/i18n-ko.js")).default;
+  for (const k of ["var.route.forced", "var.route.forced.item", "var.route.forced.item0", "var.route.forced.more", "var.route.forced.nonet"]) {
+    assert.equal(typeof ko[k], "string", k);
+  }
+});

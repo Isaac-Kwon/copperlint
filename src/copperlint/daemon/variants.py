@@ -1396,7 +1396,10 @@ def _table_row(row: Mapping[str, Any], route: Mapping[str, Any] | None) -> JsonD
     }  # fmt: skip
     r = m.get("route")
     if r is not None:
-        out["route"] = {"completion": r["completion"], "vias": r["vias"], "open": r["open"]}
+        out["route"] = {
+            "completion": r["completion"], "vias": r["vias"], "open": r["open"],
+            "force_closed": r.get("force_closed", 0),
+        }  # fmt: skip
     return out
 
 
@@ -1409,6 +1412,8 @@ def _route_view(route: Mapping[str, Any], stale: bool) -> JsonDict:
         out["full"] = {
             "completion": full["completion"], "vias": len(full["vias"]), "open": len(full["open"]),
             "length_mm": full["length_mm"], "tracks": len(full["tracks"]) + int(full.get("more", 0)),
+            "force_closed": full.get("force_closed", []),
+            "force_closed_more": int(full.get("force_closed_more", 0)),
         }  # fmt: skip
     return out
 

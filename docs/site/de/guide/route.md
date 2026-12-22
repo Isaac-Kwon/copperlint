@@ -1,5 +1,5 @@
 ---
-translates: ad71ff588a1f
+translates: a948513454c1
 ---
 
 # Eine Kopie routen
@@ -105,6 +105,8 @@ und für jede offene Verbindung die beiden Pins und einen Grund (zum Beispiel `b
 Der Exit-Code ist 2 bei einem Bedienungs- oder Eingabefehler, 1, wenn `--verify-drc` neue DRC-Befunde findet, und sonst
 0. **Ein Exit-Code von 0 bedeutet nicht, dass alle Netze geroutet sind**: Prüfen Sie die Zusammenfassung oder die
 Ergebnisdatei.
+
+Der Router kann eine Verbindung schließen, obwohl dadurch eine HARD-Regel verletzt wird, etwa ein längerer Pfad als die Längengrenze erlaubt. Jede solche Verbindung steht unter `force_closed` in der Ergebnisdatei und wird in der Zusammenfassung als `FORCE-CLOSED` ausgegeben; der Lint-Bericht der Kopie enthält den Befund.
 
 ## Optionen
 
