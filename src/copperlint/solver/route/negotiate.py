@@ -9,8 +9,9 @@
 ``route_grid2_py`` takes 32 parameter words and the ``aux`` sections (WARM: the routes of an earlier round,
 FORCE: nets the exact check refused; see ``_parse_aux``) and returns format 2: the header ``[2,
 iterations_run, expansions_used, overused_final, N, 9, units_negotiate, units_legal, units_ripup, lns_steps,
-lns_accepts, lns_lateral, lns_refused, lns_end, best_step, 5, open, hard_count, hard_magnitude, soft, tie]``
-(the two length words let later tasks append fields), then the per-net part above unchanged.
+lns_accepts, lns_lateral, lns_refused, lns_end, best_step, 6, open, hard_count, hard_magnitude, soft, shape,
+tie, L, (term, net, mult_q16) * (L / 3)]`` (the length words let later tasks append fields; no term is built
+yet, so ``L`` is 0), then the per-net part above unchanged.
 ``route_grid_py`` is the v1 entry: the same search with the budget as one pool.
 
 The units (expansions) of ``params[10]`` (0 is unlimited) are split into stages (``budget.py``): negotiate,
@@ -42,13 +43,12 @@ from numpy.typing import NDArray
 
 from copperlint.solver.route.budget import Budget
 from copperlint.solver.route.grid import DIRS, NO_DIR
-from copperlint.solver.route.key import Key
+from copperlint.solver.route.key import Key, key_sum
 from copperlint.solver.route.lns import Lns, LnsStats, run_lns
 from copperlint.solver.route.maze import BUDGET, ROUNDS_MAX, ROUTED, WINDOW_MAX, Found, Space, search
 from copperlint.solver.route.obstacles import TT, TV, VT, VV
 
 _MAX_CLASSES: Final = 16
-_MAX_FACTOR: Final = 1 << 24
 V2_DEFAULTS: Final = (2, 1000, 1000, 1000, 0, 0, 4, 64, 65536, 15, 10_000, 0, 0, 0, 0, 0)
 """Words 16..31 of a v1 call: shares of 1000 keep the single pool of the v1 entry."""
 Ints = NDArray[np.int64]
@@ -69,7 +69,7 @@ class _Outcome:
 
 
 def _v2_ok(p: list[int]) -> bool:
-    """The extra words of a v2 call (16..31). Terms are not built: only 0 is taken."""
+    """The extra words of a v2 call (16..31). Terms and violation history are not built: only 0 is taken."""
     return (
         p[0] == 2
         and all(0 <= v <= 1000 for v in p[1:4])
@@ -80,7 +80,7 @@ def _v2_ok(p: list[int]) -> bool:
         and 0 <= p[9] <= 16
         and 1 <= p[10] <= 10_000_000
         and p[11] == 0
-        and 0 <= p[12] <= _MAX_FACTOR
+        and p[12] == 0
         and 0 <= p[13] <= 10_000
         and not any(p[14:])
     )
@@ -240,8 +240,9 @@ def _encode(o: _Outcome, v2: bool) -> bytearray:
             o.lns.refused,
             o.lns.end,
             o.lns.best_step,
-            5,
+            6,
             *o.key,
+            0,  # the term-state block: no term is built yet
         ]
     else:
         out = [1, o.iterations_run, o.used_total, o.overused, n_nets]
@@ -517,7 +518,7 @@ def _route(
                 prints[net] = mine
             kept[mine[1]] += 1
 
-    def net_key(conns: list[_Conn]) -> tuple[int, int]:
+    def net_key(conns: list[_Conn]) -> Key:
         return _net_key(conns, nx, n, orth, diag, via)
 
     def open_of(net: int) -> bool:
@@ -589,8 +590,9 @@ def _route(
     )
 
 
-def _net_key(conns: list[_Conn], nx: int, n: int, orth: int, diag: int, via: int) -> tuple[int, int]:
-    """``(open connections, tie-break)`` of one net; the tie-break sums its base step costs."""
+def _net_key(conns: list[_Conn], nx: int, n: int, orth: int, diag: int, via: int) -> Key:
+    """The key of one net: its open connections and the tie-break (its base step costs); no HARD, soft or
+    shape terms yet."""
     opened = tie = 0
     for _pin, found in conns:
         if found.status != ROUTED:
@@ -602,11 +604,9 @@ def _net_key(conns: list[_Conn], nx: int, n: int, orth: int, diag: int, via: int
             else:
                 dx, dy = (b % n) % nx - (a % n) % nx, (b % n) // nx - (a % n) // nx
                 tie += orth if dx == 0 or dy == 0 else diag
-    return opened, tie
+    return Key(open=opened, tie=tie)
 
 
 def _key_of(results: list[list[_Conn]], nx: int, n: int, orth: int, diag: int, via: int) -> Key:
-    """The routing key of the final routes: open connections, no HARD or soft terms yet, and the tie-break of
-    the base step costs along every routed path."""
-    keys = [_net_key(conns, nx, n, orth, diag, via) for conns in results]
-    return Key(sum(k[0] for k in keys), 0, 0, 0, sum(k[1] for k in keys))
+    """The routing key of the final routes: the sum of the per-net keys."""
+    return key_sum(_net_key(conns, nx, n, orth, diag, via) for conns in results)

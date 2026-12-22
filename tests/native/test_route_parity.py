@@ -139,7 +139,7 @@ def test_v2_with_full_shares_is_v1(args: tuple[Any, ...]) -> None:
     call = (*args[:-1], v2_params, np.zeros(0, dtype=np.int64))
     two = route_grid2_py(*call)  # pyright: ignore[reportCallIssue]
     assert two is not None
-    assert two[8 * 21 :] == one[8 * 5 :]
+    assert two[8 * 23 :] == one[8 * 5 :]  # 23 header words: six key words and an empty term-state block
     assert _native.NATIVE.route_grid(*args) == one
 
 
@@ -205,7 +205,7 @@ def test_v2_warm_and_force_native_equals_python(args: tuple[Any, ...]) -> None:
     assert first is not None
     w = np.frombuffer(first, dtype=np.int64).tolist()
     body: list[int] = []
-    at = 21
+    at = 23  # the per-net part, after the six key words and the empty term-state block
     for net in range(w[4]):
         n_conn = w[at + 1]
         body += [net, n_conn]

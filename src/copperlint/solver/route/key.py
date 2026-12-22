@@ -1,16 +1,36 @@
 """The routing key and the fixed-point formulas: the Python twin of the kernel's ``score`` module,
 same integers.
 
-``Key = (open, hard_count, hard_magnitude, soft, tie)``, compared in that order, lower is better. Soft
-quantities are ints with 16 fractional bits (Q16). Every formula multiplies exact ints and floors once, at its
-end. Inputs outside +-2^40 (weights and limits: 0..2^40) give ``None``, as does a result outside int64.
+``Key = (open, hard_count, hard_magnitude, soft, shape, tie)``, compared in that order, lower is better.
+``soft`` holds the reported cost of the routing terms only; ``shape`` holds their unreported pull, so it
+breaks a tie between equal reported costs and never buys one. Soft quantities are ints with 16 fractional
+bits (Q16). Every formula multiplies exact ints and floors once, at its end. Inputs outside +-2^40 (weights
+and limits: 0..2^40) give ``None``, as does a result outside int64.
+
+Build a ``Key`` with keywords only (``Key(open=1, tie=5)``): a positional build would shift a field into its
+neighbour without an error. ``from_words`` reads the six kernel words and checks their count.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from typing import Final, NamedTuple
 
-__all__ = ["LIM", "Key", "f1", "f2", "f3", "f8", "gain", "hard_not_worse"]
+__all__ = [
+    "KEY_WORDS",
+    "LIM",
+    "Key",
+    "f1",
+    "f2",
+    "f3",
+    "f8",
+    "f9",
+    "f10",
+    "from_words",
+    "gain",
+    "hard_not_worse",
+    "key_sum",
+]
 
 LIM: Final = 1 << 40
 _I64: Final = 1 << 63
@@ -21,7 +41,28 @@ class Key(NamedTuple):
     hard_count: int = 0
     hard_magnitude: int = 0
     soft: int = 0
+    shape: int = 0
     tie: int = 0
+
+
+KEY_WORDS: Final = len(Key._fields)
+"""Words of the key block in the kernel output (format 2)."""
+
+
+def from_words(words: Sequence[int]) -> Key:
+    """The key of the kernel's key block; ``ValueError`` unless it has exactly ``KEY_WORDS`` words."""
+    if len(words) != KEY_WORDS:
+        raise ValueError(f"routing key block has {len(words)} words, expected {KEY_WORDS}")
+    return Key(**{name: int(v) for name, v in zip(Key._fields, words, strict=True)})
+
+
+def key_sum(keys: Iterable[Key]) -> Key:
+    """Field-wise sum (a run's key from the per-net keys)."""
+    total = dict.fromkeys(Key._fields, 0)
+    for k in keys:
+        for name, v in zip(Key._fields, k, strict=True):
+            total[name] += v
+    return Key(**total)
 
 
 def hard_not_worse(a: Key, base: Key) -> bool:
@@ -30,7 +71,7 @@ def hard_not_worse(a: Key, base: Key) -> bool:
 
 
 def gain(a: Key, b: Key) -> bool:
-    """``a`` beats ``b`` on the first four fields; the tie-break never counts."""
+    """``a`` beats ``b`` on the first four fields (lower reported cost); ``shape`` and ``tie`` never count."""
     return a[:4] < b[:4]
 
 
@@ -69,3 +110,31 @@ def f8(t: int, num: int) -> int | None:
     if not 0 <= t <= LIM or not 0 <= num <= 16:
         return None
     return t * num // 16
+
+
+def f9(moves: Iterable[tuple[int, int]], p: int) -> int | None:
+    """G1 shape of one (term, paying net), Q16 weight x mm: ``sum(h * step) * p / (1000 * 1_000_000)``.
+
+    ``moves`` holds ``(h_q16, step)`` per counted move (``h`` from F1 / F2 at the move's cell, ``step`` the
+    move's ORTH or DIAG); ``p`` is the grid pitch in nm. One floor, at the end.
+    """
+    if not 1 <= p <= LIM:
+        return None
+    acc = 0
+    for h, step in moves:
+        if not 0 <= h <= LIM or not 0 <= step <= LIM:
+            return None
+        acc += h * step
+    return _fit(acc * p // 1_000_000_000)
+
+
+def f10(steps: Iterable[int], p: int) -> int | None:
+    """G1 in-band length of one (term, paying net, source store), nm: ``sum(step) * p / 1000``. One floor."""
+    if not 1 <= p <= LIM:
+        return None
+    acc = 0
+    for step in steps:
+        if not 0 <= step <= LIM:
+            return None
+        acc += step
+    return _fit(acc * p // 1000)

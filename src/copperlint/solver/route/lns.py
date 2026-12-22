@@ -21,7 +21,7 @@ from numpy.typing import NDArray
 
 from copperlint.solver.rng import Rng
 from copperlint.solver.route.budget import Stage
-from copperlint.solver.route.key import Key, gain
+from copperlint.solver.route.key import Key, gain, key_sum
 from copperlint.solver.route.maze import ROUTED, Found
 
 __all__ = ["END_NAMES", "Lns", "LnsStats", "run_lns"]
@@ -68,7 +68,7 @@ def run_lns(
     hist: list[int],
     route_net: Callable[[int, bool], list[tuple[int, Found]]],
     footprint: Callable[[int, list[tuple[int, Found]]], tuple[Ints, Ints]],
-    net_key: Callable[[list[tuple[int, Found]]], tuple[int, int]],
+    net_key: Callable[[list[tuple[int, Found]]], Key],
 ) -> LnsStats:
     """Runs the search; ``results`` ends as the best routes seen. ``occ`` holds the stamps of ``prints`` and
     is kept so."""
@@ -82,8 +82,13 @@ def run_lns(
     def taint(net: int, conns: list[tuple[int, Found]]) -> int:
         return max(len(conns), 1) if net in tainted else 0
 
-    keys = [(k[0] + taint(net, c), k[1]) for net, c in enumerate(results) for k in (net_key(c),)]
-    cur = Key(sum(k[0] for k in keys), 0, 0, 0, sum(k[1] for k in keys))
+    def tainted_key(net: int, conns: list[tuple[int, Found]]) -> Key:
+        k = net_key(conns)
+        return k._replace(open=k.open + taint(net, conns))
+
+    # the per-net keys (all six fields), a forced net's taint in its ``open``
+    keys = [tainted_key(net, c) for net, c in enumerate(results)]
+    cur = key_sum(keys)
     best_key = cur
     best = list(results)
     temp, cursor, stall = p.t0, 0, 0
@@ -151,9 +156,7 @@ def run_lns(
             occ[fresh[1]] += 1
             prints[net] = fresh
         fresh_keys = [net_key(results[net]) for net in ripped]
-        d_open = sum(k[0] - keys[net][0] for net, k in zip(ripped, fresh_keys, strict=True))
-        d_tie = sum(k[1] - keys[net][1] for net, k in zip(ripped, fresh_keys, strict=True))
-        nxt = Key(cur.open + d_open, cur.hard_count, cur.hard_magnitude, cur.soft, cur.tie + d_tie)
+        nxt = _shift(cur, [keys[net] for net in ripped], fresh_keys)
         if nxt < cur:
             accepted = True
         elif nxt[:3] == cur[:3]:
@@ -187,11 +190,16 @@ def run_lns(
                 prints[net] = print_
             stall += 1
         if DEBUG_KEY_CHECK:
-            full = [(net_key(c)[0] + taint(net, c), net_key(c)[1]) for net, c in enumerate(results)]
-            assert (sum(k[0] for k in full), sum(k[1] for k in full)) == (cur.open, cur.tie)
+            assert key_sum(tainted_key(net, c) for net, c in enumerate(results)) == cur
         temp = temp * p.cool // 16
         if stall >= p.stall:
             stats.end = 1
             break
     results[:] = best
     return stats
+
+
+def _shift(cur: Key, old: list[Key], new: list[Key]) -> Key:
+    """``cur`` with the per-net keys ``old`` replaced by ``new``, field by field."""
+    delta = [sum(b[i] - a[i] for a, b in zip(old, new, strict=True)) for i in range(len(Key._fields))]
+    return Key(**{name: v + d for name, v, d in zip(Key._fields, cur, delta, strict=True)})

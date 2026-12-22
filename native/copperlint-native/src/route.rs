@@ -115,7 +115,7 @@ fn params(p: &[i64], v2: bool) -> Option<Params> {
     }
     let extra = if v2 { &p[16..] } else { &V1_EXTRA[..] };
     let shares_ok = extra[1..4].iter().all(|v| (0..=1000).contains(v));
-    // terms (word 11) are not built yet: only 0 is taken
+    // terms (word 27) and violation history (word 28) are not built: only 0 is taken
     let rest_ok = extra[0] == 2
         && (0..=1).contains(&extra[4])
         && (1..=64).contains(&extra[6])
@@ -124,7 +124,7 @@ fn params(p: &[i64], v2: bool) -> Option<Params> {
         && (0..=16).contains(&extra[9])
         && (1..=10_000_000).contains(&extra[10])
         && extra[11] == 0
-        && (0..=MAX_FACTOR).contains(&extra[12])
+        && extra[12] == 0
         && (0..=10_000).contains(&extra[13])
         && extra[14..].iter().all(|&v| v == 0);
     if !shares_ok || !rest_ok {
@@ -930,8 +930,9 @@ impl<'a> Router<'a> {
         Ok(())
     }
 
-    /// `(open connections, tie-break)` of one net: the tie-break is the base step costs along its routed paths.
-    fn net_key(&self, conns: &Conns) -> (i64, i64) {
+    /// The key of one net: its open connections and the tie-break (the base step costs along its routed
+    /// paths); no HARD, soft or shape terms yet.
+    fn net_key(&self, conns: &Conns) -> Key {
         let (nx, n) = (self.input.nx, self.input.nx * self.input.ny);
         let (mut open, mut tie) = (0, 0);
         for (_, found) in conns {
@@ -949,19 +950,12 @@ impl<'a> Router<'a> {
                 };
             }
         }
-        (open, tie)
+        Key { open, tie, ..Key::default() }
     }
 
-    /// The routing key of the final routes (spec: router v2 section 1): open connections, no HARD terms yet,
-    /// no soft terms yet, and the tie-break of the base step costs along every routed path.
+    /// The routing key of the final routes (spec: router v2 sections 1 and 13.1): the sum of the per-net keys.
     fn key_of(&self, results: &[Conns]) -> Key {
-        let mut key = Key::default();
-        for conns in results {
-            let (open, tie) = self.net_key(conns);
-            key.open += open;
-            key.tie += tie;
-        }
-        key
+        results.iter().fold(Key::default(), |key, conns| key + self.net_key(conns))
     }
 
     /// Stamps every net's print into a fresh occupancy, in `order` (the start of a warm run).
@@ -1015,15 +1009,16 @@ impl<'a> Router<'a> {
             tainted[net] = true;
         }
         let taint = |net: usize, conns: &Conns, t: &[bool]| if t[net] { conns.len().max(1) as i64 } else { 0 };
-        let mut keys: Vec<(i64, i64)> = results
+        // the per-net keys (all six fields), a forced net's taint in its `open`
+        let mut keys: Vec<Key> = results
             .iter()
             .enumerate()
             .map(|(net, c)| {
                 let k = self.net_key(c);
-                (k.0 + taint(net, c, &tainted), k.1)
+                Key { open: k.open + taint(net, c, &tainted), ..k }
             })
             .collect();
-        let mut cur = Key { open: keys.iter().map(|k| k.0).sum(), tie: keys.iter().map(|k| k.1).sum(), ..Key::default() };
+        let mut cur = keys.iter().fold(Key::default(), |a, &k| a + k);
         let mut best_key = cur;
         let mut best: Vec<Conns> = results.to_vec();
         let (mut temp, mut cursor, mut stall) = (self.p.lns_t0, 0usize, 0i64);
@@ -1112,8 +1107,7 @@ impl<'a> Router<'a> {
             let mut fresh_keys = Vec::with_capacity(ripped.len());
             for &net in &ripped {
                 let k = self.net_key(&results[net]);
-                next.open += k.0 - keys[net].0;
-                next.tie += k.1 - keys[net].1;
+                next = next + k - keys[net];
                 fresh_keys.push(k);
             }
             let accepted = if next < cur {
@@ -1127,7 +1121,10 @@ impl<'a> Router<'a> {
                 false
             };
             if accepted {
-                if next.open == cur.open && next.soft == cur.soft && next.hard_count == cur.hard_count && next.hard_magnitude == cur.hard_magnitude {
+                // equal on the first four fields (open, HARD, reported cost): a lateral step
+                if (next.open, next.hard_count, next.hard_magnitude, next.soft)
+                    == (cur.open, cur.hard_count, cur.hard_magnitude, cur.soft)
+                {
                     stats.lateral += 1;
                 } else {
                     stats.accepts += 1;
@@ -1160,11 +1157,11 @@ impl<'a> Router<'a> {
             }
             if cfg!(debug_assertions) {
                 // the cached keys equal a full recompute
-                let full = results.iter().enumerate().fold((0, 0), |a, (net, c)| {
+                let full = results.iter().enumerate().fold(Key::default(), |a, (net, c)| {
                     let k = self.net_key(c);
-                    (a.0 + k.0 + taint(net, c, &tainted), a.1 + k.1)
+                    a + Key { open: k.open + taint(net, c, &tainted), ..k }
                 });
-                debug_assert_eq!(full, (cur.open, cur.tie));
+                debug_assert_eq!(full, cur);
             }
             temp = temp * self.p.lns_cool / 16;
             if stall >= self.p.lns_stall {
@@ -1309,7 +1306,16 @@ impl<'a> Router<'a> {
         }
         units[2] = self.stage.used();
         let key = self.key_of(&results);
-        Ok(Outcome { iterations_run, used_total: self.used_total, overused: overused as i64, units, lns, key, results })
+        Ok(Outcome {
+            iterations_run,
+            used_total: self.used_total,
+            overused: overused as i64,
+            units,
+            lns,
+            key,
+            term_state: Vec::new(),
+            results,
+        })
     }
 }
 
@@ -1322,6 +1328,8 @@ struct Outcome {
     units: [i64; 3],
     lns: LnsStats,
     key: Key,
+    /// `(term, net, mult_q16)` per G2 multiplier, ascending; empty until terms exist.
+    term_state: Vec<[i64; 3]>,
     results: Vec<Conns>,
 }
 
@@ -1335,8 +1343,11 @@ impl Outcome {
             out.extend(self.units);
             let l = &self.lns;
             out.extend([l.steps, l.accepts, l.lateral, l.refused, l.end, l.best_step]);
-            out.push(5);
+            out.push(6);
             out.extend(self.key.words());
+            // the term-state block: `(term, net, mult_q16)` triples; no term is built yet
+            out.push(self.term_state.len() as i64 * 3);
+            out.extend(self.term_state.iter().flatten());
         } else {
             out = vec![1, self.iterations_run, self.used_total, self.overused, n_nets];
         }
@@ -1572,11 +1583,11 @@ mod tests {
         let b = board(6, 5, 2, &[(0, 16), (5, 23)]);
         let one = run(&b).unwrap();
         let two = run2(&b, &v2_params(&b), &[]).unwrap();
-        assert_eq!((two[0], two[5], two[15]), (2, 9, 5));
+        assert_eq!((two[0], two[5], two[15]), (2, 9, 6));
         assert_eq!(two[6] + two[7] + two[8], two[2], "units add up to the expansions");
-        assert_eq!(&two[21..], &one[5..]);
-        assert_eq!(&two[16..21], [0, 0, 0, 0, two[20]]);
-        assert!(two[20] > 0, "the tie-break counts the routed steps");
+        assert_eq!(&two[23..], &one[5..]);
+        assert_eq!(&two[16..23], [0, 0, 0, 0, 0, two[21], 0], "six key words, then an empty term-state block");
+        assert!(two[21] > 0, "the tie-break counts the routed steps");
     }
 
     #[test]
@@ -1585,7 +1596,7 @@ mod tests {
         let ok = v2_params(&b);
         assert!(run2(&b, &ok, &[]).is_some());
         assert!(run2(&b, &ok, &[1, 0]).is_none());
-        for (at, v) in [(16, 1), (17, 1001), (20, 2), (22, 0), (27, 1), (31, 1)] {
+        for (at, v) in [(16, 1), (17, 1001), (20, 2), (22, 0), (27, 1), (28, 1), (31, 1)] {
             let mut p = ok.clone();
             p[at] = v;
             assert!(run2(&b, &p, &[]).is_none(), "word {at}");

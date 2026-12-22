@@ -79,15 +79,16 @@ def _words(stream: bytearray | None) -> list[int]:
 
 
 def test_format_two_wraps_the_format_one_nets() -> None:
-    """Unlimited units: the v2 stream is the v1 stream behind a 21-word header whose units add up."""
+    """Unlimited units: the v2 stream is the v1 stream behind a 23-word header whose units add up."""
     args = _kernel_args(0)
     one = _words(route_grid_py(*args))  # type: ignore[arg-type]
     v2_params = np.array([*args[-1], 2, 600, 500, 800, *V2_DEFAULTS[4:]], dtype=np.int64)  # type: ignore[misc]
     two = _words(route_grid2_py(*args[:-1], v2_params, np.zeros(0, dtype=np.int64)))  # type: ignore[arg-type]
-    assert (two[0], two[5], two[15]) == (2, 9, 5)
+    assert (two[0], two[5], two[15]) == (2, 9, 6)
     assert sum(two[6:9]) == two[2] == one[2]
-    assert two[21:] == one[5:]
-    assert two[16] == 0 and two[20] > 0  # no open connection, some tie-break cost
+    assert two[23:] == one[5:]
+    assert two[16] == 0 and two[21] > 0  # no open connection, some tie-break cost
+    assert two[17:21] == [0, 0, 0, 0] and two[22] == 0  # no HARD, soft or shape terms, no term state
 
 
 def test_stage_units_never_exceed_the_budget() -> None:
@@ -103,7 +104,7 @@ def test_v2_declines_unsupported_words() -> None:
     good = [*args[-1], 2, 600, 500, 800, *V2_DEFAULTS[4:]]  # type: ignore[misc]
     none = np.zeros(0, dtype=np.int64)
     assert route_grid2_py(*args[:-1], np.array(good, dtype=np.int64), none) is not None  # type: ignore[arg-type]
-    for at, value in ((16, 1), (17, 1001), (20, 2), (27, 1), (31, 1)):
+    for at, value in ((16, 1), (17, 1001), (20, 2), (27, 1), (28, 1), (31, 1)):
         bad = list(good)
         bad[at] = value
         assert route_grid2_py(*args[:-1], np.array(bad, dtype=np.int64), none) is None  # type: ignore[arg-type]

@@ -98,8 +98,8 @@ class RouteResult:
     units: Mapping[str, int] = field(default_factory=lambda: dict.fromkeys(SHARES, 0))
     """Work units (expansions) spent per stage: negotiate, legal, ripup, retry, joins. Their sum is
     ``expansions_used`` once the caller has added its ``joins``."""
-    key: Key = Key(0)
-    """The routing key (open connections, HARD, soft, tie-break) of the committed copper."""
+    key: Key = Key(open=0)
+    """The routing key (open connections, HARD, soft, shape, tie-break) of the committed copper."""
     lns: Mapping[str, int | str] | None = None
     """Large-neighbourhood search counters (steps, accepts, lateral, refused, end); None if off."""
 
@@ -569,7 +569,7 @@ def route_board(
         fan.misses if fan else (),
         _fanout_pads(static, fan),
         dict(session.units) if session else dict.fromkeys(SHARES, 0),
-        session.key if session else Key(0),
+        session.key if session else Key(open=0),
         _lns_stats(session),
     )
 

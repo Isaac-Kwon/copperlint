@@ -20,7 +20,7 @@ from copperlint.solver.route import maze
 from copperlint.solver.route.budget import LNS_CAP, SHARES, Budget, Stage
 from copperlint.solver.route.cleanup import Seg, chamfer, drop_dangling, merge_edges
 from copperlint.solver.route.grid import Grid, Pt
-from copperlint.solver.route.key import Key
+from copperlint.solver.route.key import KEY_WORDS, Key, from_words
 from copperlint.solver.route.obstacles import BLOCKED, Raster, disc_vs_segment, stamp
 from copperlint.solver.route.plan import POUR, PlanNet
 from copperlint.solver.route.tree import Access, Group, access_points
@@ -107,7 +107,7 @@ class Session:
     """The run's units (``costs[10]``, 0 is unlimited) less what the stages spent."""
     units: dict[str, int] = field(default_factory=lambda: dict.fromkeys(SHARES, 0))
     """Units spent per stage; ``joins`` is spent by the caller's repair calls."""
-    key: Key = Key(0)
+    key: Key = Key(open=0)
     """The routing key of the last ``commit_all``: the kernel's, plus the connections the exact check
     refused."""
     lns: bool = False
@@ -235,14 +235,20 @@ class Session:
         fmt, iterations, used, overused, count = data[:5]
         at = 5
         spent: dict[str, int] = {"retry": used} if mode else {}
-        if fmt == 2:  # [.., len, per-stage units and LNS words.., len, key words..]
+        if fmt == 2:  # [.., len, per-stage units and LNS words.., len, key words.., len, term-state words..]
             end = 6 + data[5]
+            if data[end] != KEY_WORDS:
+                raise ValueError(f"routing kernel key block of {data[end]} words, expected {KEY_WORDS}")
+            terms_at = end + 1 + KEY_WORDS
+            n_terms = data[terms_at]
+            if n_terms < 0 or n_terms % 3:
+                raise ValueError(f"routing kernel term-state block of {n_terms} words is not whole triples")
             if not mode:
                 if warm is None:
                     spent = dict(zip(("negotiate", "legal", "ripup"), data[6:9], strict=True))
                 else:
                     spent = {"retry": used}
-                self.key = Key(*data[end + 1 : end + 6])
+                self.key = from_words(data[end + 1 : terms_at])
                 steps, accepts, lateral, refused, end_code = data[9:14]
                 for name, v in (
                     ("steps", steps),
@@ -253,7 +259,7 @@ class Session:
                     self.lns_stats[name] = self.lns_stats.get(name, 0) + v
                 if end_code:
                     self.lns_stats["end"] = end_code
-            at = end + 1 + data[end]
+            at = terms_at + 1 + n_terms
         if staged:
             share.spend(used)
             if own:
@@ -328,7 +334,7 @@ class Session:
             total += len(conns)
             out.append((entry, conns))
         if not mode:
-            self.key = Key(total)
+            self.key = Key(open=total)
         return out
 
     # ------------------------------------------------------------------ commit
