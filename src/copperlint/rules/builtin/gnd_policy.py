@@ -242,6 +242,13 @@ class Windows:
                     return True
         return False
 
+    def grown(self, by: int) -> Windows:
+        """The same courtyards with a margin ``by`` nm larger: the margin and every box grow together."""
+        return Windows(
+            self.margin + by,
+            tuple(((x0 - by, y0 - by, x1 + by, y1 + by), ring) for (x0, y0, x1, y1), ring in self.rings),
+        )
+
     def box(self) -> tuple[int, int, int, int] | None:
         """The box around every window (margin included), ``None`` when there is none."""
         if not self.rings:

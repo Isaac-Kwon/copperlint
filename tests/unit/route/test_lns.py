@@ -4,7 +4,7 @@ best routes put back, warm start and forced nets."""
 from __future__ import annotations
 
 import pytest
-from lns_helpers import lns_args, nets_at, run, v2_params, words
+from lns_helpers import key_at, lns_args, nets_at, run, v2_params, words
 
 from copperlint.solver.route import lns as lns_module
 
@@ -34,7 +34,7 @@ def test_the_search_never_ends_with_more_open_connections() -> None:
     args = lns_args(6, 6, 1, CROSSING)
     off = words(run(args, v2_params(args[-1], lns=0)))
     on = words(run(args, v2_params(args[-1], seed=3)))
-    assert on[17] <= off[17]
+    assert on[key_at(on)] <= off[key_at(off)]
     assert 0 <= _lns(on)["best"] <= _lns(on)["steps"]
 
 
@@ -83,7 +83,7 @@ def test_warm_start_and_forced_nets() -> None:
     warm = [1, len(body), *body]
     second = words(run(args, params, [*warm, 2, 1, 0]))
     assert second[6] == second[7] == 0  # stages 1 and 2 skipped
-    assert second[17] <= first[17]
+    assert second[key_at(second)] <= first[key_at(first)]
     assert n == 36
     # malformed sections are declined
     assert run(args, params, [2, 1, 9]) is None
@@ -111,7 +111,7 @@ def test_forced_net_counts_as_open_until_rerouted(monkeypatch: pytest.MonkeyPatc
             at += 5 + 2 * count
     second = words(run(args, params, [1, len(body), *body, 2, 1, 0]))
     assert second[9] >= 1  # the forced net is blamed although nothing is open
-    assert second[17] == 0
+    assert second[key_at(second)] == 0
 
 
 def test_the_blame_order_serves_the_most_protected_open_net_first() -> None:

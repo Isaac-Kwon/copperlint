@@ -163,7 +163,7 @@ def test_a_wall_keeps_a_foreign_net_out_and_costs_nothing(kernel: Kernel) -> Non
     w = call(kernel, board(7, 5, 1, ROW), zone_section(2, OPEN_COLUMN, [], PART, [[1, 0, 0, 0, 0]]))
     assert w is not None
     block, key, _ = key_of(w)
-    assert (block, w[15], key[3]) == (10, 0, 0)
+    assert (block, w[15], key[3]) == (11, 0, 0)
     ((status, path),) = conns(w)
     assert status == ROUTED
     assert all(c % 7 != 3 or c // 7 == 4 for c in path), path
@@ -210,12 +210,14 @@ def test_a_body_zone_charges_past_its_allowance(kernel: Kernel) -> None:
 
 
 @pytest.mark.parametrize("kernel", KERNELS)
-def test_the_unit_block_has_ten_words_and_a_section_without_pairs_changes_nothing(kernel: Kernel) -> None:
+def test_the_unit_block_has_eleven_words_and_a_section_without_pairs_changes_nothing(kernel: Kernel) -> None:
     args = board(6, 5, 2, [(0, 16), (5, 23)])
     plain = call(kernel, args, [])
     zoned = call(kernel, args, zone_section(2, [(7, 3)], [], PART, [[0] * 5, [0] * 5]))
     assert plain is not None and zoned is not None
-    assert (plain[5], plain[15]) == (10, 0), "ten words with or without zones, nothing relaxed without"
+    assert (plain[5], plain[15], plain[16]) == (11, 0, 0), (
+        "eleven words with or without zones, both 0 without"
+    )
     assert zoned == plain
 
 
@@ -232,7 +234,8 @@ def column_section(mode: int, nx: int, ny: int, nl: int, rows: range) -> list[in
 def test_a_closed_wall_is_relaxed_at_once_and_a_capped_walled_search_is_relaxed(kernel: Kernel) -> None:
     """No way round: the flood under the walls finds none, so the relaxed search runs alone (the units of
     cost mode). A way round the walled search cannot find within its per-search cap: relaxed too, after the
-    cap. Either way the connection routes and is counted."""
+    cap. Either way the connection routes and is counted. The two share the cap: the walled search gets half
+    of it and the relaxed one the rest, so a connection never spends more than the cap."""
     nx, ny = 200, 200
     net = [(ny // 2 * nx + 5, ny // 2 * nx + nx - 6)]
     args = board(nx, ny, 2, net)
@@ -241,13 +244,17 @@ def test_a_closed_wall_is_relaxed_at_once_and_a_capped_walled_search_is_relaxed(
     assert closed is not None and cost is not None
     assert (key_of(closed)[1][0], closed[15], conns(closed)[0][0]) == (0, 1, ROUTED)
     assert closed[2] == cost[2], "no walled search before the relaxed one"
-    cap = 20_000
+    cap = 30_000
     capped = board(nx, ny, 1, net, [*PARAMS[:9], cap, *PARAMS[10:]])
     gap = call(kernel, capped, column_section(2, nx, ny, 1, range(1, ny)))
     priced = call(kernel, capped, column_section(1, nx, ny, 1, range(1, ny)))
     assert gap is not None and priced is not None
     assert (key_of(gap)[1][0], gap[15]) == (0, 1)
-    assert gap[2] == cap + priced[2], "the capped walled search, then the relaxed one"
+    assert gap[2] == cap // 2 + priced[2], "the walled search capped at half, then the relaxed one"
+    tight = board(nx, ny, 1, net, [*PARAMS[:9], 20_000, *PARAMS[10:]])
+    short = call(kernel, tight, column_section(2, nx, ny, 1, range(1, ny)))
+    assert short is not None and priced[2] > 20_000 // 2
+    assert (key_of(short)[1][0], short[2]) == (1, 20_000), "the relaxed search needs more than is left"
 
 
 def test_python_and_native_agree_on_the_cases() -> None:
@@ -524,6 +531,24 @@ def test_a_walled_net_whose_overuse_is_away_from_its_wall_does_not_give_way(kern
     assert out[1] == 30
 
 
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_the_searches_selective_rip_up_skips_are_counted_in_the_unit_block(kernel: Kernel) -> None:
+    """Nets 0 and 1 are routed clear of everything while nets 2 and 3 share a cell up to the iteration cap.
+    With a zone in the call the first two keep their routes after their first search, and the units those
+    skipped searches last spent are the eleventh word of the unit block; without zones every net is searched
+    in every iteration and the word is 0. The routes are the same either way."""
+    args = _crossing_below(3)
+    masks = [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [1, 0, 0, 0, 0], [0, 0, 0, 0, 0]]
+    plain = call(kernel, args, [])
+    out = call(kernel, args, zone_section(2, [(0, 1)], [], PART, masks))
+    assert plain is not None and out is not None
+    assert (plain[5], plain[16]) == (11, 0)
+    assert out[1] == plain[1] == 30
+    assert out[16] > 0, "units of the skipped searches"
+    assert out[2] < plain[2], "the skipped searches spend nothing"
+    assert conns(out) == conns(plain)
+
+
 SLIDING = [(44, 54), (23, 63)]
 """An 11 x 6 grid: net 0 along row 4 from column 0 to 10, net 1 from (1, 2) to (8, 5), so every shortest path
 of net 1 crosses row 4, at any of columns 1..8."""
@@ -575,3 +600,126 @@ def test_a_walled_net_whose_route_holds_no_overused_cell_does_not_give_way(kerne
     assert out is not None
     assert yielded(out) == []
     assert out[1] == 30
+
+
+# --------------------------------------------------------------------------- the CROSS section (tag 7)
+
+CROSSED = [65536, 65536, 0, 1_000_000, 0, 0]
+"""Partition cost words with the crossing rule's weight 1.0 and no crossing allowed outside a window."""
+SPLIT_ROW = [(15, 2), (18, 2)]
+"""Row 2 of the 7 x 5 grid inside the zone except column 3 (and the two ends)."""
+
+
+def row_only(nx: int = 7, ny: int = 5) -> list[Any]:
+    """The 7 x 5 board with every row but row 2 blocked: the net along row 2 runs straight."""
+    args = board(nx, ny, 1, ROW)
+    for y in range(ny):
+        if y != 2:
+            args[4][0, 0, y, :] = BLOCKED
+    return args
+
+
+def cross_section(per_zone: list[tuple[int, list[tuple[int, int]]]]) -> list[int]:
+    body: list[int] = []
+    for fold, runs in per_zone:
+        body += [fold, len(runs)]
+        for a, length in runs:
+            body += [a, length]
+    return [7, len(body), *body]
+
+
+def crossed(cross: list[int]) -> list[int]:
+    """The straight row-2 net priced on the gate band of a zone holding row 2 but column 3, with ``cross``."""
+    return [*zone_section(2, SPLIT_ROW, SPLIT_ROW, CROSSED, [[0, 0, 0, 1, 0]]), *cross]
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_a_cross_section_is_read_or_declined(kernel: Kernel) -> None:
+    args = row_only()
+    zones = zone_section(2, SPLIT_ROW, SPLIT_ROW, CROSSED, [[0, 0, 0, 1, 0]])
+    assert call(kernel, args, [*zones, *cross_section([(0, [(17, 1)])])]) is not None
+    assert call(kernel, args, cross_section([(0, [(17, 1)])])) is None, "no zones before it"
+    assert call(kernel, args, [*cross_section([(0, [])]), *zones]) is None, "tags ascend"
+    assert call(kernel, args, [*zones, *cross_section([(0, [(16, 1)])])]) is not None, "an interior cell"
+    assert call(kernel, args, [*zones, *cross_section([(-1, [])])]) is None, "fold below 0"
+    assert call(kernel, args, [*zones, *cross_section([(0, [(17, 1), (17, 1)])])]) is None, "runs overlap"
+    assert call(kernel, args, [*zones, *cross_section([(0, [(17, 0)])])]) is None, "empty run"
+    assert call(kernel, args, [*zones, *cross_section([(0, [(34, 2)])])]) is None, "run past the grid"
+    assert call(kernel, args, [*zones, *cross_section([(0, []), (0, [])])]) is None, "a zone too many"
+    assert call(kernel, args, [*zones, 7, 1, 0]) is None, "a word short"
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_without_a_cross_section_every_move_across_the_outline_is_a_crossing(kernel: Kernel) -> None:
+    plain = call(kernel, row_only(), crossed([]))
+    assert plain is not None
+    ((status, path),) = conns(plain)
+    assert status == ROUTED and path == list(range(14, 21))
+    assert key_of(plain)[1][3] == 4 * 65536, "out of x=0, in at 1, out at 3, in at 4, out at 6"
+    zeros = call(kernel, row_only(), crossed(cross_section([(0, [])])))
+    assert zeros == plain, "a section that folds nothing and has no outline cell changes nothing"
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_cells_on_the_outline_join_the_runs_on_one_side(kernel: Kernel) -> None:
+    w = call(kernel, row_only(), crossed(cross_section([(0, [(17, 1)])])))
+    assert w is not None
+    assert key_of(w)[1][3] == 2 * 65536, "column 3 lies on the outline: in and out once"
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_a_run_shorter_than_the_fold_between_two_places_is_no_excursion(kernel: Kernel) -> None:
+    # row 2 of a 9 x 5 grid: out at x = 0..1, in at 2..3, on the outline at 4, in at 5..6, out at 7..8; each
+    # run is one orthogonal move of 100 um
+    args = row_only(9)
+    args[9][:, 1] = [18, 26]
+    split = [(20, 2), (23, 2)]
+    zones = zone_section(2, split, split, CROSSED, [[0, 0, 0, 1, 0]])
+    short = call(kernel, args, [*zones, *cross_section([(100_001, [(22, 1)])])])
+    long = call(kernel, args, [*zones, *cross_section([(100_000, [(22, 1)])])])
+    assert short is not None and long is not None
+    assert key_of(short)[1][3] == 0, "every run folds: the copper only touched the outline"
+    assert key_of(long)[1][3] == 2 * 65536, "a run as long as the fold length is an excursion"
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_an_interior_cell_may_read_as_on_the_outline(kernel: Kernel) -> None:
+    # the 9 x 5 row above with columns 3 and 4 on the outline (column 3 is an interior cell): the two are one
+    # place between a run inside (column 2) and a run inside (columns 5 and 6), so it is no crossing
+    args = row_only(9)
+    args[9][:, 1] = [18, 26]
+    split = [(20, 2), (23, 2)]
+    zones = zone_section(2, split, split, CROSSED, [[0, 0, 0, 1, 0]])
+    w = call(kernel, args, [*zones, *cross_section([(0, [(21, 2)])])])
+    assert w is not None
+    assert key_of(w)[1][3] == 2 * 65536, "in at x = 2 and out at x = 7 only"
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_a_place_next_to_a_path_end_shorter_than_the_fold_is_not_counted(kernel: Kernel) -> None:
+    """The path's first and last runs (x = 0 and x = 6, no move) are shorter than any fold: the rule may
+    read that copper with a branch that leaves there, so the kernel leaves the two places out."""
+    w = call(kernel, row_only(), crossed(cross_section([(1, [(17, 1)])])))
+    assert w is not None
+    assert key_of(w)[1][3] == 0
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_a_place_next_to_a_window_cell_is_not_counted(kernel: Kernel) -> None:
+    body = [1, 2, 8000, 100_000, 1]
+    for runs in (SPLIT_ROW, SPLIT_ROW, [(14, 1)]):
+        body.append(len(runs))
+        for a, length in runs:
+            body += [a, length]
+    body += [*CROSSED, 0, 0, 0, 1, 0]
+    w = call(kernel, row_only(), [4, len(body), *body, *cross_section([(0, [(17, 1)])])])
+    assert w is not None
+    assert key_of(w)[1][3] == 65536, "the crossing at x=0..1 touches the window cell 14"
+
+
+def test_python_and_native_agree_on_the_cross_cases() -> None:
+    if _native.NATIVE is None:
+        pytest.skip("native kernel not built")
+    for cross in ([], cross_section([(0, [(17, 1)])]), cross_section([(100_001, [(17, 1)])])):
+        want = call(route_grid2_py, row_only(), crossed(cross))
+        assert want == call(_native_call, row_only(), crossed(cross))

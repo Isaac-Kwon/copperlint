@@ -80,17 +80,18 @@ def _words(stream: bytearray | None) -> list[int]:
 
 
 def test_format_two_wraps_the_format_one_nets() -> None:
-    """Unlimited units: the v2 stream is the v1 stream behind a 25-word header whose units add up."""
+    """Unlimited units: the v2 stream is the v1 stream behind a 26-word header whose units add up."""
     args = _kernel_args(0)
     one = _words(route_grid_py(*args))  # type: ignore[arg-type]
     v2_params = np.array([*args[-1], 2, 600, 500, 800, *V2_DEFAULTS[4:]], dtype=np.int64)  # type: ignore[misc]
     two = _words(route_grid2_py(*args[:-1], v2_params, np.zeros(0, dtype=np.int64)))  # type: ignore[arg-type]
-    assert (two[0], two[5], two[15], two[16]) == (2, 10, 0, 6)  # no zones: nothing relaxed
+    # no zones: nothing relaxed, no search skipped
+    assert (two[0], two[5], two[15], two[16], two[17]) == (2, 11, 0, 0, 6)
     assert sum(two[6:9]) == two[2] == one[2]
     assert two[nets_at(two) :] == one[5:]
-    assert two[17] == 0 and two[22] > 0  # no open connection, some tie-break cost
-    assert nets_at(two) == 25  # no term state, no net gave way
-    assert two[18:22] == [0, 0, 0, 0] and two[23] == two[24] == 0  # no HARD, soft or shape terms
+    assert two[18] == 0 and two[23] > 0  # no open connection, some tie-break cost
+    assert nets_at(two) == 26  # no term state, no net gave way
+    assert two[19:23] == [0, 0, 0, 0] and two[24] == two[25] == 0  # no HARD, soft or shape terms
 
 
 def test_stage_units_never_exceed_the_budget() -> None:

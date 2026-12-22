@@ -1,5 +1,5 @@
 ---
-translates: 83eb917b6c79
+translates: f269ed2ed834
 ---
 
 # Router une copie
@@ -104,10 +104,34 @@ les liste avec la raison sous `partition_zones.cost_only`, et le résumé les af
 ne reçoivent ni mur ni prix, et les zones ne couvrent que les couches de pistes. Une carte sans partitions ne construit
 aucune zone : son résultat est le même qu'avec `--zones off`. Quand une carte a des partitions mais qu'aucune zone
 n'est construite (par exemple `PART-AD` est désactivée), une note du
-résultat dit pourquoi. Tant que `PART-CROSS` s'exécute, un net de signal qui doit
-traverser une frontière de partition est aussi tenu hors de la bande de frontière en dehors des fenêtres de traversée.
-Pas sur une partition à masse séparée sans `region_mm`, car `PART-CROSS` y mesure les traversées sur le contour de la
-zone de cuivre.
+résultat dit pourquoi.
+
+Tant que `PART-CROSS` s'exécute, les nets que la règle juge sont aussi tenus hors de la bande de frontière en dehors
+des fenêtres de traversée : les nets qui doivent traverser une frontière de partition (pistes de signal,
+d'alimentation et de masse ; les nets coulés en sont exclus), les nets qui restent sur une partition au contour
+`region_mm` dessiné ou à masse séparée, et, sur une partition analogique, les nets de signal des composants hors de
+toute partition, qui n'y ont aucune fenêtre. Sur une partition à masse séparée sans `region_mm`, la bande suit le
+contour de la zone de cuivre, là où la règle mesure. La bande est découpée avec la géométrie de la règle
+elle-même et ne s'ouvre que là où une piste quitte la région dans une fenêtre de cette partition. Un net muré sans
+connexion sous `partition_zones.relaxed` ne fait donc aucune traversée que la règle signale hors des fenêtres (la
+recherche voit les axes des pistes entre les points de la grille, pas la courte liaison de la grille à une pastille).
+Là où deux partitions partagent un contour, une traversée y compte une fois, et chaque bande ne s'ouvre qu'aux
+fenêtres de sa propre partition. La règle y accepte aussi une fenêtre de l'autre partition ; un net qui en a besoin
+reçoit un prix, ou passe à travers son mur et figure sous `partition_zones.relaxed`. La recherche compte les
+traversées comme la règle (une courte excursion de moins de `min_excursion_mm` ne compte pas), sur tout le cuivre d'un
+net pris ensemble, et laisse de côté un endroit qu'elle ne peut pas juger avec certitude (près d'une fenêtre, à un
+coin du contour qu'une piste coupe, près d'une courte extrémité de chemin) : elle n'en compte donc jamais plus que la
+règle n'en signalerait pour le même cuivre. La bande elle-même reste fermée là où une
+courte excursion ne compterait pas. Les traversées dans les fenêtres au-delà de `max_crossings` n'ont pas de prix.
+`zone_wall_min_speed` ne touche pas ces nets : les nets qui traversent et les nets propres d'une partition sont murés
+quelle que soit leur vitesse, et seuls les nets étrangers et les nets des composants hors de toute partition reçoivent
+un prix à la place en dessous de ce seuil. Un net qui traverse et dont la fenêtre la plus proche est loin de son
+chemin (le chemin par elle plus de trois fois plus long que le chemin droit entre ses pastilles dedans et dehors, et plus
+long de plus de 10 mm) reçoit un prix sur la bande à la place, et le résultat l'indique avec la raison `far_window`.
+Une zone dont aucune fenêtre n'ouvre la bande donne un prix à ses nets qui traversent, avec la raison `no_window`. Un
+net muré que la première passe laisse ouvert est d'abord cherché une fois de plus, seul, avec ses zones. Une connexion qui ne peut traverser qu'à une fenêtre est cherchée vers les
+fenêtres, et avec des zones une itération de négociation ne cherche à nouveau que les nets qui tiennent un conflit ou
+dont un autre net a quitté la zone de recherche.
 
 ### Qui cède le passage
 

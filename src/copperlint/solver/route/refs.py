@@ -20,9 +20,12 @@ would report for it, and nothing else (the router optimises only reported quanti
   over the radius (twice the radius when there are too few), weighted.
 
 Per net a bit per term, only for nets the rule judges (its own scope) that are fast or medium
-(``_signal.speed_rank`` 2 or 3), never for poured nets, and not for a net whose limits of the term differ from
-the board's (one field cannot follow them; noted). Weights and parameters come from the engine's
-``active_rules`` as in the lint run; a rule that is off or cannot run gives no term.
+(``_signal.speed_rank`` 2 or 3) or that an approved ``net_signals`` record brings into the rule's scope
+(``_signal.record_scope`` with the rule's ``scope_max_rise_ps``, whatever their rank), never for poured
+nets, and not for a net whose limits of the term differ from the board's (one field cannot follow them;
+noted). Nets a rule judges by name or class at speed rank 0 or 1 (RET-PATH's analog inputs) are not
+priced. Weights and parameters come from the engine's ``active_rules`` as in the lint run; a rule that is
+off or cannot run gives no term.
 
 Search prices are in via costs: one weighted reported cost unit costs one via (the plan's via cost). The
 kernel's key adds the reported costs it can measure on a route to ``soft`` (``negotiate._ref_soft``).
@@ -48,6 +51,7 @@ from copperlint.core.units import mm_to_nm
 from copperlint.rules.base import Param, RuleContext
 from copperlint.rules.builtin import _return_common as rc
 from copperlint.rules.builtin import _signal, ret_path, ret_via, stack_ref
+from copperlint.rules.builtin._signal import record_scope
 from copperlint.rules.engine import ActiveRule
 from copperlint.rules.params import OverrideIndex, net_key, with_overrides
 from copperlint.solver.pour import PourZone
@@ -291,17 +295,26 @@ def build_refs(
     if not any(use.values()):
         return None
     speed = _signal.speed_rank(static, intent, replace(base, unknowns=[]))
-    fast = {n for n in nets if speed.get(n, 0) >= MIN_RANK and n not in skip}
-    if not fast:
+    free = [n for n in nets if n not in skip]
+    fast = {n for n in free if speed.get(n, 0) >= MIN_RANK}
+    mods = ((ret_path.RULE_ID, ret_path), (ret_via.RULE_ID, ret_via), (stack_ref.RULE_ID, stack_ref))
+    # a net an approved record brings into a rule's scope is priced whatever its rank: with the rule's
+    # scope_max_rise_ps raised past the medium bound the rule judges it, so the router prices it too
+    records = {
+        rid: set(free)
+        & record_scope(static, intent, ctxs[rid], float(ctxs[rid].param("scope_max_rise_ps", mod.PARAMS)))
+        if use[rid]
+        else set[str]()
+        for rid, mod in mods
+    }
+    if not fast and not any(records.values()):
         return None
     notes: list[str] = []
     scope = {
-        rid: (fast & set(mod.judged_nets(static, intent, ctxs[rid]))) if use[rid] else set[str]()
-        for rid, mod in (
-            (ret_path.RULE_ID, ret_path),
-            (ret_via.RULE_ID, ret_via),
-            (stack_ref.RULE_ID, stack_ref),
-        )
+        rid: ((fast | records[rid]) & set(mod.judged_nets(static, intent, ctxs[rid])))
+        if use[rid]
+        else set[str]()
+        for rid, mod in mods
     }
     if not any(scope.values()):
         return None

@@ -118,6 +118,9 @@ class Session:
     """The run's units (``costs[10]``, 0 is unlimited) less what the stages spent."""
     units: dict[str, int] = field(default_factory=lambda: dict.fromkeys(SHARES, 0))
     """Units spent per stage; ``joins`` is spent by the caller's repair calls."""
+    units_kept: int = 0
+    """Units the negotiation searches that the kernel's selective rip-up skipped spent when they last ran
+    (0 without zones): the LNS caps count them with the negotiate units."""
     key: Key = Key(open=0)
     """The routing key of the last ``commit_all``: the kernel's, plus the connections the exact check
     refused."""
@@ -258,6 +261,7 @@ class Session:
             aux = insert_section(aux, sent_yield)
             if zones.reference is not None:
                 aux = insert_section(aux, zones.reference.section(list(indices)))
+            aux = insert_section(aux, zones.cross_section())
         stream = maze.route_grid2(*args, np.array(aux, dtype=np.int64)) if staged else maze.route_grid(*args)
         if stream is None:
             if own:
@@ -302,6 +306,7 @@ class Session:
             if not mode:
                 if warm is None:
                     spent = dict(zip(("negotiate", "legal", "ripup"), data[6:9], strict=True))
+                    self.units_kept += data[16]
                 else:
                     spent = {"retry": used}
                 self.key = from_words(data[end + 1 : terms_at])
@@ -472,6 +477,7 @@ class Session:
             pins, conns = first[index]
             done, rejected = self._check(work, pins, conns)
             cause = YIELDED if index in gave else WALLED_OUT
+            alone = False
             for _ in range(MAX_RETRIES):
                 if not rejected or retry.exhausted():
                     break
@@ -479,6 +485,16 @@ class Session:
                 ((pins, conns),) = self.run([index], 1, retry)
                 done, rejected = self._check(work, pins, conns)
                 cause = WALLED_OUT
+                alone = True
+            if not alone and self._walled_open(index, done) and not retry.exhausted():
+                # a walled net the first call left open (its search ended on the cap in the negotiation, or
+                # the legal pass found its cells taken) is first searched again alone with its zones: walls,
+                # then the priced relaxed retry; kept when it leaves fewer connections open
+                self.retries += 1
+                ((pins, conns),) = self.run([index], 1, retry)
+                again, _rejected = self._check(work, pins, conns)
+                if _open(again) < _open(done):
+                    done, cause = again, WALLED_OUT
             if self._unzoned_wanted(index, done) and not retry.exhausted():
                 # a walled net that keeps an open connection is routed once more without its zones; the result
                 # is kept when it leaves fewer connections open
@@ -501,13 +517,17 @@ class Session:
         self.key = self.key._replace(open=opened)
         return out
 
-    def _unzoned_wanted(self, index: int, done: NetDone) -> bool:
-        """Whether net ``index`` is walled, the call carries yield factors (the yield step is on) and the
-        committed result keeps a kernel connection open."""
-        if self.zones is None or not self.zones.yields or not _open(done):
+    def _walled_open(self, index: int, done: NetDone) -> bool:
+        """Whether net ``index`` is walled and the committed result keeps a kernel connection open."""
+        if self.zones is None or not _open(done):
             return False
         wall_in, wall_gate = self.zones.wall_masks(index)
         return bool(wall_in | wall_gate)
+
+    def _unzoned_wanted(self, index: int, done: NetDone) -> bool:
+        """Whether net ``index`` is walled, the call carries yield factors (the yield step is on) and the
+        committed result keeps a kernel connection open."""
+        return self.zones is not None and bool(self.zones.yields) and self._walled_open(index, done)
 
     def _rounds(self) -> tuple[list[tuple[_Pins, list[_Conn]]], Stage, frozenset[int]]:
         """Kernel rounds with the large-neighbourhood search, each exact-checked in scratch: the next round
@@ -517,14 +537,16 @@ class Session:
         ``commit_all`` share it (the caller gives it back). On an unlimited run the extra rounds, whose LNS
         starts warm and so skips the kernel's own cap, share one stage of ``LNS_CAP`` thousandths of the
         negotiate and legal units of the first call: the LNS units of the first call (ripup) and those of the
-        extra rounds (retry) are each at most ``LNS_CAP * (negotiate + legal) // 1000``. The nets that gave
-        way are those of the first call (the warm rounds do not negotiate), returned with the best round."""
+        extra rounds (retry) are each at most ``LNS_CAP * (negotiate + legal) // 1000``, the negotiate units
+        counted with the searches selective rip-up skipped (``units_kept``), so zones do not shrink the cap.
+        The nets that gave way are those of the first call (the warm rounds do not negotiate), returned with
+        the best round."""
         every = range(len(self.nets))
         state = self.run(every, 0)
         gave = self.yielded_last
         retry = self.budget.split(self.shares["retry"])
         rounds = retry
-        base = self.units["negotiate"] + self.units["legal"]
+        base = self.units["negotiate"] + self.units_kept + self.units["legal"]
         if retry.cap < 0 and LNS_CAP > 0 and base > 0:
             rounds = Stage(min(base * LNS_CAP // 1000, I64_MAX))
         best: tuple[Key, Key, list[tuple[_Pins, list[_Conn]]]] | None = None

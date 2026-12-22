@@ -1,5 +1,5 @@
 ---
-translates: 83eb917b6c79
+translates: f269ed2ed834
 ---
 
 # Routing di una copia
@@ -100,10 +100,35 @@ risultato le elenca con il motivo sotto `partition_zones.cost_only`, e il riepil
 ricevono né muro né prezzo, e le zone stanno solo sugli strati delle piste. Una scheda senza partizioni non costruisce
 alcuna zona, quindi il suo risultato è lo stesso che con `--zones off`. Quando una scheda ha partizioni ma non viene
 costruita alcuna zona (per esempio `PART-AD` è disattivata), una nota nel
-risultato dice perché. Mentre `PART-CROSS` è attiva, un net di segnale che deve
-attraversare un confine di partizione è tenuto anche fuori dalla fascia di confine all'esterno delle finestre di
-attraversamento. Non su una partizione con massa divisa senza `region_mm`, perché lì `PART-CROSS` misura gli
-attraversamenti sul contorno della zona di rame.
+risultato dice perché.
+
+Mentre `PART-CROSS` è attiva, i net che la regola giudica sono tenuti anche fuori dalla fascia di confine all'esterno
+delle finestre di attraversamento: i net che devono attraversare un confine di partizione (piste di segnale, di
+alimentazione e di massa; i net colati ne restano fuori), i net che restano su una partizione con un contorno
+`region_mm` disegnato o con massa divisa e, su una partizione analogica, i net di segnale di componenti fuori da ogni
+partizione, che lì non hanno finestra. Su una partizione con massa divisa senza `region_mm` la fascia segue il
+contorno della zona di rame, dove la regola misura. La fascia è tagliata con la geometria della regola stessa e
+si apre solo dove una pista lascia la regione dentro una finestra di quella partizione. Un net con il muro e senza
+connessioni sotto `partition_zones.relaxed` non fa quindi alcun attraversamento che la regola segnali fuori dalle
+finestre (la ricerca vede gli assi delle piste tra i punti della griglia, non il breve collegamento dalla griglia a
+un pad). Dove due partizioni condividono un contorno, un attraversamento lì conta una volta, e ogni fascia si apre
+solo alle finestre della propria partizione. La regola lì accetta anche una finestra dell'altra partizione; un net
+che ne ha bisogno riceve un prezzo, oppure passa attraverso il suo muro ed è elencato sotto
+`partition_zones.relaxed`. La ricerca conta gli attraversamenti come la regola (una breve escursione entro
+`min_excursion_mm` non conta), su tutto il rame di un net insieme, e tralascia un punto che non può giudicare con
+certezza (accanto a una finestra, a un angolo del contorno che una pista taglia, accanto a una breve estremità di un
+percorso), quindi non ne conta mai più di quanti la regola ne segnalerebbe per lo stesso rame. La fascia stessa resta chiusa
+anche dove una breve escursione non conterebbe. Gli attraversamenti nelle finestre oltre `max_crossings` non hanno
+prezzo. `zone_wall_min_speed` non tocca questi net: i net che attraversano e i net propri di una partizione hanno il
+muro qualunque sia la loro velocità, e solo i net estranei e i net di componenti fuori da ogni partizione ricevono un
+prezzo al suo posto sotto quella soglia. Un net che attraversa e la cui finestra più vicina è lontana dal suo
+percorso (il percorso attraverso di essa più di tre volte il percorso diritto tra i suoi pad dentro e fuori, e più lungo
+di oltre 10 mm) riceve invece un prezzo sulla fascia, e il risultato lo indica con il motivo `far_window`. Una zona
+la cui fascia non è aperta da alcuna finestra dà un prezzo ai suoi net che attraversano, con il motivo `no_window`.
+Un net con il muro che il primo passaggio lascia aperto viene prima cercato ancora una volta da solo con le sue
+zone. Una connessione che può attraversare solo in una finestra viene cercata verso
+le finestre, e con le zone un'iterazione di negoziazione cerca di nuovo solo i net che tengono un conflitto o dalla cui
+area di ricerca un altro net è uscito.
 
 ### Chi cede il passo
 

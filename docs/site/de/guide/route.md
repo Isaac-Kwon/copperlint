@@ -1,5 +1,5 @@
 ---
-translates: 83eb917b6c79
+translates: f269ed2ed834
 ---
 
 # Eine Kopie routen
@@ -103,9 +103,34 @@ Manche Paare erhalten auch im Modus `wall` nur einen Preis, zum Beispiel ein Net
 Ergebnis listet sie mit dem Grund unter `partition_zones.cost_only`, und die Zusammenfassung gibt sie aus. Gepourte
 Netze erhalten weder Wand noch Preis, und die Zonen liegen nur auf den Leiterbahnlagen. Ein Board ohne Partitionen baut
 keine Zone, sein Ergebnis ist also dasselbe wie mit `--zones off`. Hat ein Board Partitionen, aber es entsteht keine
-Zone (zum Beispiel ist `PART-AD` aus), sagt eine Notiz im Ergebnis, warum. Solange `PART-CROSS` läuft, wird ein Signalnetz, das eine
-Partitionsgrenze queren muss, auch vom Grenzband außerhalb der Querungsfenster ferngehalten. Auf einer Partition mit
-geteilter Masse ohne `region_mm` nicht, weil `PART-CROSS` diese Querungen an der Kontur der Fläche misst.
+Zone (zum Beispiel ist `PART-AD` aus), sagt eine Notiz im Ergebnis, warum.
+
+Solange `PART-CROSS` läuft, werden die Netze, die die Regel beurteilt, auch vom Grenzband außerhalb der
+Querungsfenster ferngehalten: Netze, die eine Partitionsgrenze queren müssen (Signal-, Versorgungs- und
+Masseleiterbahnen; gegossene Netze bleiben außen vor), die Netze, die auf einer Partition mit gezeichneter
+`region_mm`-Kontur oder geteilter Masse bleiben, und auf einer analogen Partition die Signalnetze von Bauteilen
+außerhalb jeder Partition, die dort kein Fenster bekommen. Auf einer Partition mit geteilter Masse ohne `region_mm`
+folgt das Band der Kontur der Fläche, an der die Regel misst. Das Band wird mit der Geometrie der Regel selbst
+geschnitten und öffnet sich nur dort, wo eine Leiterbahn die Region in einem Fenster dieser Partition verlässt. Ein
+abgesperrtes Netz ohne Verbindung unter `partition_zones.relaxed` macht deshalb keine Querung, die die Regel außerhalb
+der Fenster meldet (die Suche sieht die Mittellinien der Leiterbahnen zwischen Rasterpunkten, nicht die kurze
+Verbindung vom Raster zu einem Pad). Wo zwei Partitionen eine Kontur teilen, zählt eine Querung dort einmal, und jedes
+Band öffnet sich nur an den Fenstern seiner eigenen Partition. Die Regel lässt dort auch ein Fenster der anderen
+Partition gelten; ein Netz, das eines braucht, wird bepreist oder durch seine Sperre geführt und unter
+`partition_zones.relaxed` aufgeführt. Die Suche zählt Querungen wie die Regel (ein kurzer Ausflug innerhalb von
+`min_excursion_mm` zählt nicht), über das gesamte Kupfer eines Netzes zusammen, und lässt eine Stelle aus, die sie
+nicht sicher beurteilen kann (neben einem Fenster, an einer Ecke der Kontur, die eine Leiterbahn schneidet, neben
+einem kurzen Ende eines Pfades), sodass sie nie mehr zählt, als die Regel für dasselbe Kupfer melden würde. Das Band selbst bleibt auch dort geschlossen, wo ein kurzer Ausflug nicht
+zählen würde. Querungen in den Fenstern über `max_crossings` hinaus werden nicht bepreist. `zone_wall_min_speed`
+betrifft diese Netze nicht: Querende Netze und die eigenen Netze einer Partition werden unabhängig von ihrer
+Geschwindigkeit abgesperrt, und nur fremde Netze und die Netze von Bauteilen außerhalb jeder Partition werden darunter
+stattdessen bepreist. Ein querendes Netz, dessen nächstes Fenster weit abseits seines Weges liegt (der Weg hindurch
+mehr als dreimal so lang wie der gerade Weg zwischen seinen Pads innen und außen und mehr als 10 mm länger), wird
+stattdessen auf dem Band bepreist, und das Ergebnis listet es mit dem Grund `far_window`. Eine Zone, deren Band kein
+Fenster öffnet, bepreist ihre querenden Netze mit dem Grund `no_window`. Ein abgesperrtes Netz, das der erste
+Durchgang offen lässt, wird zuerst noch einmal allein mit seinen Zonen gesucht. Eine Verbindung, die nur an einem Fenster queren kann, wird zu den Fenstern hin gesucht, und mit
+Zonen sucht eine Verhandlungsiteration nur die Netze neu, die einen Konflikt halten oder deren Suchbereich ein anderes
+Netz verlassen hat.
 
 ### Wer ausweicht
 

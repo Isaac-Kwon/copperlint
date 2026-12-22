@@ -290,6 +290,43 @@ def crossings(segs: Sequence[pa.Seg], rings: Sequence[Ring], min_excursion: int 
     return sorted(out, key=lambda c: (c.points, c.exits))
 
 
+@dataclass(frozen=True, slots=True)
+class Cut:
+    """How one straight piece of copper meets an outline, cut as :func:`crossings` cuts it."""
+
+    sides: tuple[int, ...]
+    """The side of each piece from the first end to the second: 1 inside, 0 on the outline, -1 outside."""
+    points: tuple[Pt, ...]
+    """Every point where it meets the outline (its own ends included), rounded as crossing points are."""
+    exits: tuple[Pt, ...]
+    """The points of ``points`` where a piece outside the region ends."""
+    enters: bool
+    """A piece inside the region ends on the outline."""
+
+
+def cut(a: Pt, b: Pt, rings: Sequence[Ring]) -> Cut:
+    """Segment ``a b`` against the outline of the union of ``rings``, with the breaks, sides and rounding of
+    :func:`crossings` (one definition): what a router needs to know of one move before it is copper. A
+    crossing is outside the windows only when one of its ``exits`` is, and it needs a piece that ``enters``.
+    """
+    ts = _breaks(a, b, rings)
+    nodes = [_point(a, b, t) for t in ts]
+    on = [_state(rings, p[0], p[1]) == 0 for p in nodes]
+    sides: list[int] = []
+    exits: list[Pt] = []
+    enters = False
+    for i, (t0, t1) in enumerate(zip(ts, ts[1:], strict=False)):
+        mx, my = _point(a, b, (t0 + t1) / 2)
+        side = _state(rings, mx, my)
+        sides.append(side)
+        for k in (i, i + 1):
+            if on[k] and side < 0:
+                exits.append(_rounded(nodes[k]))
+            enters = enters or (on[k] and side > 0)
+    points = tuple(dict.fromkeys(_rounded(p) for p, o in zip(nodes, on, strict=True) if o))
+    return Cut(tuple(sides), points, tuple(dict.fromkeys(exits)), enters)
+
+
 def _near(a: Crossing, b: Crossing) -> bool:
     tol2 = SHARED_TOL * SHARED_TOL
     return any((p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 <= tol2 for p in a.points for q in b.points)
@@ -350,6 +387,75 @@ class _Result:
     """Partitions without a window that are crossed outside the windows."""
 
 
+@dataclass(frozen=True, slots=True)
+class Judged:
+    """What the rule judges on one partition, before any copper is read (the router's crossing walls read
+    the same)."""
+
+    spec: pa.Spec
+    policy: str | None
+    """The partition's approved ``ground_policy``."""
+    region: pa.Region | None
+    """The outline crossings are measured on; ``None`` when the partition has none."""
+    on_pour: bool
+    """``region`` is the outline the split ground pour follows (GND-POLICY's), not PART-AD's region."""
+    judges: Mapping[str, Judge]
+    """The judged nets (whether or not they have copper) and their check, in net order."""
+
+
+def judged_partitions(
+    static: BoardStatic,
+    placement: Placement,
+    intent: Mapping[str, Any],
+    lay: pa.ZoneLayout,
+    gctx: RuleContext,
+    q: RuleContext,
+) -> list[Judged]:
+    """Per partition of ``lay`` (PART-AD's layout) the outline and the nets the rule judges there: the one
+    definition the rule and the router's zone builder share. ``gctx`` is a GND-POLICY context (its
+    parameters), ``q`` a context whose unknowns may be dropped."""
+    split = gp.policy_regions(static, placement, intent, gctx)
+    rel = pa.relations_of(lay)
+    policies = gp.approved_policies(intent)
+    kinds = facts_nets(q.facts)
+    analog = net_domains(static, intent, q).analog
+    members_all = frozenset(r for sp in lay.specs for r in sp.members)
+    out: list[Judged] = []
+    for sp, region in zip(lay.specs, lay.regions, strict=True):
+        policy = policies.get(sp.pid)
+        on_pour = policy == "split_at_boundary" and sp.pid in split and split[sp.pid][0] == policy
+        if on_pour:
+            region = split[sp.pid][1]
+        drawn = sp.fixed is not None or policy == "split_at_boundary"
+        judges: dict[str, Judge] = {}
+        for net, r in rel[sp.pid].items():
+            if r == "crossing" or (r == "own" and drawn):
+                judges[net] = "window"
+            elif (
+                r == "none"
+                and sp.kind == "analog"
+                and kinds.get(net, "signal") == "signal"
+                and net not in analog
+                and not any(row in members_all for row in lay.net_rows[net])
+            ):
+                judges[net] = "unzoned"
+        out.append(Judged(sp, policy, region, on_pour, judges))
+    return out
+
+
+def window_parts(
+    static: BoardStatic, intent: Mapping[str, Any], judged: Judged, q: RuleContext
+) -> tuple[int, ...]:
+    """The rows of the parts whose courtyards open the crossing windows of one judged partition."""
+    domains = read_ground_domains(static, intent, q, RULE_ID)
+    return gp.window_rows(judged.spec.boundary, judged.spec.kind, judged.policy, domains)
+
+
+def min_excursion(ctx: RuleContext) -> int:
+    """``min_excursion_mm`` in nm (board level)."""
+    return mm_to_nm(float(ctx.param("min_excursion_mm", PARAMS)))
+
+
 def _evaluate(
     static: BoardStatic,
     placement: Placement,
@@ -364,51 +470,28 @@ def _evaluate(
         return None
     gctx = _sibling(ctx, "GND-POLICY", intent)
     margin = gp.bridge_margin(static, intent, gctx)
-    split = gp.policy_regions(static, placement, intent, gctx)
-    min_excursion = mm_to_nm(float(ctx.param("min_excursion_mm", PARAMS)))
-    rel = pa.relations_of(lay)
-    policies = gp.approved_policies(intent)
-    domains = read_ground_domains(static, intent, q, RULE_ID)
-    kinds = facts_nets(ctx.facts)
-    analog = net_domains(static, intent, q).analog
-    members_all = frozenset(r for sp in lay.specs for r in sp.members)
+    excursion = min_excursion(ctx)
     copper = pa.copper_segments(routing)
     fps = static.footprints
     zones: list[_Zone] = []
     pairs: list[tuple[str, str]] = []
     found: dict[tuple[str, Judge], list[tuple[int, Crossing]]] = {}
-    for sp, region in zip(lay.specs, lay.regions, strict=True):
-        policy = policies.get(sp.pid)
-        if policy == "split_at_boundary" and sp.pid in split and split[sp.pid][0] == policy:
-            region = split[sp.pid][1]
+    for jd in judged_partitions(static, placement, intent, lay, gctx, q):
+        sp, region = jd.spec, jd.region
         if region is None:
             ctx.unknown("PART-CROSS:no_region", f"partition {sp.pid} has no region; crossings not judged")
             continue
-        order = gp.window_rows(sp.boundary, sp.kind, policy, domains)
+        order = window_parts(static, intent, jd, q)
         wins = gp.window_rings(gp.courtyard_windows(fps, lay.pose, order), margin)
         zi = len(zones)
         zones.append(_Zone(sp.pid, sp.kind, region.rings, wins, tuple(sorted(fps[r].ref for r in order))))
-        drawn = sp.fixed is not None or policy == "split_at_boundary"
-        for net, r in rel[sp.pid].items():
-            judge: Judge
-            if r == "crossing" or (r == "own" and drawn):
-                judge = "window"
-            elif (
-                r == "none"
-                and sp.kind == "analog"
-                and kinds.get(net, "signal") == "signal"
-                and net not in analog
-                and not any(row in members_all for row in lay.net_rows[net])
-            ):
-                judge = "unzoned"
-            else:
-                continue
+        for net, judge in jd.judges.items():
             segs = copper.get(net)
             if not segs:
                 continue
             pairs.append((sp.pid, net))
             found.setdefault((net, judge), []).extend(
-                (zi, c) for c in crossings(segs, region.rings, min_excursion)
+                (zi, c) for c in crossings(segs, region.rings, excursion)
             )
     groups: list[_Group] = []
     crossed_outside: set[int] = set()

@@ -93,9 +93,31 @@ and analog boundary parts that `AN-DIG-UNDER` protects.
 Some pairs get a price even in `wall` mode, for example a net with a pad inside the partition. The result lists them
 with the reason under `partition_zones.cost_only`, and the summary prints them. Poured nets get no wall and no price,
 and the zones lie on the track layers only. A board without partitions builds no zone, so its result is the same
-as with `--zones off`. When a board has partitions but no zone is built (for example `PART-AD` is off), a note in the result says why. While `PART-CROSS` runs, a signal net that must cross a partition boundary is also kept off the
-boundary band outside the crossing windows. On a split-ground partition without `region_mm` it is not, because
-`PART-CROSS` measures those crossings on the pour's outline.
+as with `--zones off`. When a board has partitions but no zone is built (for example `PART-AD` is off), a note in the result says why.
+
+While `PART-CROSS` runs, the nets it judges are also kept off the boundary band outside the crossing windows: nets
+that must cross a partition boundary (signal, supply and ground tracks; poured nets are left out), the nets that stay
+on a partition with a drawn `region_mm` outline or a split ground, and, on an analog partition, the signal nets of
+parts outside every partition, which get no window there. On a split-ground partition without `region_mm` the band
+follows the pour's outline, where the rule measures. The band is cut with the rule's own geometry and opens only
+where a track leaves the region inside a window of that partition. So a walled net with no connection under
+`partition_zones.relaxed` makes no crossing that the rule reports outside the windows (the search sees the track
+centre lines between grid points, not the short connection from the grid to a pad). Where two partitions share an
+outline, a crossing there counts once, and each band opens at its own partition's windows only. The rule also accepts
+a window of the other partition there; a net that needs one is priced, or routed through its wall and listed under
+`partition_zones.relaxed`. The search counts crossings as the rule does (a short excursion within `min_excursion_mm`
+does not count), on all the copper of a net together, and leaves out a place it cannot tell for sure (next to a
+window, at a corner of the outline that a track clips, next to a short end of a path), so it never counts more than
+the rule would report for the same copper.
+The band itself stays closed where a short excursion would not count. Crossings inside the windows beyond
+`max_crossings` are not priced. `zone_wall_min_speed` does not touch these nets: crossing nets and a partition's own
+nets are walled whatever their speed, and only foreign nets and the nets of parts outside every partition are priced
+below it instead. A crossing net whose nearest window lies far off its way (the way through it more than three times
+the straight way between its pads inside and outside, and more than 10 mm longer) is priced on the band instead, and
+the result lists it with the reason `far_window`. A zone whose band no window opens prices its crossing nets with
+the reason `no_window`. A walled net that the first pass leaves open is searched once more alone with its zones
+before anything else. A connection that can cross only at a window is searched toward the windows, and with zones a
+negotiation iteration searches again only the nets that hold a conflict or whose search area another net has left.
 
 ### Who gives way
 
