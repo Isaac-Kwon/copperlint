@@ -136,6 +136,14 @@ def test_a_chain_label_names_each_routed_part() -> None:
     assert e["net"] is None
 
 
+def test_a_label_is_split_only_when_it_is_no_board_net() -> None:
+    nets = [*NETS, {"net": "IN", "routed_connections": 3}, {"net": "IN+", "routed_connections": 0}]
+    (e,) = _hard_rises([], [_row("TIMING-LEN:eeeeeeeeeeee", 0.7, ["IN+"])], nets)
+    assert e["net"] is None  # IN+ is a board net, not a chain through IN
+    (e,) = _hard_rises([], [_row("TIMING-LEN:eeeeeeeeeeee", 0.7, ["IN+"])], nets[:4], ["IN", "IN+"])
+    assert e["net"] is None  # the same when the board's own list names IN+
+
+
 def _body(entry: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "counts": {
@@ -262,4 +270,4 @@ def test_route_schema_accepts_the_entry(magnitude: int) -> None:
         "net": None, "rule": "R", "finding": "R:a", "magnitude_nm": magnitude, "rise_nm": magnitude,
         "connections": 0, "refs": [],
     }  # fmt: skip
-    assert not list(Draft202012Validator(item).iter_errors(entry))
+    assert not list(Draft202012Validator({**item, "$defs": schema["$defs"]}).iter_errors(entry))

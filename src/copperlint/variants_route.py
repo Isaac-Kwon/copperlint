@@ -39,7 +39,7 @@ from copperlint.pipeline import (
     load_intent,
 )
 from copperlint.placing import check_output_path
-from copperlint.routing import route_file
+from copperlint.routing import forced_count, route_file
 from copperlint.rules.engine import lint
 from copperlint.rules.report import score_key
 from copperlint.solver.place.config import PlaceConfig
@@ -272,7 +272,7 @@ def full_preview(
     if len(forced) > MAX_FORCED:
         doc["force_closed_more"] = len(forced) - MAX_FORCED
     metrics: dict[str, Any] = {
-        "force_closed": int(c.get("force_closed", 0)),
+        "force_closed": forced_count(forced),
         "completion": completion,
         "vias": len(vias),
         "open": int(c["unrouted"]),

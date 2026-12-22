@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -261,11 +261,13 @@ def _hard_rises(
     before_rows: Sequence[Mapping[str, Any]],
     after_rows: Sequence[Mapping[str, Any]],
     nets_json: Sequence[Mapping[str, Any]],
+    board_nets: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     """The HARD findings of the routed copy that are new or larger than on the input: connections the router
     closed although a HARD rule breaks. Reporting only; sorted by net, rule, finding."""
     was = {str(r["id"]): mm_to_nm(r["magnitude_mm"]) for r in before_rows}
     routed = {str(n["net"]): int(n["routed_connections"]) for n in nets_json if n["routed_connections"] > 0}
+    names_on_board = frozenset(board_nets if board_nets is not None else (str(n["net"]) for n in nets_json))
     out: list[dict[str, Any]] = []
     for row in after_rows:
         now = mm_to_nm(row["magnitude_mm"])
@@ -274,8 +276,16 @@ def _hard_rises(
             continue
         names: list[str | None] = []
         for label in row.get("nets", []):
-            # a series chain is labelled ``A+B``: take each routed part, as the length rule reads it
-            for part in (label,) if label in routed else str(label).split("+"):
+            # a series chain is labelled ``A+B``: split it as the length rule does (the label is no board
+            # net and every part is one), then take each routed part
+            parts = str(label).split("+")
+            if (
+                label in names_on_board
+                or "+" not in str(label)
+                or not all(p in names_on_board for p in parts)
+            ):
+                parts = [str(label)]
+            for part in parts:
                 if part in routed and part not in names:
                     names.append(part)
         for name in names or [None]:
@@ -651,6 +661,7 @@ def route_file(
             read_after.static, read_after.placement, read_after.routing, intent_doc, fab_doc, facts_after
         ),
         nets,
+        [n.name for n in static.nets],
     )
 
     out.write_bytes(text.encode("utf-8"))

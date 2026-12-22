@@ -3061,7 +3061,9 @@ export function varRouteLine(row, route) {
   if (f) {
     const items = Array.isArray(f.force_closed) ? f.force_closed : [];
     const more = Number(f.force_closed_more) || 0;
-    const forced = (varForcedCount(items) + more) || Number(row?.route?.force_closed) || 0;
+    const total = Number(row?.route?.force_closed) || 0;
+    // the row counts every entry (connections); the document keeps only the first few
+    const forced = more > 0 && total > 0 ? total : varForcedCount(items) || total;
     return { kind: "full", completion: f.completion, vias: Array.isArray(f.vias) ? f.vias.length : f.vias, open: Array.isArray(f.open) ? f.open.length : f.open, stale: !!route.stale, forced, forcedItems: items, forcedMore: more };
   }
   if (row?.route) return { kind: "full", completion: row.route.completion, vias: row.route.vias, open: row.route.open, stale: false, forced: Number(row.route.force_closed) || 0, forcedItems: [], forcedMore: 0 };
