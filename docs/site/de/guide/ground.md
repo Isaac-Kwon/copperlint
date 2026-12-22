@@ -1,5 +1,5 @@
 ---
-translates: 96a148a3aea7
+translates: 5c81d978eb30
 ---
 
 # Ground-Planes: Lint, Pour und Refill
@@ -123,11 +123,28 @@ Grenzbauteilen: Nur sie öffnen ein Fenster, und die Grenze ist die, entlang der
 - mehr als `max_crossings` (2) Kreuzungen eines Netzes in den Fenstern, eine Grenze, die sich pro Netz oder pro Partition
   setzen lässt;
 - in einer analogen Partition ein Signalnetz, das der Intent nicht als analog markiert und dessen Pins alle an Bauteilen außerhalb jeder Partition liegen, wenn sein Kupfer in die Partition führt: Jede Kreuzung zählt, Fenster entschuldigen sie nicht (Versorgungsnetze solcher Bauteile werden nicht beurteilt);
-- bei einer gezeichneten `region_mm`-Grenze oder einer `split_at_boundary`-Partition ein Netz, dessen Pins alle an Bauteilen der Partition (Mitglieder oder Grenzbauteile) liegen, dessen Kupfer aber die Grenze verlässt und zurückkehrt: Auch diese Kreuzungen müssen durch ein Fenster gehen.
+- bei einer gezeichneten `region_mm`-Grenze oder einer `split_at_boundary`-Partition ein Netz, dessen Pins alle an Bauteilen der Partition (Mitglieder oder Grenzbauteile) liegen, dessen Kupfer aber die Grenze verlässt und zurückkehrt: Auch diese Kreuzungen müssen durch ein Fenster gehen;
+- bei einer `split_at_boundary`-Partition ohne `region_mm` ein Netz, das PART-AD als fremd für die Partition behandelt (ein Pin an Bauteilen der anderen Art und keiner an denen dieser Partition, etwa ein digitales Netz zwischen den analogen Bauteilen hindurch), wenn sein Kupfer die Grenze kreuzt, entlang der der Pour geteilt wird: Jede Kreuzung zählt, Fenster entschuldigen sie nicht.
 
 Eine Leiterbahn, die kreuzt und innerhalb von `min_excursion_mm` (0,5) Kupfer zurückkehrt, etwa an einer angeschnittenen
 Ecke, zählt nicht. Teilen sich zwei Partitionen eine Grenze, wird eine Kreuzung dort einmal beurteilt, gegen die Fenster
-beider, und einmal unter beiden IDs gemeldet. Netze, die PART-AD als fremd für die Partition behandelt (ein Pin an Bauteilen der anderen Art und keiner an denen dieser Partition, etwa ein digitales Netz quer durch die analoge Region), bleiben PART-AD überlassen, das sie nur meldet, wenn sie mehr als `min_net_inside_mm` in der Region verlaufen.
+beider, und einmal unter beiden IDs gemeldet. Ist das Netz für eine der beiden fremd (der letzte Fall oben), wird die
+Kreuzung einmal als diese fremde Kreuzung gemeldet, nur unter der ID der geteilten Partition: Kein Fenster der anderen
+Partition entschuldigt sie.
+
+Überall sonst bleibt ein für die Partition fremdes Netz PART-AD überlassen, das es meldet, wenn es mehr als
+`min_net_inside_mm` in der Region von PART-AD verläuft: dem `region_mm`-Polygon oder, ohne ein solches, der Hülle jedes
+Clusters der Bauteile der Partition. Bei einer geteilten Partition ohne `region_mm` wird der Pour entlang einer einzigen
+Hülle um alle Bauteile geteilt, die weiter ist als die Hüllen der Cluster. Eine fremde Leiterbahn zwischen zwei Clustern
+liegt deshalb innerhalb der Teilungsgrenze und außerhalb der Region von PART-AD; darum zählt `PART-CROSS` dort die
+Kreuzungen der Teilungsgrenze. Ein fremdes Netz, das zusätzlich durch die Hülle eines Clusters verläuft, erhält von jeder
+der beiden Regeln eine Meldung: von PART-AD für die Länge in der Hülle, von `PART-CROSS` für die Kreuzungen der
+Teilungsgrenze.
+
+Ein fremdes Netz, das an einem Bauteil innerhalb der Teilungsgrenze endet (ein digitales Bauteil zwischen den analogen
+Bauteilen), lässt sich nicht um sie herum verlegen. Die Meldung nennt dann das Bauteil, und die Abhilfe ist, das Bauteil
+aus der Grenze heraus zu verschieben oder es zu einem Bauteil der Partition zu machen; neu verlegen allein behebt sie
+nicht. Ein gesperrtes Bauteil wird als gesperrt genannt, und Sie verschieben es selbst.
 
 Tragen Sie den Wandler, die Isolatoren und die Bauteile des Versorgungsfilters als `boundary_components` beider Partitionen
 ein, die sie verbinden: Jede Leitung, die kreuzen muss, hat dann auf jeder Seite ein Fenster, und ein geteilter Pour öffnet
@@ -148,8 +165,14 @@ Stitching-Vias, bleiben als Lint-Befunde zum Beheben stehen. Siehe die [Schemas]
   bleibt unberührt.
 - Vorhandene Zonen bleiben, wie sie sind. Eine Lage mit eigener Zone der Priorität 0 wird nicht gegossen.
 - `PART-CROSS` misst eine Partition ohne `region_mm` (und ohne geteilte Masse) an der Region von PART-AD: den Hüllen der
-  Cluster ihrer Bauteile. Eine Leiterbahn, die zwischen zwei Clustern verläuft, kreuzt diese Grenze ebenfalls. Zeichnen Sie
-  `region_mm` für eine Partition, deren Kreuzungen zählen.
+  Cluster ihrer Bauteile. Eine Leiterbahn, die zwischen zwei Clustern verläuft, kreuzt diese Grenze ebenfalls, und ein
+  fremdes Netz, das zwischen zwei Clustern verläuft, ohne in eine Hülle einzutreten, liegt außerhalb dieser Region, sodass
+  keine der beiden Regeln es meldet. Zeichnen Sie `region_mm` für eine Partition, deren Kreuzungen zählen.
+- Bei einer `split_at_boundary`-Partition ohne `region_mm` meldet `PART-CROSS` ein fremdes Netz nur dort, wo sein Kupfer
+  die Teilungsgrenze kreuzt. Kupfer der anderen Art, das ganz innerhalb dieser Grenze und außerhalb jeder Cluster-Hülle
+  liegt (beide Enden an Bauteilen zwischen den Clustern), kreuzt nichts, und PART-AD meldet ein dort platziertes Bauteil
+  der anderen Art nicht, sodass keine der beiden Regeln sie meldet. Zeichnen Sie `region_mm` für eine solche Partition:
+  PART-AD misst fremdes Kupfer und fremde Bauteile dann an der gezeichneten Grenze.
 - Schwellen sowie Raster- und Zaunabstände sind heuristische Vorgaben. Sie sind ein Ausgangspunkt, den man pro Board oder
   pro Netz überschreibt, keine Freigabe.
 - Refill und Stitching brauchen `kicad-cli`: `COPPERLINT_KICAD_CLI` setzen, es in den `PATH` legen oder KiCad im

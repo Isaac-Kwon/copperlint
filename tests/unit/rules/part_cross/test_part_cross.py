@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping
 from typing import Any
 
@@ -348,6 +349,181 @@ def test_a_digital_net_to_an_isolator_of_the_digital_side_only_is_reported_by_pa
             if v.discriminator == "net:SPI:ANA"
         ]
         assert [v.extra["routed"] for v in hit] == [True]
+
+
+def _part_ad_nets(spec: BoardSpec, intent: Mapping[str, Any]) -> list[str]:
+    """The discriminators of PART-AD's ``net:`` findings on ``spec``."""
+    from copperlint.copper import CopperModel
+    from copperlint.rules.builtin.part_ad import PartAd
+
+    static, pl, routing = spec.build()
+    ctx = RuleContext("PART-AD", 1.0, {}, facts=facts_of(static, kinds=KINDS))
+    ctx.copper = CopperModel(static, pl, routing)
+    vs = PartAd().violations(static, pl, routing, intent, ctx)
+    return [v.discriminator for v in vs if v.extra["kind"] == "net"]
+
+
+def split_extra() -> list[PartSpec]:
+    """Two more analog parts, so the five members span x 4.5 .. 15.5 mm, y 9.5 .. 30.5 mm in five clusters
+    (every gap is above PART-AD's 3 mm link gap), and a digital pair joined by DBUS above and below them."""
+    return [
+        one_pad("A6", (15, 10), None),
+        one_pad("A7", (15, 30), None),
+        one_pad("D8", (10, 2), "DBUS"),
+        one_pad("D9", (10, 38), "DBUS"),
+    ]
+
+
+SPLIT_MEMBERS = ("A1", "A2", "A3", "A6", "A7")
+
+
+def digital_pair() -> dict[str, Any]:
+    return entry(id="DIG", kind="digital", components=["D8", "D9"], ground_policy="solid_partitioned")
+
+
+def test_a_foreign_net_between_the_clusters_of_a_split_partition_is_a_finding() -> None:
+    # DBUS runs straight down x = 10 mm, between the analog parts: 21 mm inside the outline the ground is
+    # split along, and inside none of the hulls PART-AD measures (one per part here)
+    through = [trk(10, 2, 10, 38, net="DBUS")]
+    it = {"partitions": [analog("split_at_boundary", SPLIT_MEMBERS, None), digital_pair()]}
+    assert _part_ad_nets(BoardSpec(parts=parts() + split_extra(), tracks=through), it) == []
+    vs, ctx = lint(through, it, split_extra())
+    (v,) = vs
+    assert (v.discriminator, v.measured, v.limit, v.unit, v.cost) == ("ANA|DBUS|foreign", 2, 0, "count", 2.0)
+    assert v.extra["check"] == "foreign" and v.nets == ("DBUS",)
+    assert [tuple(q) for q in v.extra["points"]] == [(10 * MM, 9_500_000), (10 * MM, 30_500_000)]
+    assert "no pin on a part of the analog partition ANA" in RULE.hint(v)
+    assert "(10.00, 9.50)" in RULE.hint(v) and "split along" in RULE.hint(v)
+    assert RULE.fix_actions(v)[0].args == {"net": "DBUS", "change": "avoid_region"}
+    # no window excuses it, so a partition without a window is not asked for one
+    assert [u.kind for u in ctx.unknowns if u.kind.startswith("PART-CROSS")] == []
+    spec = BoardSpec(parts=parts() + split_extra(), tracks=through)
+    static, pl, routing = spec.build()
+    counts = RuleContext(RULE.id, 9.0, {}, facts=facts_of(static, kinds=KINDS))
+    assert RULE.instance_counts(static, pl, routing, it, counts, vs) == (1, 1)
+    # a window does not let it through either: W1 sits on the outline's edge x = 15.5 mm, and DBUS goes in
+    # at (15.5, 20) and out at (15.5, 21), both inside W1's window
+    gate = [one_pad("W1", (15.5, 20), None)]
+    windowed = entry(
+        id="ANA", kind="analog", components=list(SPLIT_MEMBERS), boundary_components=["W1"],
+        ground_policy="split_at_boundary",
+    )  # fmt: skip
+    dip = path("DBUS", [(10, 2), (30, 2), (30, 20), (12, 20), (12, 21), (30, 21), (30, 38), (10, 38)])
+    (v,) = lint(dip, {"partitions": [windowed, digital_pair()]}, split_extra() + gate)[0]
+    assert (v.discriminator, v.measured) == ("ANA|DBUS|foreign", 2)
+    assert [tuple(q) for q in v.extra["points"]] == [(15_500_000, 20 * MM), (15_500_000, 21 * MM)]
+    # around the split outline: nothing
+    around = path("DBUS", [(10, 2), (30, 2), (30, 38), (10, 38)])
+    assert lint(around, it, split_extra())[0] == []
+
+
+def test_a_foreign_net_is_left_to_part_ad_where_the_outline_is_its_region() -> None:
+    through = [trk(10, 2, 10, 38, net="DBUS")]
+    board = BoardSpec(parts=parts() + split_extra(), tracks=through)
+    # the same split partition with a drawn region: PART-AD measures the length inside it
+    drawn = {"partitions": [analog("split_at_boundary", SPLIT_MEMBERS), digital_pair()]}
+    assert lint(through, drawn, split_extra())[0] == []
+    assert _part_ad_nets(board, drawn) == ["net:DBUS:ANA"]
+    # an outline derived from clusters and no split ground: PART-AD's region, the copper passes between
+    derived = {"partitions": [analog("solid_partitioned", SPLIT_MEMBERS, None), digital_pair()]}
+    assert lint(through, derived, split_extra())[0] == []
+    # a split partition whose members are one cluster: its hull is the split outline, PART-AD's alone
+    near = [one_pad("B1", (9, 20), None), one_pad("B2", (11, 20), None)]
+    one = entry(
+        id="ANA", kind="analog", components=["B1", "B2"], boundary_components=["U1"],
+        ground_policy="split_at_boundary",
+    )  # fmt: skip
+    it = {"partitions": [one, digital_pair()]}
+    assert lint(through, it, split_extra() + near)[0] == []
+    assert _part_ad_nets(BoardSpec(parts=parts() + split_extra() + near, tracks=through), it) == [
+        "net:DBUS:ANA"
+    ]
+
+
+def test_a_foreign_net_through_a_cluster_of_a_split_partition_is_reported_by_both_rules() -> None:
+    # B1 and B2 form one cluster 8.5 .. 11.5 mm wide around x = 10 mm; with A3 and A7 the split outline is
+    # wider than that cluster's hull, and DBUS runs through both
+    through = [trk(10, 2, 10, 38, net="DBUS")]
+    near = [one_pad("B1", (9, 20), None), one_pad("B2", (11, 20), None)]
+    members = ("A3", "A7", "B1", "B2")
+    it = {"partitions": [analog("split_at_boundary", members, None), digital_pair()]}
+    assert found(lint(through, it, split_extra() + near)[0]) == [("ANA|DBUS|foreign", 2)]
+    assert _part_ad_nets(BoardSpec(parts=parts() + split_extra() + near, tracks=through), it) == [
+        "net:DBUS:ANA"
+    ]
+
+
+def test_a_foreign_net_that_ends_on_a_part_inside_the_split_outline_asks_to_move_the_part() -> None:
+    # D5 is a digital part placed between the analog parts, inside the split outline (x 4.5 .. 15.5 mm);
+    # OUTX leaves it to D7 on the right and crosses the outline once at (15.5, 15). No route avoids that
+    held = [one_pad("D5", (10, 15), "OUTX"), one_pad("D7", (30, 15), "OUTX")]
+    members = ["D5", "D7", "D8", "D9"]
+    dig = entry(id="DIG", kind="digital", components=members, ground_policy="solid_partitioned")
+    it = {"partitions": [analog("split_at_boundary", SPLIT_MEMBERS, None), dig]}
+    out = [trk(10, 15, 30, 15, net="OUTX")]
+    (v,) = lint(out, it, split_extra() + held)[0]
+    assert (v.discriminator, v.measured, v.cost) == ("ANA|OUTX|foreign", 1, 1.0)
+    assert [tuple(q) for q in v.extra["points"]] == [(15_500_000, 15 * MM)]
+    assert [dict(h) for h in v.extra["inside"]] == [{"ref": "D5", "partition": "ANA", "locked": False}]
+    hint = RULE.hint(v)
+    assert "D5 is placed inside that outline" in hint and "move D5 out of the outline" in hint
+    assert "route it around the partition" not in hint and "locked" not in hint
+    # the fix moves the part (as for a part in the wrong region); a reroute alone cannot work
+    assert [(f.tool, dict(f.args)) for f in RULE.fix_actions(v)] == [
+        ("move_out", {"ref": "D5", "region": "ANA"}),
+        ("adjust_region", {"region": "ANA", "ref": "D5"}),
+    ]
+    # a locked part is never moved by a tool: no move action, and the hint says who moves it
+    spec = BoardSpec(parts=parts() + split_extra() + held, tracks=out)
+    static, pl, routing = spec.build()
+    row = [fp.ref for fp in static.footprints].index("D5")
+    locked = np.zeros(len(static.footprints), dtype=np.bool_)
+    locked[row] = True
+    pl = dataclasses.replace(pl, locked=locked)
+    ctx = RuleContext(RULE.id, 9.0, {}, facts=facts_of(static, kinds=KINDS))
+    (v,) = RULE.violations(static, pl, routing, it, ctx)
+    assert [dict(h) for h in v.extra["inside"]] == [{"ref": "D5", "partition": "ANA", "locked": True}]
+    assert "D5 locked: only a person moves a locked part" in RULE.hint(v)
+    assert [(f.tool, dict(f.args)) for f in RULE.fix_actions(v)] == [
+        ("adjust_region", {"region": "ANA", "ref": "D5"})
+    ]
+    # a net that only passes through names no part and keeps the reroute hint
+    through = [trk(10, 2, 10, 38, net="DBUS")]
+    (v,) = lint(through, it, split_extra() + held)[0]
+    assert v.discriminator == "ANA|DBUS|foreign" and list(v.extra["inside"]) == []
+    assert "route it around the partition" in RULE.hint(v)
+    assert [f.tool for f in RULE.fix_actions(v)] == ["reroute_hint"]
+
+
+def test_a_foreign_crossing_of_an_outline_shared_with_another_partition_is_reported_once() -> None:
+    # the digital region is drawn up to x = 15.5 mm, the right edge of the analog split outline. DN joins
+    # two digital parts by way of x = 10 mm: it leaves the digital region and enters the analog outline at
+    # the same two points
+    ends = [one_pad("D3", (30, 12), "DN"), one_pad("D4", (30, 28), "DN")]
+    dn = path("DN", [(30, 12), (10, 12), (10, 28), (30, 28)])
+
+    def digital_from(x: float) -> dict[str, Any]:
+        return entry(
+            id="DIG", kind="digital", components=["D3", "D4"], ground_policy="solid_partitioned",
+            region_mm=[[x, 0], [40, 0], [40, 40], [x, 40]],
+        )  # fmt: skip
+
+    it = {"partitions": [analog("split_at_boundary", SPLIT_MEMBERS, None), digital_from(15.5)]}
+    vs, ctx = lint(dn, it, split_extra() + ends)
+    (v,) = vs
+    # once, by the check that allows no crossing, under the id of the partition the net is foreign to
+    assert (v.discriminator, v.measured, v.cost) == ("ANA|DN|foreign", 2, 2.0)
+    assert list(v.extra["partitions"]) == ["ANA"]
+    assert [tuple(q) for q in v.extra["points"]] == [(15_500_000, 12 * MM), (15_500_000, 28 * MM)]
+    # the digital partition is not asked for a window for a crossing that no window would excuse
+    assert [u.kind for u in ctx.unknowns if u.kind.startswith("PART-CROSS")] == []
+    spec = BoardSpec(parts=parts() + split_extra() + ends, tracks=dn)
+    static, pl, routing = spec.build()
+    counts = RuleContext(RULE.id, 9.0, {}, facts=facts_of(static, kinds=KINDS))
+    assert RULE.instance_counts(static, pl, routing, it, counts, vs) == (2, 1)
+    # with the digital region drawn 1 mm further right the outlines are apart: four places, two findings
+    apart = {"partitions": [analog("split_at_boundary", SPLIT_MEMBERS, None), digital_from(16.5)]}
+    assert found(lint(dn, apart, split_extra() + ends)[0]) == [("ANA|DN|foreign", 2), ("DIG|DN|outside", 2)]
 
 
 def test_touching_or_running_along_the_outline() -> None:

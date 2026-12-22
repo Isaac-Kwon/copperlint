@@ -121,11 +121,27 @@ the one the pour splits along. `PART-CROSS` reports:
   such parts are not judged);
 - on a drawn `region_mm` outline or a `split_at_boundary` partition, a net whose pins are all on the partition's parts
   (members or boundary parts) but whose copper leaves the outline and comes back: these crossings must also go through
-  a window.
+  a window;
+- on a `split_at_boundary` partition without `region_mm`, a net that PART-AD treats as foreign to the partition (a pin
+  on the other kind's parts and none on this one's, e.g. a digital net passing between the analog parts), when its
+  copper crosses the outline the pour splits along: every crossing counts, windows do not excuse it.
 
 A track that crosses and returns within `min_excursion_mm` (0.5) of copper, such as a clipped corner, does not count.
 Where two partitions share an outline, a crossing there is judged once, against the windows of both, and reported once
-under both ids. Nets that PART-AD treats as foreign to the partition (a pin on the other kind's parts and none on this one's, e.g. a digital net passing the analog region) are left to PART-AD, which only reports them when they run more than `min_net_inside_mm` inside the region.
+under both ids. When the net is foreign to one of the two (the last case above), the crossing is reported once as that
+foreign crossing, under the split partition's id alone: no window of the other partition excuses it.
+
+Everywhere else a net foreign to the partition is left to PART-AD, which reports it when it runs more than
+`min_net_inside_mm` inside PART-AD's region: the `region_mm` polygon or, without one, the hull of each cluster of the
+partition's parts. On a split partition without `region_mm` the pour splits along one hull around all the parts, which
+is wider than the cluster hulls, so a foreign track between two clusters lies inside the split outline and outside
+PART-AD's region; that is why `PART-CROSS` counts the crossings of the split outline there. A foreign net that also
+runs through a cluster's hull gets a finding from each rule: PART-AD for the length inside the hull, `PART-CROSS` for
+the crossings of the split outline.
+
+A foreign net that ends on a part placed inside the split outline (a digital part between the analog parts) cannot be
+routed around it. The finding then names the part, and its fix is to move the part out of the outline or to make it a
+part of the partition; a reroute alone does not clear it. A locked part is named as locked and is left for you to move.
 
 List the converter, the isolators and the supply filter parts as `boundary_components` of both partitions they join:
 every line that has to cross then has a window on each side, and a split pour opens there too. A partition that has no
@@ -146,8 +162,14 @@ stay as lint findings for you to fix. See the [schemas](../schemas/index.md).
   touched.
 - Existing zones are left as they are. A layer with your zone at priority 0 is not poured.
 - `PART-CROSS` measures a partition without `region_mm` (and without a split ground) against PART-AD's region: the
-  hulls of its parts' clusters. A track that passes between two clusters crosses that outline too. Draw `region_mm` for
-  a partition whose crossings matter.
+  hulls of its parts' clusters. A track that passes between two clusters crosses that outline too, and a foreign net
+  that passes between two clusters without entering a hull is outside that region, so neither rule reports it. Draw
+  `region_mm` for a partition whose crossings matter.
+- On a `split_at_boundary` partition without `region_mm`, `PART-CROSS` reports a foreign net only where its copper
+  crosses the split outline. Copper of the other kind that lies wholly inside that outline and outside every cluster
+  hull (both ends on parts placed between the clusters) crosses nothing, and PART-AD does not report a part of the
+  other kind placed there, so neither rule reports them. Draw `region_mm` for such a partition: PART-AD then measures
+  foreign copper and parts against the drawn outline.
 - The thresholds and the grid and fence pitches are heuristic defaults. They are a starting point to override per
   board or per net, not a sign-off.
 - The refill and the stitching need `kicad-cli`: set `COPPERLINT_KICAD_CLI`, put it on `PATH`, or keep KiCad in its

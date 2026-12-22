@@ -206,7 +206,6 @@ def _parse(entry: Mapping[str, Any], eid: str, ctx: RuleContext) -> _One:
             ctx.unknown(
                 "SIGNAL:victim_field_not_datasheet",
                 f"net_signals/{eid}: {f} has basis {b}, not datasheet; it is left unknown",
-                ids=(f"net_signals/{eid}",),
             )
             continue
         values.append((f, v))
@@ -257,7 +256,8 @@ def _merge(net: str, ones: list[_One]) -> SignalRec:
 def net_signals(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> dict[str, SignalRec]:
     """The merged record of every net an approved ``net_signals`` entry covers, in net-name order. A net
     pattern that matches no net, a net in two records and a victim field without a datasheet basis are
-    reported as context unknowns (kinds ``SIGNAL:...``)."""
+    reported as context unknowns (kinds ``SIGNAL:...``). Their text names the record (``net_signals/<id>``);
+    ``ids`` stays empty, because an unknown's ids are component ids and a record is not a component."""
     per_net: dict[str, list[_One]] = {}
     for n, e in enumerate(approved(intent, SECTION)):
         eid = str(e.get("id", f"{SECTION}{n}"))
@@ -267,7 +267,6 @@ def net_signals(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext
                 ctx.unknown(
                     "SIGNAL:net_missing",
                     f"net_signals/{eid}: {str(pattern)!r} names no net on the board",
-                    ids=(f"net_signals/{eid}",),
                 )
         for net in expand_nets(static, e.get("nets")):
             per_net.setdefault(net, []).append(one)
@@ -280,7 +279,6 @@ def net_signals(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext
                 "SIGNAL:net_in_two_records",
                 f"{net} is in net_signals/{' and net_signals/'.join(ids)}; the conservative value is used",
                 refs=(net,),
-                ids=tuple(f"net_signals/{i}" for i in ids),
             )
         out[net] = _merge(net, ones)
     return out

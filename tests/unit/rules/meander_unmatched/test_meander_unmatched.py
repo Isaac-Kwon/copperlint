@@ -135,3 +135,20 @@ def test_clock_and_pin_form_owners_exempt_and_unusable_ones_do_not() -> None:
         len(go(spec, intent=intent("net_classes", {"nets": ["SIG"], "kind": "other", "max_length_mm": None})))
         == 1
     )
+
+
+def test_owner_entries_may_name_nets_by_pattern_and_a_pattern_without_a_net_owns_nothing() -> None:
+    spec = serpentine(4)
+    for section, entry in (
+        ("diff_pairs", {"p": "SI*", "n": "OTHER"}),
+        ("net_classes", {"nets": ["S?G"], "kind": "other", "max_skew_ps": 10}),
+        ("constraints", {"kind": "CON-NET-LEN", "net": "S*", "max_length_mm": 40}),
+        ("matched_groups", {"nets": ["SIG+OTHER"]}),
+    ):
+        assert go(spec, intent=intent(section, entry)) == [], section
+    for section, entry in (
+        ("diff_pairs", {"p": "X*", "n": "Y*"}),
+        ("net_classes", {"nets": ["X*"], "kind": "other", "max_length_mm": 40}),
+        ("constraints", {"kind": "CON-NET-LEN", "net": "X*", "max_length_mm": 40}),
+    ):
+        assert len(go(spec, intent=intent(section, entry))) == 1, section
