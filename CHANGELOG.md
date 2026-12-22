@@ -4,6 +4,23 @@ User-facing changes per release.
 
 ## Unreleased
 
+### Placement variants, inner planes and routing
+
+- Placement variants: the planner can run several candidate layouts, rank them and keep the chosen ones in a variants file (new schema, with an example).
+- Variant pictures show ghost routing tracks, congestion tiles, the ratsnest and open or moved marks.
+- Inner ground and power planes: the router pours a plane on its inner layer from the intent, from board zones or from the default stack, and adds per-pad fanout vias on plane nets, checked by the exact clearance test.
+- The router searches a wider window, runs rip-up rounds and joins starved thermal pads; it drops a via that cannot reach a pad.
+- Wider pin access rings and more escape points for the router.
+- The routing guide page is translated into French, German and Italian, and the Korean routing page is new.
+- The router bench can convert a 2-layer board to 4 layers.
+- Part-AD is priced last in the polish pass and is skipped when an exact lower bound already rules the candidate out, so the pass is faster.
+- HPWL and PLACE-SPREAD are at version 3: outline allowances are matched by the exact part key, which changes their numbers on three test boards.
+- Assembly: a cluster can be placed again, and a layout can be copied from another cluster.
+- Capture answers: an Undo button on answered rows, and an undo that only removes the entries one answer wrote.
+- A retried undo finishes when the log says undone but the entry is still in the file; each waiver gets its own entry id.
+- The person's name is checked for later answers, and one answer lock per session is shared with undo and agent proposals.
+- The assembler system text names the anchor, compact and refine steps.
+
 ### Person controls guide, snapshots and the floor step
 
 - New guide page on the person's controls in the human loop, in English, Korean, Italian, French and German.
