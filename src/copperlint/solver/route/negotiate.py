@@ -7,9 +7,10 @@
 * per connection ``[to_pin, status, n, (layer, cell) * n, nearest_layer, nearest_cell]``.
 
 ``route_grid2_py`` takes 32 parameter words and the ``aux`` sections (WARM: the routes of an earlier round,
-FORCE: nets the exact check refused, ZONES: where each net may not go, NET_YIELD: who gives way; see
-``_parse_aux``) and returns format 2: the header ``[2, iterations_run, expansions_used, overused_final, N, B,
-units_negotiate, units_legal, units_ripup, lns_steps, lns_accepts, lns_lateral, lns_refused, lns_end,
+FORCE: nets the exact check refused, ZONES: where each net may not go, NET_YIELD: who gives way, REFS: what a
+fast or medium net pays where its reference plane is missing or split or a layer change needs a return via;
+see ``_parse_aux``) and returns format 2: the header ``[2, iterations_run, expansions_used, overused_final, N,
+B, units_negotiate, units_legal, units_ripup, lns_steps, lns_accepts, lns_lateral, lns_refused, lns_end,
 best_step, zone_relaxed, 6, open, hard_count, hard_magnitude, soft, shape, tie, L, (term, net, mult_q16) *
 (L / 3), Y, net * Y]`` (the length words let later tasks append fields; ``B`` is ``UNIT_WORDS``, the same
 for every call of a kernel version, and grows only by words every call writes; no term is built yet, so
@@ -40,6 +41,11 @@ per-search cap is searched once more with its walls as prices. The key's ``soft`
 reported zone cost per (net, zone): F13 (a body zone F3) on the routed moves inside, the pad-tree cost while
 the net is open, F14 on crossings outside the windows. ``zone_relaxed`` counts the routed connections of the
 output whose path enters a cell walled for its net (0 without zones).
+With REFS a net the section judges pays the search prices of ``maze.RefQ``; nothing is walled. The key's
+``soft`` adds its reported cost: per run of its routed moves over gap cells the gap weight, plus F3 of the
+length over them with no allowance and ``min_void`` as the denominator (the split cost of RET-PATH), plus per
+judged via the cost of its cell (RET-VIA); the sum is capped at ``LIM``. A via landing on a layer without a
+reference is priced, not counted: STACK-REF reports one cost per layer over every judged net.
 ``route_grid_py`` is the v1 entry: the same search with the budget as one pool.
 
 The units (expansions) of ``params[10]`` (0 is unlimited) are split into stages (``budget.py``): negotiate,
@@ -76,11 +82,16 @@ from copperlint.solver.route.key import LIM, Key, f3, f10, f13, f14, key_sum
 from copperlint.solver.route.lns import Lns, LnsStats, run_lns
 from copperlint.solver.route.maze import (
     BUDGET,
+    REF_GAP,
+    REF_LAYER,
+    REF_VIA,
     ROUNDS_MAX,
     ROUTED,
     WINDOW_MAX,
     Found,
     Reach,
+    RefCells,
+    RefQ,
     Space,
     ZoneCells,
     ZoneQ,
@@ -192,6 +203,7 @@ _TAG_WARM: Final = 1
 _TAG_FORCE: Final = 2
 _TAG_ZONES: Final = 4
 _TAG_YIELD: Final = 5
+_TAG_REFS: Final = 6
 YIELD_MIN: Final = 250
 YIELD_MAX: Final = 4000
 """Bounds of a net's yield factor in thousandths (aux tag 5)."""
@@ -330,20 +342,95 @@ def _parse_yields(body: list[int], n_nets: int) -> list[int] | None:
     return out
 
 
+@dataclass(frozen=True, slots=True)
+class _Refs:
+    cells: RefCells
+    nets: tuple[int, ...]
+
+
+def _parse_refs(body: list[int], n: int, nl: int, n_nets: int) -> _Refs | None:
+    """``[pitch_nm, gap_w, min_void_nm, gap_mult, gap_entry, n_runs, (start, len) * n_runs, entry * nl,
+    vpair * nl, via_unit, n_field, field * n_field, mask * n_nets]``. Runs cover the flat state index
+    ``layer * n + cell``, ascending, disjoint, ``len >= 1``; ``vpair`` is symmetric without a layer's own bit;
+    ``n_field`` is ``n`` exactly when some pair is judged, else 0; a net's gap bit needs a gap cell, its layer
+    bit a priced layer, its via bit the field. None: malformed."""
+    at = 0
+
+    def take(count: int) -> list[int] | None:
+        nonlocal at
+        if count < 0 or at + count > len(body):
+            return None
+        out = body[at : at + count]
+        at += count
+        return out
+
+    head = take(6)
+    if head is None:
+        return None
+    pitch, gap_w, min_void, gap_mult, gap_entry, runs = head
+    if not 1 <= pitch <= 1 << 30 or not 0 <= gap_w <= LIM or not 1 <= min_void <= LIM:
+        return None
+    if not 0 <= gap_mult <= _MAX_FACTOR or not 0 <= gap_entry <= _MAX_FACTOR or runs < 0:
+        return None
+    gap = bytearray(nl * n)
+    end = 0
+    for _ in range(runs):
+        run = take(2)
+        if run is None:
+            return None
+        start, length = run
+        if start < end or length < 1 or start + length > nl * n:
+            return None
+        gap[start : start + length] = b"\x01" * length
+        end = start + length
+    entry = take(nl)
+    vpair = take(nl)
+    if entry is None or vpair is None or any(not 0 <= v <= _MAX_FACTOR for v in entry):
+        return None
+    if any(v < 0 or v >> nl or v >> li & 1 for li, v in enumerate(vpair)):
+        return None
+    if any((vpair[a] >> b & 1) != (vpair[b] >> a & 1) for a in range(nl) for b in range(nl)):
+        return None
+    tail = take(2)
+    if tail is None:
+        return None
+    via_unit, n_field = tail
+    judged = any(vpair)
+    if not 0 <= via_unit <= _MAX_FACTOR or n_field != (n if judged else 0):
+        return None
+    field = take(n_field)
+    if field is None or any(not 0 <= v <= LIM for v in field):
+        return None
+    masks = take(n_nets)
+    if masks is None or at != len(body):
+        return None
+    for m in masks:
+        if not 0 <= m <= 7:
+            return None
+        if (m & REF_GAP and not runs) or (m & REF_LAYER and not any(entry)) or (m & REF_VIA and not judged):
+            return None
+    cells = RefCells(
+        n, pitch, gap_w, min_void, gap_mult, gap_entry, bytes(gap), tuple(entry), tuple(vpair), via_unit,
+        tuple(field),
+    )  # fmt: skip
+    return _Refs(cells, tuple(masks))
+
+
 def _parse_aux(
     aux: Ints, nx: int, n: int, nl: int, net_ptr: list[int], net_meta: list[list[int]]
-) -> tuple[_Warm | None, list[int], _Zones | None, list[int] | None] | None:
+) -> tuple[_Warm | None, list[int], _Zones | None, list[int] | None, _Refs | None] | None:
     """The sections ``[tag, len, payload]`` of ``aux`` (tags strictly ascending, none unknown).
 
     WARM: per net ``[net, n_conn, per conn: pin, status, n, (layer, cell) * n]``, the routes of an earlier
     round (every step a unit move on one layer or a via on one cell). FORCE: ascending net indices. ZONES:
-    see ``_parse_zones``. NET_YIELD: see ``_parse_yields``. None: malformed."""
+    see ``_parse_zones``. NET_YIELD: see ``_parse_yields``. REFS: see ``_parse_refs``. None: malformed."""
     data: list[int] = aux.tolist()
     n_nets = len(net_meta)
     warm: _Warm | None = None
     force: list[int] = []
     zones: _Zones | None = None
     yields: list[int] | None = None
+    refs: _Refs | None = None
     at, last = 0, 0
     while at < len(data):
         if at + 2 > len(data):
@@ -408,10 +495,14 @@ def _parse_aux(
             yields = _parse_yields(body, n_nets)
             if yields is None:
                 return None
+        elif tag == _TAG_REFS:
+            refs = _parse_refs(body, n, nl, n_nets)
+            if refs is None:
+                return None
         else:
             return None
         at = end
-    return warm, force, zones, yields
+    return warm, force, zones, yields, refs
 
 
 def _encode(o: _Outcome, v2: bool) -> bytearray:
@@ -510,7 +601,7 @@ def _route(
     parsed = _parse_aux(aux, nx, n, nl, net_ptr.tolist(), net_meta.tolist())
     if parsed is None:
         return None
-    warm, force, zones, yields = parsed
+    warm, force, zones, yields, refs = parsed
 
     orth, diag, bend45, bend90, via, pres0, growth, hist_add = (int(v) for v in params[:8])
     iterations, exp_search, exp_total, mode, hist_cap, pres_cap, drop_limit = (int(v) for v in params[8:15])
@@ -568,6 +659,10 @@ def _route(
                 own = frozenset(layer * n + cell for layer, cell, _g0 in rows[lo:hi])
             queries[net] = ZoneQ(zones.cells, nzs.wall_in, nzs.wall_gate, nzs.price_in, nzs.price_gate, own)
 
+    ref_q: list[RefQ | None] = [None] * n_nets
+    if refs is not None:
+        ref_q = [RefQ(refs.cells, m) if m else None for m in refs.nets]
+
     def offsets(family: int, a: int, b: int, d: int) -> Ints:
         start, count = sidx[family][a][b][d]
         return off[start : start + count]
@@ -609,7 +704,9 @@ def _route(
             goal = pin_access(p)
             sources, targets = (goal, {}) if pour else (tree, goal)
             reach = flood is None or not sources or not targets or flood.reaches(sources, targets)
-            found = search(space, k, owner, sources, targets, pour, via_block, legal, stage.left(), zq, reach)
+            found = search(
+                space, k, owner, sources, targets, pour, via_block, legal, stage.left(), zq, reach, ref_q[net]
+            )
             used_total += found.used
             stage.spend(found.used)  # a search never uses more than the stage has left
             out.append((p, found))
@@ -815,7 +912,7 @@ def _route(
             kept[mine[1]] += 1
 
     def net_key(net: int, conns: list[_Conn]) -> Key:
-        return _net_key(conns, nx, n, orth, diag, via, zones, net)
+        return _net_key(conns, nx, n, orth, diag, via, zones, net, refs)
 
     def open_of(net: int) -> bool:
         return any(found.status != ROUTED for _pin, found in results[net])
@@ -915,9 +1012,10 @@ def _net_key(
     via: int,
     zones: _Zones | None = None,
     net: int = 0,
+    refs: _Refs | None = None,
 ) -> Key:
-    """The key of one net: its open connections, the reported zone cost in ``soft`` (``_zone_soft``) and the
-    tie-break (its base step costs); no HARD or shape terms yet."""
+    """The key of one net: its open connections, the reported zone and reference cost in ``soft``
+    (``_zone_soft``, ``_ref_soft``) and the tie-break (its base step costs); no HARD or shape terms yet."""
     opened = tie = 0
     for _pin, found in conns:
         if found.status != ROUTED:
@@ -930,7 +1028,36 @@ def _net_key(
                 dx, dy = (b % n) % nx - (a % n) % nx, (b % n) // nx - (a % n) // nx
                 tie += orth if dx == 0 or dy == 0 else diag
     soft = 0 if zones is None else _zone_soft(zones, net, conns, nx, n, orth, diag)
+    if refs is not None:
+        soft += _ref_soft(refs, net, conns, nx, n, orth, diag)
     return Key(open=opened, soft=soft, tie=tie)
+
+
+def _ref_soft(refs: _Refs, net: int, conns: list[_Conn], nx: int, n: int, orth: int, diag: int) -> int:
+    """The reference part of a net's ``soft``: per run of its routed moves over gap cells (a run starts at a
+    track move from a cell that is not one, or at a via landing on one) the gap weight ``w``, plus
+    ``F3(w, length, 0, min_void)`` over all such moves, plus per judged via the cost of its cell. Capped at
+    ``LIM``."""
+    m = refs.nets[net]
+    if not m:
+        return 0
+    r = refs.cells
+    runs = steps = vias = 0
+    for _pin, found in conns:
+        for a, b in zip(found.path, found.path[1:], strict=False):
+            if a // n != b // n:
+                if m & REF_GAP and r.gap[b]:
+                    runs += 1
+                if m & REF_VIA and r.vpair[a // n] >> (b // n) & 1:
+                    vias += r.field[a % n]
+            elif m & REF_GAP and r.gap[b]:
+                ca, cb = a % n, b % n
+                steps += diag if ca % nx != cb % nx and ca // nx != cb // nx else orth
+                if not r.gap[a]:
+                    runs += 1
+    x = f10([steps], r.pitch)
+    length = None if x is None else f3(r.gap_w, x, 0, r.min_void)
+    return min(r.gap_w * runs + (LIM if length is None else length) + vias, LIM)
 
 
 def _zone_soft(zones: _Zones, net: int, conns: list[_Conn], nx: int, n: int, orth: int, diag: int) -> int:

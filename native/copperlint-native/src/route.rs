@@ -185,12 +185,20 @@ struct Aux {
     zones: Option<Zones>,
     /// Per net its yield factor in thousandths (1000 for a net the section leaves out).
     yields: Option<Vec<i64>>,
+    /// What a fast or medium net pays where its reference plane is missing, split, or needs a return via.
+    refs: Option<Refs>,
 }
 
 const TAG_WARM: i64 = 1;
 const TAG_FORCE: i64 = 2;
 const TAG_ZONES: i64 = 4;
 const TAG_YIELD: i64 = 5;
+const TAG_REFS: i64 = 6;
+/// Per-net bits of the `REFS` section: judged over gaps of its reference plane, judged on layers without a
+/// reference, judged at layer changes that need a return via.
+const REF_GAP: u8 = 1;
+const REF_LAYER: u8 = 2;
+const REF_VIA: u8 = 4;
 /// Bounds of a net's yield factor in thousandths (spec: zone routing, aux tag 5).
 const YIELD_MIN: i64 = 250;
 const YIELD_MAX: i64 = 4000;
@@ -473,6 +481,7 @@ fn parse_aux(i: &Input<'_>, aux: &[i64]) -> Option<Aux> {
             }
             TAG_ZONES => out.zones = Some(parse_zones(i, body)?),
             TAG_YIELD => out.yields = Some(parse_yields(body, n_nets)?),
+            TAG_REFS => out.refs = Some(parse_refs(i, body)?),
             _ => return None,
         }
         at = end;
@@ -497,6 +506,169 @@ fn parse_yields(body: &[i64], n_nets: usize) -> Option<Vec<i64>> {
         last = net;
     }
     Some(out)
+}
+
+/// The `REFS` section: the search prices and the reported cost of a judged net's moves over a gap of its
+/// reference plane (RET-PATH), its via landings on a layer without a reference (STACK-REF, a price only) and its
+/// layer changes far from a return via (RET-VIA).
+struct Refs {
+    n: usize,
+    pitch: i64,
+    /// Weight (Q16) of the gap rule: a run over a gap costs `w + w * length / min_void`.
+    gap_w: i64,
+    min_void: i64,
+    /// F12 multiplier of a move into a gap cell, and the price of a move that starts a run there.
+    gap_mult: i64,
+    gap_entry: i64,
+    /// Per state (`layer * n + cell`): over a gap of the layer's reference plane.
+    gap: Vec<bool>,
+    /// Per layer: the price of a via landing on it for a net the layer rule judges (0: it has a reference).
+    entry: Vec<i64>,
+    /// Per layer: bit `l2` set when a via between it and `l2` is judged.
+    vpair: Vec<u64>,
+    /// Search units per Q16 unit of a judged via's cost.
+    via_unit: i64,
+    /// Per cell: the weighted cost (Q16) of a judged via there; empty when no layer pair is judged.
+    field: Vec<i64>,
+    /// Per net: `REF_GAP | REF_LAYER | REF_VIA`.
+    nets: Vec<u8>,
+}
+
+/// `[pitch_nm, gap_w, min_void_nm, gap_mult, gap_entry, n_runs, (start, len) * n_runs, entry * nl, vpair * nl,
+/// via_unit, n_field, field * n_field, mask * n_nets]`. Runs cover the flat state index `layer * n + cell`,
+/// ascending, disjoint, `len >= 1`; `vpair` is symmetric without a layer's own bit; `n_field` is `n` exactly when
+/// some pair is judged, else 0; a net's gap bit needs a gap cell, its layer bit a priced layer, its via bit the
+/// field. `None`: malformed.
+fn parse_refs(i: &Input<'_>, body: &[i64]) -> Option<Refs> {
+    let (n, nl, n_nets) = (i.nx * i.ny, i.nl, i.net_meta.len() / 4);
+    let mut at = 0;
+    let mut next = || -> Option<i64> {
+        let v = *body.get(at)?;
+        at += 1;
+        Some(v)
+    };
+    let (pitch, gap_w, min_void, gap_mult, gap_entry) = (next()?, next()?, next()?, next()?, next()?);
+    if !(1..=1 << 30).contains(&pitch)
+        || !(0..=ZONE_LIM).contains(&gap_w)
+        || !(1..=ZONE_LIM).contains(&min_void)
+        || !(0..=MAX_FACTOR).contains(&gap_mult)
+        || !(0..=MAX_FACTOR).contains(&gap_entry)
+    {
+        return None;
+    }
+    let mut gap = vec![false; nl * n];
+    let runs = usize::try_from(next()?).ok()?;
+    let mut end = 0usize;
+    for _ in 0..runs {
+        let (start, len) = (usize::try_from(next()?).ok()?, usize::try_from(next()?).ok()?);
+        let stop = start.checked_add(len)?;
+        if start < end || len == 0 || stop > nl * n {
+            return None;
+        }
+        gap[start..stop].iter_mut().for_each(|g| *g = true);
+        end = stop;
+    }
+    let mut entry = Vec::with_capacity(nl);
+    for _ in 0..nl {
+        let v = next()?;
+        if !(0..=MAX_FACTOR).contains(&v) {
+            return None;
+        }
+        entry.push(v);
+    }
+    let mut vpair = Vec::with_capacity(nl);
+    for l in 0..nl {
+        let v = next()?;
+        if v < 0 || v >> nl != 0 || v >> l & 1 != 0 {
+            return None;
+        }
+        vpair.push(v as u64);
+    }
+    if (0..nl).any(|a| (0..nl).any(|b| (vpair[a] >> b & 1) != (vpair[b] >> a & 1))) {
+        return None;
+    }
+    let via_unit = next()?;
+    let n_field = usize::try_from(next()?).ok()?;
+    let judged = vpair.iter().any(|&v| v != 0);
+    if !(0..=MAX_FACTOR).contains(&via_unit) || n_field != if judged { n } else { 0 } {
+        return None;
+    }
+    let mut field = Vec::with_capacity(n_field);
+    for _ in 0..n_field {
+        let v = next()?;
+        if !(0..=ZONE_LIM).contains(&v) {
+            return None;
+        }
+        field.push(v);
+    }
+    let (any_gap, any_entry) = (runs > 0, entry.iter().any(|&v| v != 0));
+    let mut nets = Vec::with_capacity(n_nets);
+    for _ in 0..n_nets {
+        let m = next()?;
+        if !(0..=7).contains(&m) {
+            return None;
+        }
+        let m = m as u8;
+        if (m & REF_GAP != 0 && !any_gap) || (m & REF_LAYER != 0 && !any_entry) || (m & REF_VIA != 0 && !judged) {
+            return None;
+        }
+        nets.push(m);
+    }
+    (at == body.len()).then_some(Refs {
+        n,
+        pitch,
+        gap_w,
+        min_void,
+        gap_mult,
+        gap_entry,
+        gap,
+        entry,
+        vpair,
+        via_unit,
+        field,
+        nets,
+    })
+}
+
+/// One net's view of the `REFS` section for a search.
+#[derive(Clone, Copy)]
+struct RefQ<'q> {
+    r: &'q Refs,
+    m: u8,
+}
+
+impl<'q> RefQ<'q> {
+    /// The net's view; `None` when the section does not judge it.
+    fn of(r: &'q Refs, net: usize) -> Option<Self> {
+        let m = r.nets[net];
+        (m != 0).then_some(RefQ { r, m })
+    }
+
+    /// The price of a track move on `layer` from cell `c` to `c2` of length `step`: F12 over a gap cell, and
+    /// the run's start price when `c` is not over one.
+    fn track(&self, layer: usize, c: usize, c2: usize, step: i64) -> i64 {
+        let r = self.r;
+        if self.m & REF_GAP == 0 || !r.gap[layer * r.n + c2] {
+            return 0;
+        }
+        f12(step, r.gap_mult) + if r.gap[layer * r.n + c] { 0 } else { r.gap_entry }
+    }
+
+    /// The price of a via at cell `c` from `layer` to `l2`.
+    fn via(&self, layer: usize, l2: usize, c: usize) -> i64 {
+        let r = self.r;
+        let mut price = 0;
+        if self.m & REF_LAYER != 0 {
+            price += r.entry[l2];
+        }
+        if self.m & REF_GAP != 0 && r.gap[l2 * r.n + c] {
+            price += r.gap_entry;
+        }
+        if self.m & REF_VIA != 0 && r.vpair[layer] >> l2 & 1 != 0 {
+            price += (i128::from(r.field[c]) * i128::from(r.via_unit) / 65536) as i64;
+        }
+        price
+    }
 }
 
 fn valid(i: &Input<'_>) -> bool {
@@ -618,6 +790,8 @@ struct Query<'q> {
     bounds: (usize, usize, usize, usize),
     /// The net's zones; `None` when the call has none.
     zone: Option<ZoneQ<'q>>,
+    /// What the net pays over gaps of its reference plane and at its layer changes; `None` when not judged.
+    refs: Option<RefQ<'q>>,
 }
 
 struct Grid<'a> {
@@ -779,6 +953,9 @@ fn search_once(
                     }
                     price = zq.price(layer, c2, step);
                 }
+                if let Some(rq) = &q.refs {
+                    price += rq.track(layer, c, c2, step);
+                }
                 let crowd = i64::from(occ[occ_k + layer * n + c2]);
                 if q.legal && crowd != 0 {
                     continue;
@@ -818,6 +995,9 @@ fn search_once(
                             continue;
                         }
                         g3 = add(g2, i128::from(zq.price(l2, c, p.orth)))?;
+                    }
+                    if let Some(rq) = &q.refs {
+                        g3 = add(g3, i128::from(rq.via(layer, l2, c)))?;
                     }
                     let key2 = s2 as u64 * 9 + u64::from(NO_DIR);
                     if memory.get(key2).is_none_or(|old| g3 < old.g) {
@@ -1149,6 +1329,8 @@ struct Router<'a> {
     /// Scratch bitmap over the occupancy, all false between uses.
     seen: Vec<bool>,
     zones: Option<&'a Zones>,
+    /// The `REFS` section, if the call has one.
+    refs: Option<&'a Refs>,
     /// Per net with a wall: its access states (sorted), which its walls never close.
     exempt: Vec<Vec<u32>>,
     /// Reachability under the walls (scratch, and per net the labels of its access states).
@@ -1186,6 +1368,7 @@ impl<'a> Router<'a> {
         }
         Router {
             zones,
+            refs: None,
             exempt,
             input,
             grid: Grid {
@@ -1349,6 +1532,7 @@ impl<'a> Router<'a> {
                 budget,
                 bounds: (0, 0, 0, 0),
                 zone,
+                refs: self.refs.and_then(|r| RefQ::of(r, net)),
             };
             let found = search(
                 &self.grid,
@@ -1583,7 +1767,42 @@ impl<'a> Router<'a> {
                 };
             }
         }
-        Key { open, soft: self.zone_soft(net, conns), tie, ..Key::default() }
+        Key { open, soft: self.zone_soft(net, conns) + self.ref_soft(net, conns), tie, ..Key::default() }
+    }
+
+    /// The reference part of a net's `soft`: per run of its routed moves over gap cells (a run starts at a
+    /// track move from a cell that is not one, or at a via landing on one) `w`, plus `w * length / min_void`
+    /// over all such moves (RET-PATH's split cost, F3 of the length with no allowance), plus per judged via the
+    /// cost of its cell (RET-VIA). Capped at `LIM`.
+    fn ref_soft(&self, net: usize, conns: &Conns) -> i64 {
+        let Some(r) = self.refs else { return 0 };
+        let m = r.nets[net];
+        if m == 0 {
+            return 0;
+        }
+        let (nx, n) = (self.input.nx, self.input.nx * self.input.ny);
+        let (mut runs, mut steps, mut vias) = (0i64, 0i64, 0i64);
+        for (_, found) in conns {
+            for w in found.path.windows(2) {
+                let (a, b) = (w[0] as usize, w[1] as usize);
+                if a / n != b / n {
+                    if m & REF_GAP != 0 && r.gap[b] {
+                        runs += 1;
+                    }
+                    if m & REF_VIA != 0 && r.vpair[a / n] >> (b / n) & 1 != 0 {
+                        vias = vias.saturating_add(r.field[a % n]);
+                    }
+                } else if m & REF_GAP != 0 && r.gap[b] {
+                    let (ca, cb) = (a % n, b % n);
+                    steps += if ca % nx != cb % nx && ca / nx != cb / nx { self.p.diag } else { self.p.orth };
+                    if !r.gap[a] {
+                        runs += 1;
+                    }
+                }
+            }
+        }
+        let length = f10([steps], r.pitch).and_then(|x| f3(r.gap_w, x, 0, r.min_void)).unwrap_or(crate::score::LIM);
+        r.gap_w.saturating_mul(runs).saturating_add(length).saturating_add(vias).min(crate::score::LIM)
     }
 
     /// The zone part of a net's `soft` (spec: zone routing F13, F14): per zone the net is foreign to, the
@@ -2138,7 +2357,9 @@ pub fn route_grid2(input: &Input<'_>, aux: &[i64]) -> Option<Vec<i64>> {
         return None;
     }
     let aux = parse_aux(input, aux)?;
-    let out = Router::new(input, p, aux.zones.as_ref(), aux.yields.as_deref()).run(&aux).ok()?;
+    let mut router = Router::new(input, p, aux.zones.as_ref(), aux.yields.as_deref());
+    router.refs = aux.refs.as_ref();
+    let out = router.run(&aux).ok()?;
     Some(out.encode(input.nx * input.ny, true))
 }
 
@@ -2630,5 +2851,80 @@ mod tests {
         let mut b = board(4, 4, 1, &[(0, 3)]);
         b.stencil_idx[1] = 1000;
         assert!(run(&b).is_none());
+    }
+
+    /// A `REFS` section on `b` (`nl` layers): gap `runs`, layer prices, layer pairs, a zero field when a pair
+    /// is judged, and per net its bits.
+    fn refs_section(
+        b: &Board,
+        words: [i64; 5],
+        runs: &[(i64, i64)],
+        entry: &[i64],
+        vpair: &[i64],
+        masks: &[i64],
+    ) -> Vec<i64> {
+        let n = (b.nx * b.ny) as i64;
+        let mut s = vec![TAG_REFS, 0, 100_000];
+        s.extend(words);
+        s.push(runs.len() as i64);
+        s.extend(runs.iter().flat_map(|&(a, l)| [a, l]));
+        s.extend(entry);
+        s.extend(vpair);
+        let judged = vpair.iter().any(|&v| v != 0);
+        s.extend([8000, if judged { n } else { 0 }]);
+        if judged {
+            s.extend(std::iter::repeat_n(0, n as usize));
+        }
+        s.extend(masks);
+        s[1] = s.len() as i64 - 2;
+        s
+    }
+
+    #[test]
+    fn a_refs_section_is_read_or_declined() {
+        let b = board(7, 5, 2, &[(14, 20), (0, 6)]);
+        let p = v2_params(&b);
+        let w = [65536, 1_500_000, 8000, 8000, 0];
+        let good = refs_section(&b, w, &[(3, 1)], &[0, 8000], &[2, 1], &[7, 0]);
+        assert!(run2(&b, &p, &good).is_some());
+        let mut bad = vec![
+            refs_section(&b, [65536, 0, 8000, 8000, 0], &[(3, 1)], &[0, 8000], &[2, 1], &[7, 0]),
+            refs_section(&b, w, &[(3, 1)], &[0, 8000], &[2, 0], &[1, 0]),
+            refs_section(&b, w, &[(3, 1)], &[0, 8000], &[1, 2], &[1, 0]),
+            refs_section(&b, w, &[], &[0, 8000], &[2, 1], &[1, 0]),
+            refs_section(&b, w, &[(3, 1)], &[0, 0], &[2, 1], &[2, 0]),
+            refs_section(&b, w, &[(3, 1)], &[0, 8000], &[0, 0], &[4, 0]),
+            refs_section(&b, w, &[(3, 2), (4, 1)], &[0, 8000], &[2, 1], &[1, 0]),
+            refs_section(&b, w, &[(69, 2)], &[0, 8000], &[2, 1], &[1, 0]),
+        ];
+        let mut long = good.clone();
+        long.push(0);
+        long[1] += 1;
+        bad.push(long);
+        for s in bad {
+            assert!(run2(&b, &p, &s).is_none(), "{:?}", &s[..12.min(s.len())]);
+        }
+    }
+
+    #[test]
+    fn a_priced_gap_turns_the_route_away_and_an_unpriced_one_is_counted_in_soft() {
+        // net 0 along row 2 of 7 x 5; the gap is row 2 between columns 1 and 5
+        let b = board(7, 5, 1, &[(14, 20)]);
+        let p = v2_params(&b);
+        let plain = run2(&b, &p, &[]).unwrap();
+        let gap = [(15, 5)];
+        let priced = refs_section(&b, [65536, 100_000, 1 << 20, 1 << 20, 0], &gap, &[0], &[0], &[1]);
+        let out = run2(&b, &p, &priced).unwrap();
+        let path = &cells(&out)[0].1;
+        assert!(path.iter().all(|c| !(15..20).contains(c)), "{path:?}");
+        // the same gap with no price: the straight route, one run of five steps, w + w * 5 * pitch / min_void
+        let counted = refs_section(&b, [65536, 100_000, 0, 0, 0], &gap, &[0], &[0], &[1]);
+        let out = run2(&b, &p, &counted).unwrap();
+        assert_eq!(cells(&out), cells(&plain));
+        let (_, key, _) = key_of(&out);
+        assert_eq!(key[3], 65536 + 65536 * 5);
+        // the bit off: nothing changes at all
+        let off = refs_section(&b, [65536, 100_000, 1 << 20, 1 << 20, 0], &gap, &[0], &[0], &[0]);
+        assert_eq!(run2(&b, &p, &off).unwrap(), plain);
     }
 }
