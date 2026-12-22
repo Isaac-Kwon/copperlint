@@ -1596,7 +1596,7 @@ mod tests {
         let ok = v2_params(&b);
         assert!(run2(&b, &ok, &[]).is_some());
         assert!(run2(&b, &ok, &[1, 0]).is_none());
-        for (at, v) in [(16, 1), (17, 1001), (20, 2), (22, 0), (27, 1), (28, 1), (31, 1)] {
+        for (at, v) in [(16, 1), (17, 1001), (20, 2), (22, 0), (27, 1), (28, 1), (29, -1), (29, 10_001), (31, 1)] {
             let mut p = ok.clone();
             p[at] = v;
             assert!(run2(&b, &p, &[]).is_none(), "word {at}");

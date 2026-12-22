@@ -31,3 +31,17 @@ def test_open_never_rises_and_counters_add_up(
     assert on[19] == on[20] == on[22] == 0  # no soft or shape terms, no term state
     assert on[9] == on[10] + on[11] + on[12]
     assert sum(on[6:9]) == on[2]
+
+
+@settings(deadline=None, max_examples=60, derandomize=True)
+@given(boards(), st.integers(-(2**40), 2**40), st.sampled_from([1, 1000, 2500]))
+def test_the_search_stays_under_its_cap(
+    board: tuple[int, int, int, list[tuple[int, int]]], seed: int, cap: int
+) -> None:
+    """On an unlimited run the search (word 29) spends at most cap / 1000 of the negotiate and legal units,
+    in the first call; and in a warm round, whose stage is bounded by the caller, the units stay under it."""
+    nx, ny, nl, nets = board
+    args = lns_args(nx, ny, nl, nets)
+    on = words(run(args, v2_params(args[-1], seed=seed, stall=8, cap=cap)))
+    assert on[8] <= (on[6] + on[7]) * cap // 1000  # ripup units
+    assert on[2] == on[6] + on[7] + on[8]

@@ -41,7 +41,7 @@ from typing import Any, Final
 import numpy as np
 from numpy.typing import NDArray
 
-from copperlint.solver.route.budget import Budget
+from copperlint.solver.route.budget import I64_MAX, Budget
 from copperlint.solver.route.grid import DIRS, NO_DIR
 from copperlint.solver.route.key import Key, key_sum
 from copperlint.solver.route.lns import Lns, LnsStats, run_lns
@@ -533,7 +533,7 @@ def _route(
     # an unlimited run still bounds the LNS: params[29] / 1000 of what stages 1 and 2 spent
     base = units_negotiate + units_legal
     if mode == 0 and lns_on and warm is None and int(params[29]) > 0 and base > 0 and stage.cap < 0:
-        stage.cap = base * int(params[29]) // 1000
+        stage.cap = min(base * int(params[29]) // 1000, I64_MAX)
     open_count = sum(found.status != ROUTED for net in range(n_nets) for _pin, found in results[net])
     best = (open_count, list(results))
     lns = LnsStats()

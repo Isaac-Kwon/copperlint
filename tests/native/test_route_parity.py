@@ -181,7 +181,8 @@ def kernel_input_lns(draw: st.DrawFn) -> tuple[Any, ...]:
         draw(st.sampled_from([0, 8, 15, 16])),
         draw(st.sampled_from([1, 7, 10_000])),
     ]
-    params = np.array([*base, 2, 600, 500, 800, 1, seed, *extra, 0, 0, 0, 0, 0], dtype=np.int64)
+    cap = draw(st.sampled_from([0, 1, 1000]))  # word 29: the LNS cap of an unlimited run, thousandths
+    params = np.array([*base, 2, 600, 500, 800, 1, seed, *extra, 0, 0, cap, 0, 0], dtype=np.int64)
     return (*args[:-1], params, np.zeros(0, dtype=np.int64))
 
 

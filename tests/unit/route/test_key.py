@@ -14,6 +14,8 @@ from copperlint.solver.route.key import (
     f2,
     f3,
     f8,
+    f9,
+    f10,
     from_words,
     gain,
     hard_not_worse,
@@ -75,6 +77,23 @@ def test_formulas_floor_once() -> None:
     assert f3(65536, 15, 10, 3) == 65536 * 5 // 3
     assert f3(65536, 5, 10, 3) == 0
     assert f8(100, 15) == 93
+
+
+def test_f9_f10_floor_once_at_the_end() -> None:
+    assert f9([(65536, 1000), (65536, 1414)], 250_000) == 65536 * 2414 * 250_000 // 1_000_000_000
+    assert f9([(1, 1)], 999_999_999) == 0
+    assert f9([], 1) == 0
+    assert f9([(1, 1)], 0) is None
+    assert f9([(-1, 1)], 1) is None
+    assert f9([(1, LIM + 1)], 1) is None
+    assert f9([(LIM, LIM)], LIM) is None
+    assert f10([1000, 1414, 1000], 250_000) == 3414 * 250
+    assert f10([1], 999) == 0
+    assert f10([], 1) == 0
+    assert f10([1], LIM + 1) is None
+    assert f10([-1], 1) is None
+    assert f10([LIM] * 8, LIM) is None
+    assert f10([LIM], 1000) == LIM
 
 
 def test_out_of_range_inputs_are_declined() -> None:

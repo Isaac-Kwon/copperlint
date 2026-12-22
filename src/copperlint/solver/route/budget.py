@@ -10,16 +10,25 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
-__all__ = ["LNS_CAP", "SHARES", "Budget", "Stage"]
+__all__ = ["I64_MAX", "LNS_CAP", "SHARES", "Budget", "Stage"]
 
 SHARES: Final = {"negotiate": 600, "legal": 500, "ripup": 800, "retry": 500, "joins": 1000}
 """Heuristic: share of the units left, in thousandths, that each stage takes (no source; recalibrated from
 benchmarks)."""
 
 
-LNS_CAP: Final = 1000
+I64_MAX: Final = (1 << 63) - 1
+"""The kernel's integer ceiling; a cap computed from unit counts is clamped to it, as the kernel does."""
+
+LNS_CAP: Final = 5000
 """Heuristic (no source): on an unlimited run the LNS stage may spend this many thousandths of the units the
-negotiate and legal stages spent (kernel params word 29; 0 = no cap). Bounded runs keep the share rule."""
+negotiate and legal stages spent (kernel params word 29; 0 = no cap). Bounded runs keep the share rule.
+The bound holds for both LNS pools: the units of the first call (ripup) and the units of the exact-check
+rounds that follow it (retry) are each at most ``LNS_CAP * (negotiate + legal) // 1000``.
+5000 is a runaway guard, not a tuned value: with the exact-check rounds capped too, the 20-part board
+needs about 4800 to keep its last connection (4000 loses it), the 43-part one about 2150 in its first call.
+The value is to be chosen from 1000, 2000 and 4000 measured on seeds 0..4 on a quiet machine, as the smallest
+that loses no completion."""
 
 
 @dataclass(slots=True)

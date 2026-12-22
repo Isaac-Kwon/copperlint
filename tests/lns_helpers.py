@@ -36,10 +36,17 @@ def lns_args(nx: int, ny: int, nl: int, nets: list[tuple[int, int]], *, units: i
 
 
 def v2_params(
-    base: object, *, lns: int = 1, seed: int = 0, k: int = 4, stall: int = 64, max_steps: int = 10_000
+    base: object,
+    *,
+    lns: int = 1,
+    seed: int = 0,
+    k: int = 4,
+    stall: int = 64,
+    max_steps: int = 10_000,
+    cap: int = 0,
 ) -> np.ndarray:  # type: ignore[type-arg]
     return np.array(
-        [*base, 2, 600, 500, 800, lns, seed, k, stall, 65536, 15, max_steps, 0, 0, 0, 0, 0],  # type: ignore[misc]
+        [*base, 2, 600, 500, 800, lns, seed, k, stall, 65536, 15, max_steps, 0, 0, cap, 0, 0],  # type: ignore[misc]
         dtype=np.int64,
     )
 

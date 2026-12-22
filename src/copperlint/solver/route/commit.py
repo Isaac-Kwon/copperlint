@@ -17,7 +17,7 @@ from copperlint.copper.kernels import idist
 from copperlint.copper.values import PadRef
 from copperlint.core.model import BoardStatic, Placement, Track, Via
 from copperlint.solver.route import maze
-from copperlint.solver.route.budget import LNS_CAP, SHARES, Budget, Stage
+from copperlint.solver.route.budget import I64_MAX, LNS_CAP, SHARES, Budget, Stage
 from copperlint.solver.route.cleanup import Seg, chamfer, drop_dangling, merge_edges
 from copperlint.solver.route.grid import Grid, Pt
 from copperlint.solver.route.key import KEY_WORDS, Key, from_words
@@ -236,12 +236,14 @@ class Session:
         at = 5
         spent: dict[str, int] = {"retry": used} if mode else {}
         if fmt == 2:  # [.., len, per-stage units and LNS words.., len, key words.., len, term-state words..]
+            if data[5] < 9 or 6 + data[5] + 1 + KEY_WORDS >= len(data):
+                raise ValueError(f"routing kernel header of {data[5]} words does not fit the stream")
             end = 6 + data[5]
             if data[end] != KEY_WORDS:
                 raise ValueError(f"routing kernel key block of {data[end]} words, expected {KEY_WORDS}")
             terms_at = end + 1 + KEY_WORDS
             n_terms = data[terms_at]
-            if n_terms < 0 or n_terms % 3:
+            if n_terms < 0 or n_terms % 3 or terms_at + 1 + n_terms > len(data):
                 raise ValueError(f"routing kernel term-state block of {n_terms} words is not whole triples")
             if not mode:
                 if warm is None:
@@ -284,6 +286,8 @@ class Session:
                 at += 2
             base += len(pins[k].groups)
             out.append((pins[k], conns))
+        if at != len(data):
+            raise ValueError(f"routing kernel stream of {len(data)} words, {at} read")
         return out
 
     def _warm_section(
@@ -419,10 +423,17 @@ class Session:
         starts from the routes of the last and forces the nets the check refused. Returns the best round
         (lowest key, each refused connection counted open) and leaves its kernel key in ``self.key``.
         The retry stage is cut once, after the first kernel call; the extra rounds and the mode-1 retries of
-        ``commit_all`` share it (the caller gives it back)."""
+        ``commit_all`` share it (the caller gives it back). On an unlimited run the extra rounds, whose LNS
+        starts warm and so skips the kernel's own cap, share one stage of ``LNS_CAP`` thousandths of the
+        negotiate and legal units of the first call: the LNS units of the first call (ripup) and those of the
+        extra rounds (retry) are each at most ``LNS_CAP * (negotiate + legal) // 1000``."""
         every = range(len(self.nets))
         state = self.run(every, 0)
         retry = self.budget.split(self.shares["retry"])
+        rounds = retry
+        base = self.units["negotiate"] + self.units["legal"]
+        if retry.cap < 0 and LNS_CAP > 0 and base > 0:
+            rounds = Stage(min(base * LNS_CAP // 1000, I64_MAX))
         best: tuple[Key, Key, list[tuple[_Pins, list[_Conn]]]] | None = None
         for count in range(G4_ROUNDS + 1):
             kernel = self.key
@@ -430,9 +441,9 @@ class Session:
             exact = kernel._replace(open=kernel.open + refused)
             if best is None or exact < best[0]:
                 best = (exact, kernel, state)
-            if not refused_nets or count == G4_ROUNDS or retry.exhausted():
+            if not refused_nets or count == G4_ROUNDS or rounds.exhausted():
                 break
-            state = self.run(every, 0, retry, warm=state, force=refused_nets)
+            state = self.run(every, 0, rounds, warm=state, force=refused_nets)
         assert best is not None
         self.key = best[1]
         return best[2], retry
