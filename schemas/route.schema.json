@@ -95,6 +95,7 @@
             "vias": {"$ref": "#/$defs/count"},
             "fanout_vias": {"description": "Of `vias`: the dog-bone vias of plane nets.", "$ref": "#/$defs/count"},
             "zones": {"$ref": "#/$defs/count"},
+            "force_closed": {"description": "Length of `body.force_closed`.", "$ref": "#/$defs/count"},
             "joins": {
               "type": "object",
               "required": ["thermal", "solid", "trace"],
@@ -141,6 +142,24 @@
                   }
                 }
               }
+            }
+          }
+        },
+        "force_closed": {
+          "description": "HARD findings of the routed copy that are new or larger than on the input: connections the router closed although a HARD rule breaks. Reporting only; the lint report holds the finding.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["net", "rule", "finding", "magnitude_nm", "rise_nm", "connections", "refs"],
+            "additionalProperties": false,
+            "properties": {
+              "net": {"type": ["string", "null"], "description": "The routed net the finding names; null when it names no net this run routed."},
+              "rule": {"type": "string"},
+              "finding": {"type": "string", "description": "The violation id in the lint report."},
+              "magnitude_nm": {"type": "integer", "minimum": 1},
+              "rise_nm": {"type": "integer", "minimum": 1},
+              "connections": {"$ref": "#/$defs/count"},
+              "refs": {"type": "array", "maxItems": 16, "items": {"type": "string"}}
             }
           }
         },

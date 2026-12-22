@@ -1,5 +1,5 @@
 ---
-translates: ad71ff588a1f
+translates: a948513454c1
 ---
 
 # Routing di una copia
@@ -98,6 +98,8 @@ i due pin e un motivo (per esempio `blocked: no path on the grid`, `no drop via 
 
 Il codice di uscita è 2 per un errore di uso o di input, 1 quando `--verify-drc` trova nuovi reperti DRC, e 0 negli altri casi.
 **Un codice di uscita 0 non significa che ogni net sia instradato**: controlla il riepilogo o il file dei risultati.
+
+Il router può chiudere una connessione anche se ciò viola una regola HARD, per esempio un percorso più lungo del limite di lunghezza. Ogni connessione di questo tipo compare sotto `force_closed` nel file dei risultati e viene stampata come `FORCE-CLOSED` nel riepilogo; il rapporto di lint della copia contiene il rilievo.
 
 ## Opzioni
 

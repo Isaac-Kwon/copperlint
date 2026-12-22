@@ -51,6 +51,8 @@ SCHEMA: Final = "copperlint/variants@0"
 MAX_TRACKS: Final = 20_000
 """Tracks kept in a route document; the rest is counted in ``more``."""
 MAX_OPEN: Final = 2_000
+MAX_FORCED: Final = 50
+"""Force-closed entries kept in a route document; the rest is counted in ``force_closed_more``."""
 
 __all__ = [
     "CoarsePreview",
@@ -265,7 +267,12 @@ def full_preview(
     }
     if len(new_tracks) > MAX_TRACKS:
         doc["more"] = len(new_tracks) - MAX_TRACKS
+    forced = list(body.get("force_closed", []))
+    doc["force_closed"] = forced[:MAX_FORCED]
+    if len(forced) > MAX_FORCED:
+        doc["force_closed_more"] = len(forced) - MAX_FORCED
     metrics: dict[str, Any] = {
+        "force_closed": int(c.get("force_closed", 0)),
         "completion": completion,
         "vias": len(vias),
         "open": int(c["unrouted"]),

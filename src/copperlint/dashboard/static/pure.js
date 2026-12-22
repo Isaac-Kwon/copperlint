@@ -3049,9 +3049,13 @@ export function varHeatTiles(route) {
 /** Under a picture: what the routing preview knows ("coarse" without a full route). */
 export function varRouteLine(row, route) {
   const f = route?.full;
-  if (f) return { kind: "full", completion: f.completion, vias: Array.isArray(f.vias) ? f.vias.length : f.vias, open: Array.isArray(f.open) ? f.open.length : f.open, stale: !!route.stale };
-  if (row?.route) return { kind: "full", completion: row.route.completion, vias: row.route.vias, open: row.route.open, stale: false };
-  return { kind: "coarse", open: route?.coarse?.open ?? row?.coarse_open ?? null, stale: !!route?.stale };
+  if (f) {
+    const items = Array.isArray(f.force_closed) ? f.force_closed : [];
+    const forced = items.length + (Number(f.force_closed_more) || 0) || Number(row?.route?.force_closed) || 0;
+    return { kind: "full", completion: f.completion, vias: Array.isArray(f.vias) ? f.vias.length : f.vias, open: Array.isArray(f.open) ? f.open.length : f.open, stale: !!route.stale, forced, forcedItems: items };
+  }
+  if (row?.route) return { kind: "full", completion: row.route.completion, vias: row.route.vias, open: row.route.open, stale: false, forced: Number(row.route.force_closed) || 0, forcedItems: [] };
+  return { kind: "coarse", open: route?.coarse?.open ?? row?.coarse_open ?? null, stale: !!route?.stale, forced: 0, forcedItems: [] };
 }
 
 /** Why a pick or a preview was refused: {code, reason, parts, hardBefore, hardAfter}; every field optional text. No override exists. */

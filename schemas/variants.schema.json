@@ -79,6 +79,7 @@
         "open": {"type": "integer", "minimum": 0},
         "length_mm": {"type": "number", "minimum": 0},
         "route_open": {"type": "integer", "minimum": 0},
+        "force_closed": {"type": "integer", "minimum": 0, "description": "Connections closed although a HARD rule breaks (route@0 counts.force_closed)."},
         "routed_key": {
           "type": "array",
           "prefixItems": [{"type": "integer"}, {"type": "number"}, {"type": "number"}],
@@ -269,7 +270,9 @@
                 "tracks": {"type": "array", "maxItems": 20000, "items": {"type": "array", "prefixItems": [{"type": "integer", "minimum": 0}, {"type": "number"}, {"type": "number"}, {"type": "number"}, {"type": "number"}, {"type": "number"}], "items": false, "minItems": 6}},
                 "vias_list": {"type": "array", "items": {"type": "array", "prefixItems": [{"type": "number"}, {"type": "number"}, {"type": "number"}], "items": false, "minItems": 3}},
                 "open_list": {"type": "array", "items": {"type": "array", "prefixItems": [{"type": "string"}, {"type": "number"}, {"type": "number"}, {"type": "number"}, {"type": "number"}], "items": false, "minItems": 5}},
-                "more": {"type": "integer", "minimum": 1}
+                "more": {"type": "integer", "minimum": 1},
+                "force_closed": {"type": "array", "maxItems": 50, "items": {"type": "object", "required": ["net", "rule", "finding", "magnitude_nm", "rise_nm", "connections", "refs"], "properties": {"net": {"type": ["string", "null"]}, "rule": {"type": "string"}, "finding": {"type": "string"}, "magnitude_nm": {"type": "integer", "minimum": 1}, "rise_nm": {"type": "integer", "minimum": 1}, "connections": {"type": "integer", "minimum": 0}, "refs": {"type": "array", "items": {"type": "string"}}}, "additionalProperties": false}},
+                "force_closed_more": {"type": "integer", "minimum": 1}
               },
               "additionalProperties": false
             }

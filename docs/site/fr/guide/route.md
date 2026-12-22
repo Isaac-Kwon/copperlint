@@ -1,5 +1,5 @@
 ---
-translates: ad71ff588a1f
+translates: a948513454c1
 ---
 
 # Router une copie
@@ -105,6 +105,8 @@ chaque connexion ouverte, les deux broches et une raison (par exemple `blocked: 
 Le code de sortie est 2 pour une erreur d'utilisation ou d'entrée, 1 lorsque `--verify-drc` trouve de nouveaux constats
 DRC, et 0 sinon. **Un code de sortie 0 ne signifie pas que tous les nets sont routés** : vérifiez le résumé ou le fichier
 de résultat.
+
+Le routeur peut fermer une connexion même si cela enfreint une règle HARD, par exemple un chemin plus long que la limite de longueur. Chaque connexion de ce type figure sous `force_closed` dans le fichier de résultat et s'affiche comme `FORCE-CLOSED` dans le résumé ; le rapport de lint de la copie contient le constat.
 
 ## Options
 

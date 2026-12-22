@@ -239,6 +239,56 @@ def _tombstone_after(
     return out
 
 
+MAX_REFS: Final = 16
+
+
+def _hard_rows(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    fab: Mapping[str, Any],
+    facts: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """The HARD findings alone (their rows), in the lint's order."""
+    full = default_ruleset()
+    hard = replace(full, rules=tuple(r for r in full.rules if r.tier == "HARD"))
+    body = lint(static, placement, routing, intent, fab, hard, facts=facts)["body"]
+    return [v for v in body["violations"] if v.get("tier") == "HARD"]
+
+
+def _hard_rises(
+    before_rows: Sequence[Mapping[str, Any]],
+    after_rows: Sequence[Mapping[str, Any]],
+    nets_json: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """The HARD findings of the routed copy that are new or larger than on the input: connections the router
+    closed although a HARD rule breaks. Reporting only; sorted by net, rule, finding."""
+    was = {str(r["id"]): mm_to_nm(r["magnitude_mm"]) for r in before_rows}
+    routed = {str(n["net"]): int(n["routed_connections"]) for n in nets_json if n["routed_connections"] > 0}
+    out: list[dict[str, Any]] = []
+    for row in after_rows:
+        now = mm_to_nm(row["magnitude_mm"])
+        before = was.get(str(row["id"]), 0)
+        if now <= before or now < 1:
+            continue
+        names = [n for n in row.get("nets", []) if n in routed] or [None]
+        for name in names:
+            out.append(
+                {
+                    "net": name,
+                    "rule": str(row["rule"]),
+                    "finding": str(row["id"]),
+                    "magnitude_nm": now,
+                    "rise_nm": now - before,
+                    "connections": 0 if name is None else routed[name],
+                    "refs": sorted(str(r) for r in row.get("refs", []))[:MAX_REFS],
+                }
+            )
+    out.sort(key=lambda e: (e["net"] or "", e["rule"], e["finding"]))
+    return out
+
+
 # --------------------------------------------------------------------------- result body
 
 
@@ -590,6 +640,13 @@ def route_file(
     if cli is not None:
         model = CopperModel(read_after.static, read_after.placement, read_after.routing)
     nets = _nets_json(result, joined, stitched, model, project, notes)
+    hard_rises = _hard_rises(
+        _hard_rows(static, placement, routing, intent_doc, fab_doc, facts),
+        _hard_rows(
+            read_after.static, read_after.placement, read_after.routing, intent_doc, fab_doc, facts_after
+        ),
+        nets,
+    )
 
     out.write_bytes(text.encode("utf-8"))
     if dru is not None:
@@ -647,8 +704,10 @@ def route_file(
             "vias": len(result.vias) + len(stitched),
             "zones": len(zones),
             "joins": {k: kinds[k] for k in ("thermal", "solid", "trace")},
+            "force_closed": len(hard_rises),
         },
         "nets": nets,
+        "force_closed": hard_rises,
         "joins": [_join_json(j) for j in joined.joins],
         "tombstone": {"guarded": [_guard_json(g) for g in joined.guards]},
         "pours": [{"name": z.name, "net": z.net, "layer": z.layer} for z in joined.zones],
@@ -735,6 +794,16 @@ def summary_text(doc: Mapping[str, Any]) -> str:
             )
         for u in n["unrouted"]:
             lines.append(f"    {u['from'] or n['net']} -> {u['to']}: {u['reason']}")
+    forced = b.get("force_closed", [])
+    if forced:
+        n = sum(int(e["connections"]) for e in forced) or len(forced)
+        lines.append(f"FORCE-CLOSED: {n} connection(s) closed although they break a HARD rule:")
+        for e in forced:
+            over = nm_to_mm(e["magnitude_nm"])
+            lines.append(
+                f"  {e['net'] or '<no routed net>'}: {e['rule']} over by {over:.3f} mm "
+                f"({e['finding']}); closed anyway, see the lint report"
+            )
     for g in b["tombstone"]["guarded"]:
         if g["action"] != "none":
             lines.append(
