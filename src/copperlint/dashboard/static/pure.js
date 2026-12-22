@@ -2916,7 +2916,7 @@ export function mapCellFacts(v, c) {
   return { x: (x / 1e6).toFixed(3), y: (y / 1e6).toFixed(3), dc: c.dc, dm: (c.dm / 1e6).toFixed(3), ds: (c.ds / 1e6).toFixed(6), dh: (c.dh / 1e6).toFixed(6) };
 }
 
-// ---- placement variants panel (VA-5b): rows, keys, pictures from the daemon's variants documents ---------------
+// ---- placement variants panel: rows, keys, pictures from the daemon's variants documents ---------------
 // The daemon's table row: {id, rank, label, strategy, status, hard, hard_mag, soft, moved, coarse_open, basis,
 // route?: {completion, vias, open}}. A route document: {coarse, rudy: {tile_mm, grid: [nx, ny], origin_mm, util_permille},
 // full: null | {completion, vias, layers, tracks: [[layer_i, x0, y0, x1, y1, w]], open: [[net, x0, y0, x1, y1]]}}.
