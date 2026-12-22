@@ -346,3 +346,23 @@ def test_nothing_else_left_the_waiting_cluster_goes_anyway(tmp_path: Path) -> No
     be.write_plan(model.normalize(doc, be.static))
     out = asm.auto(40)
     assert out["stopped"] in ("done", "needs_person")
+
+
+def test_a_staged_copy_does_not_wait_for_its_source() -> None:
+    from types import SimpleNamespace
+
+    from copperlint.assembling import _layout_waits
+
+    def cl(cid: str, status: str, src: str | None) -> Any:
+        return SimpleNamespace(
+            id=cid, status=status, layout_from=SimpleNamespace(cluster=src) if src else None
+        )
+
+    clusters = {
+        c.id: c
+        for c in (cl("src", "todo", None), cl("todo_copy", "todo", "src"), cl("done_copy", "staged", "src"))
+    }
+    plan: Any = SimpleNamespace(cluster=clusters.get)
+    assert _layout_waits(plan, clusters["todo_copy"]) is True
+    assert _layout_waits(plan, clusters["done_copy"]) is False
+    assert _layout_waits(plan, clusters["src"]) is False

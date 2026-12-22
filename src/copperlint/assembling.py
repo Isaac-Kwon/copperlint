@@ -442,9 +442,10 @@ def _redo_stage(plan: Plan, doc: Mapping[str, Any], c: Cluster) -> bool:
 
 
 def _layout_waits(plan: Plan, c: Cluster) -> bool:
-    """``c`` takes its layout from a cluster that is not staged yet: the walk passes it over."""
+    """``c`` takes its layout from a cluster that is not staged yet: the walk passes it over. A copy that is
+    staged already (its own status is not ``todo``) waits for nothing."""
     lay = c.layout_from
-    if lay is None:
+    if lay is None or c.status != "todo":
         return False
     src = plan.cluster(lay.cluster)
     return src is not None and src.status == "todo"
