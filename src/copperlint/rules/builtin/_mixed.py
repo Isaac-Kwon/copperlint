@@ -306,6 +306,9 @@ class NetDomains:
     analog: frozenset[str]
     digital: frozenset[str]
     ground: frozenset[str]
+    claimed_analog: frozenset[str] = frozenset()
+    """Every net some analog claim names, those also claimed digital or as ground included (``analog`` leaves
+    them out)."""
 
 
 def net_domains(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> NetDomains:
@@ -374,7 +377,12 @@ def net_domains(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext
             "MIXED:net_domain_conflict",
             f"nets claimed as both analog and digital or as ground: {sorted(both)}",
         )
-    return NetDomains(frozenset(analog - both - skip), frozenset(digital - both - skip), frozenset(ground))
+    return NetDomains(
+        frozenset(analog - both - skip),
+        frozenset(digital - both - skip),
+        frozenset(ground),
+        frozenset(analog - skip),
+    )
 
 
 def quiet(ctx: RuleContext) -> RuleContext:

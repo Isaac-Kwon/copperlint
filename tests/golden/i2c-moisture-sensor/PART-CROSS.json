@@ -19,7 +19,7 @@
     "reason": "no approved analog or digital partition in the intent",
     "status": "not_applicable",
     "tier": "SOFT",
-    "version": 2,
+    "version": 3,
     "weight": 9.0
   },
   "violations": []

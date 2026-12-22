@@ -295,6 +295,35 @@ def test_a_digital_net_from_parts_outside_every_partition_may_not_enter_the_anal
     assert "outside every partition" in RULE.hint(ana[0])
 
 
+def test_a_net_the_intent_marks_analog_in_any_way_is_not_judged_unzoned() -> None:
+    names = ("GPIO", "SENS", "GRD", "BOTH")
+    extra = [one_pad("D9", (50, 35), "FN"), one_pad("D8", (50, 5), None)]
+    tracks: list[Any] = []
+    for i, n in enumerate(names):
+        y = 33.0 + i
+        extra += [one_pad(f"X{i}a", (25, y), n), one_pad(f"X{i}b", (25, y + 0.5), n)]
+        tracks += [
+            trk(25, y, 15, y, net=n),
+            trk(15, y, 15, y + 0.5, net=n),
+            trk(15, y + 0.5, 25, y + 0.5, net=n),
+        ]
+    digital = entry(id="DIG", kind="digital", components=["D9", "D8"], ground_policy="solid_partitioned",
+                    region_mm=[[40, 0], [60, 0], [60, 40], [40, 40]])  # fmt: skip
+    base = {"partitions": [analog(), digital]}
+    plain, _ = lint(tracks, base, extra)
+    assert sorted(v.extra["net"] for v in plain if v.extra["check"] == "unzoned") == sorted(names)
+    marks = {
+        "sensor_chains": [entry(id="S1", p="SENS", n="SENSN")],
+        "guards": [entry(id="G1", guarded=["SIGX"], guard="GRD")],
+        "net_classes": [
+            entry(id="NA", kind="analog", nets=["BOTH"]),
+            entry(id="ND", kind="high_speed", nets=["BOTH"]),
+        ],
+    }
+    vs, _ = lint(tracks, base | marks, extra)
+    assert [v.extra["net"] for v in vs if v.extra["check"] == "unzoned"] == ["GPIO"]
+
+
 def test_a_digital_net_to_an_isolator_of_the_digital_side_only_is_reported_by_part_ad() -> None:
     from copperlint.copper import CopperModel
     from copperlint.rules.builtin.part_ad import PartAd

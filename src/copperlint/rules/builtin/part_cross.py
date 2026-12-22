@@ -34,7 +34,9 @@ nets) that have copper; a partly routed net is judged by the copper it has:
   too. On an outline derived from clusters of parts they are not judged (the copper hops between the
   clusters);
 * on an analog partition, signal nets from parts outside every partition (no pin on any partition's member)
-  that the intent does not mark analog: they may not enter the analog region at all. Supply nets of such parts
+  that the intent does not mark analog: they may not enter the analog region at all. A net counts as analog
+  when any claim names it: a class, a converter pin, a guard, a sensor chain, a symmetric pair, an analog
+  ground domain, or a claim that another claim contests (also claimed digital). Supply nets of such parts
   are not judged.
 
 PART-AD's foreign nets are left out (PART-AD reports their length inside the region), so no defect is reported
@@ -66,10 +68,11 @@ from copperlint.copper.kernels import Ring, isqrt_round
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import div_round, mm_to_nm, nm_to_mm
 from copperlint.rules.base import FixAction, Limit, Param, Priority, RuleContext, Tier, Violation
+from copperlint.rules.builtin import _return_common as rc
 from copperlint.rules.builtin import gnd_policy as gp
 from copperlint.rules.builtin import part_ad as pa
 from copperlint.rules.builtin._intent import approved
-from copperlint.rules.builtin._mixed import net_domains, quiet, read_ground_domains
+from copperlint.rules.builtin._mixed import quiet, read_ground_domains
 from copperlint.rules.builtin._prox import facts_nets
 from copperlint.rules.builtin._routing_only import RoutingOnly
 from copperlint.rules.params import group_key, net_key, resolve_params, with_overrides
@@ -379,7 +382,7 @@ def _evaluate(
     policies = _policies(intent)
     domains = read_ground_domains(static, intent, q, RULE_ID)
     kinds = facts_nets(ctx.facts)
-    analog = net_domains(static, intent, q).analog
+    analog = rc.claimed_analog_nets(static, intent, q)
     members_all = frozenset(r for sp in lay.specs for r in sp.members)
     copper = pa.copper_segments(routing)
     fps = static.footprints
@@ -483,7 +486,7 @@ def _names(pids: Sequence[str]) -> str:
 class PartCross(RoutingOnly):
     id = RULE_ID
     tier: Tier = "SOFT"
-    version = 2
+    version = 3
     default_priority: Priority | None = Priority.P1
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset({"tracks"})
