@@ -185,7 +185,7 @@ classement, puis les déplacements de chaque candidat par pages. La personne com
 tournent sur une copie et ne sont jamais appliqués.
 
 La carte de couleurs **Where can it go?** est une fonction de la fenêtre, une question en lecture seule posée au daemon
-pour un composant. Elle ne déplace rien et un agent n'a pas d'outil pour elle. Voir
+pour un composant. Elle ne déplace rien. Un agent peut poser la même question avec `get_placement_map` (profil placeur). Voir
 [placer un groupe à la main](hand.md#where-can-it-go).
 
 ## Prompts et skills

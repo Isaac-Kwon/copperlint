@@ -170,7 +170,7 @@ An agent cannot pick. It can send a candidate's moves through `apply_actions`, w
 and does not count as a pick. Routing previews run on a copy and are never applied.
 
 The colour map **Where can it go?** is a window feature, a read-only question to the daemon about one part. It moves
-nothing, and an agent has no tool for it. See [placing a group by hand](hand.md#where-can-it-go).
+nothing. An agent can ask the same question with `get_placement_map` (placer profile). See [placing a group by hand](hand.md#where-can-it-go).
 
 ## Prompts and skills
 

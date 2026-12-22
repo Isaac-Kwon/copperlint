@@ -185,7 +185,7 @@ poi gli spostamenti di ogni candidato a pagine. La persona confronta e sceglie n
 su una copia e non vengono mai applicate.
 
 La mappa a colori **Where can it go?** è una funzione della finestra, una domanda di sola lettura al daemon su una parte.
-Non muove nulla e un agente non ha uno strumento per essa. Vedi [piazzare un gruppo a mano](hand.md#where-can-it-go).
+Non muove nulla. Un agente può porre la stessa domanda con `get_placement_map` (profilo del piazzatore). Vedi [piazzare un gruppo a mano](hand.md#where-can-it-go).
 
 ## Prompt e skill
 

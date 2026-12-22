@@ -184,7 +184,7 @@ Rangtabelle, dann die Verschiebungen jedes Kandidaten seitenweise. Die Person ve
 einer Kopie und werden nie angewendet.
 
 Die Farbkarte **Where can it go?** ist eine Fensterfunktion, eine lesende Frage an den Daemon zu einem Bauteil. Sie
-bewegt nichts, und für einen Agenten gibt es dafür kein Werkzeug. Siehe
+bewegt nichts. Ein Agent kann dieselbe Frage mit `get_placement_map` (Platzierer-Profil) stellen. Siehe
 [Eine Gruppe von Hand platzieren](hand.md#where-can-it-go).
 
 ## Prompts und Skills
