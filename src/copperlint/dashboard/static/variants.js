@@ -7,7 +7,7 @@
 // POST variants/route, POST variants/preview, POST variants/pick (window only).
 import { $, clear, el } from "./dom.js";
 import { t } from "./i18n.js";
-import { errorText, varBoxes, varGhostTracks, varHeatTiles, varKeyAction, varNextPage, varOpenLines, varPercent, varRefusal, varRouteLine, varRows, varSort, varStale, varStep, varViewBox, varCell } from "./pure.js";
+import { errorText, varBoxes, varGhostTracks, varHeatTiles, varKeyAction, varKept, varNeedsSim, varNextPage, varOpenLines, varPercent, varReference, varRefusal, varRouteLine, varRows, varSort, varStale, varStep, varViewBox, varCell } from "./pure.js";
 
 const NS = "http://www.w3.org/2000/svg";
 const POLL_MS = 1500;
@@ -322,6 +322,7 @@ export function renderVariants() {
   if (!rows.length) {
     if (!running()) root.append(el("p", { class: "muted", id: "var-none", text: t("var.none", "There are no candidates for this scope yet. Run a set to compare them here.") }));
   } else {
+    root.append(keptView());
     root.append(table(rows));
     root.append(pictures());
     root.append(pickBar(rows));
@@ -371,6 +372,19 @@ function table(rows) {
   tb.append(el("thead", {}, head));
   const body = el("tbody");
   const stale = isStale();
+  const ref = varReference(V.doc);
+  if (ref) {
+    // the default run each candidate is compared against: not a candidate, so it has no rank and cannot be picked
+    const tr = el("tr", { class: "var-row var-ref", id: "var-ref" });
+    for (const [key] of cols) {
+      let text = "";
+      if (key === "label") text = `${ref.label} (${t("var.ref", "reference")})`;
+      else if (key === "hard" || key === "soft" || key === "moved" || key === "coarse_open") text = ref[key] ?? "";
+      tr.append(el("td", { text: String(text) }));
+    }
+    tr.append(el("td"));
+    body.append(tr);
+  }
   rows.forEach((r, i) => {
     const tr = el("tr", { class: `var-row${i === V.sel ? " sel" : ""}${stale ? " stale" : ""}${r.status === "failed" ? " failed" : ""}`, "data-var": r.id, "aria-selected": String(i === V.sel) });
     for (const [key] of cols) {
@@ -387,6 +401,27 @@ function table(rows) {
   });
   tb.append(body);
   return el("div", { class: "var-table-wrap" }, tb);
+}
+
+/** Which groups the runs left in place; every other group of the scope was placed again by each candidate. */
+function keptView() {
+  const kept = varKept(V.doc);
+  const reasons = {
+    copper: t("var.kept.copper", "tracks hold a part"),
+    hand_group: t("var.kept.hand", "hand group"),
+    invalid_plan: t("var.kept.plan", "plan does not allow it"),
+    other: t("var.kept.other", "kept"),
+  };
+  const box = el("div", { id: "var-kept", class: "muted var-kept" });
+  if (!kept.length) {
+    box.append(el("p", { text: t("var.kept.none", "Varied: every group in this scope was placed again. Fixed: none.") }));
+    return box;
+  }
+  box.append(el("p", { text: t("var.kept.head", "Fixed (not placed again): {n}. Every other group was varied.", { n: kept.length }) }));
+  const ul = el("ul", { class: "var-kept-list" });
+  for (const k of kept) ul.append(el("li", { text: `${k.cluster}: ${reasons[k.reason]}` }));
+  box.append(ul);
+  return box;
 }
 
 function pictures() {
@@ -430,6 +465,17 @@ function slot(letter, id) {
     }
     const rest = line.forcedItems.length - shown.length + line.forcedMore;
     if (rest > 0) box.append(el("p", { class: "muted var-forced-item", text: t("var.route.forced.more", "and {n} more", { n: rest }) }));
+  }
+  const sim = varNeedsSim(route);
+  if (sim) {
+    box.append(el("p", { class: "plan-warn var-sim", role: "status", text: sim.total > 0 ? t("var.sim.head", "{n} coupled runs pass the lint but need a circuit simulation", { n: sim.total }) : t("var.sim.none", "No coupled runs need a simulation") }));
+    const shown = sim.items.slice(0, 5);
+    for (const it of shown) {
+      const msg = t("var.sim.item", "{rule}: {victim} next to {aggressor}, {coupled} mm coupled (allowed {allow} mm)", { rule: it.rule, victim: it.victim, aggressor: it.aggressor, coupled: it.coupledMm ?? "?", allow: it.allowMm ?? "?" });
+      box.append(el("p", { class: "muted var-sim-item", text: msg }));
+    }
+    const rest = sim.total - shown.length;
+    if (rest > 0) box.append(el("p", { class: "muted var-sim-item", text: t("var.sim.more", "and {n} more", { n: rest }) }));
   }
   if (line.kind !== "full") box.append(btn(`var-route-${letter}`, t("var.route.go", "Route fully (R)"), () => routeFully(id), { disabled: V.busy || isStale() || row.status === "failed" }));
   return box;

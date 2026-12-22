@@ -387,3 +387,5 @@ table.why-table td { vertical-align: top; overflow-wrap: anywhere; }
 .var-pickbar { display: flex; gap: 8px; align-items: center; margin: 8px 0; flex-wrap: wrap; }
 #p-var button[aria-pressed="true"] { border-color: var(--accent); background: var(--surface-2); }
 .var-keys { font-size: 11px; }
+.var-ref { cursor: default; font-style: italic; color: var(--muted); }
+.var-kept { margin: 4px 0; } .var-kept p, .var-kept-list { margin: 2px 0; }

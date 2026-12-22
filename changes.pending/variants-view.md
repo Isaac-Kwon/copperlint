@@ -1,0 +1,1 @@
+- The variants tab shows the reference row (the board as it is), the groups kept fixed, and each candidate's coupled runs that need a simulation.
