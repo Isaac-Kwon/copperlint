@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
@@ -15,7 +16,7 @@ from assembly_support import FAST_PARAMS, FIXTURES, stripped_text  # noqa: E402
 from bench.assembly.memory import MemoryBackend  # noqa: E402
 from copperlint.assembling import Assembler, StrategyHooks  # noqa: E402
 from copperlint.intent.assembly import model  # noqa: E402
-from copperlint.solver.assemble.stage import StageMemo  # noqa: E402
+from copperlint.solver.assemble.stage import StageMemo, StageResult  # noqa: E402
 
 ACTOR = "human:ui"
 
@@ -72,10 +73,29 @@ def test_the_memo_gives_what_a_recompute_gives(tmp_path: Path) -> None:
     assert _poses(be_a) == _poses(be_b) == _poses(be_c)
 
 
+def _result(*, time_capped: bool = False, deterministic: bool = True) -> StageResult:
+    return StageResult(
+        poses={},
+        frame=(0, 0, 0),
+        local_key=cast(Any, ()),
+        local_by_rule={},
+        slot_box=None,
+        body_box=(0, 0, 0, 0),
+        fixed_rows=(),
+        time_capped=time_capped,
+        deterministic=deterministic,
+    )
+
+
 def test_the_memo_keeps_no_time_capped_result() -> None:
     memo = StageMemo(limit=2)
     assert memo.get("k") is None and memo.misses == 1
+    memo.put("k", _result(time_capped=True))
+    assert len(memo) == 0 and memo.get("k") is None
+    memo.put("n", _result(deterministic=False))
     assert len(memo) == 0
+    memo.put("ok", _result())
+    assert len(memo) == 1 and memo.get("ok") is not None
 
 
 def test_a_floor_order_hook_goes_first(tmp_path: Path) -> None:
@@ -86,3 +106,31 @@ def test_a_floor_order_hook_goes_first(tmp_path: Path) -> None:
     doc = be.read_plan()
     assert doc is not None
     assert {c["id"]: c["status"] for c in doc["clusters"]}["two"] != "todo"
+
+
+def test_rotations_hook_sets_the_quarter_order(tmp_path: Path) -> None:
+    c = cast(Any, None)
+    _, plain = _asm(tmp_path, "r0")
+    assert plain._quarters(c) == (0, 1, 2, 3)
+    _, asm = _asm(tmp_path, "r1", hooks=StrategyHooks(rotations=lambda cl: (2, 0)))
+    assert asm._quarters(c) == (2, 0)
+    for bad in ((), (1, 1), (0, 5), (4,)):
+        _, a = _asm(tmp_path, f"r{len(bad)}{sum(bad)}", hooks=StrategyHooks(rotations=lambda cl, b=bad: b))
+        assert a._quarters(c) == (0, 1, 2, 3)
+
+
+def test_nearest_site_and_region_hooks_are_asked(tmp_path: Path) -> None:
+    modes: list[str] = []
+    asked: list[str] = []
+
+    def nearest(mode: str) -> bool:
+        modes.append(mode)
+        return True
+
+    def region(cl: Any) -> None:
+        asked.append(cl.id)
+
+    _, asm = _asm(tmp_path, "h2", hooks=StrategyHooks(nearest_site=nearest, region=region))
+    _run(asm, 8)
+    assert modes and all(isinstance(m, str) for m in modes)
+    assert {"one", "two"} <= set(asked)
