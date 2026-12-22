@@ -32,6 +32,7 @@ Pad shapes. ``pad_polygon_on_board`` turns circle, oval, roundrect and chamfered
 from __future__ import annotations
 
 import math
+import threading
 from collections.abc import Callable, Sequence
 from decimal import Decimal, localcontext
 from fractions import Fraction
@@ -1040,6 +1041,7 @@ class _PreparedOutline:
         "sylo",
         "syhi",
         "ebox",
+        "use_np",
     )
 
     def __init__(self, outline: Outline) -> None:
@@ -1060,6 +1062,10 @@ class _PreparedOutline:
                 u = v
             self.ebox.append(es)
         self.segs = segs
+        # numpy only pays for long outlines and is exact only inside the I-8 coordinate bound
+        self.use_np = len(segs) >= _NP_MIN_EDGES and all(
+            abs(c) < _NP_COORD for r in self.rings for pt in r for c in pt
+        )
         self.sxlo = np.array([min(a[0], b[0]) for a, b in segs], dtype=np.int64)
         self.sxhi = np.array([max(a[0], b[0]) for a, b in segs], dtype=np.int64)
         self.sylo = np.array([min(a[1], b[1]) for a, b in segs], dtype=np.int64)
@@ -1067,6 +1073,15 @@ class _PreparedOutline:
 
     def touching(self, x0: int, y0: int, x1: int, y1: int) -> list[tuple[_Pt, _Pt]]:
         """Outline edges whose box meets the box ``[x0, x1] x [y0, y1]`` (closed), in ring order."""
+        if not self.use_np or max(abs(x0), abs(y0), abs(x1), abs(y1)) >= _NP_COORD:
+            return [
+                (a, b)
+                for a, b in self.segs
+                if min(a[0], b[0]) <= x1
+                and max(a[0], b[0]) >= x0
+                and min(a[1], b[1]) <= y1
+                and max(a[1], b[1]) >= y0
+            ]
         m = (self.sxlo <= x1) & (self.sxhi >= x0) & (self.sylo <= y1) & (self.syhi >= y0)
         segs = self.segs
         return [segs[i] for i in np.flatnonzero(m).tolist()]
@@ -1092,7 +1107,7 @@ class _PreparedOutline:
         already no nearer than the best so far are skipped (the box is a lower bound)."""
         bn = -1
         bd = 1
-        if pw == 1:
+        if pw == 1 and self.use_np and abs(px) < _NP_COORD and abs(py) < _NP_COORD:
             # nearest-box-first over all edges: stop once the box bound (float, with margin) exceeds the best
             ex = np.maximum(np.maximum(self.sxlo - px, px - self.sxhi), 0).astype(np.float64)
             ey = np.maximum(np.maximum(self.sylo - py, py - self.syhi), 0).astype(np.float64)
@@ -1120,18 +1135,36 @@ class _PreparedOutline:
         return bn, bd
 
 
+_NP_MIN_EDGES = 32
+_NP_COORD = 1 << 40
 _PREPARED: dict[int, _PreparedOutline] = {}
-_PREPARED_MAX = 8
+_PREPARED_MAX = 64
+_PREPARED_LOCK = threading.Lock()
+_REGION_OUTLINES: dict[int, tuple[Polygon, Outline]] = {}
+
+
+def outline_of(poly: Polygon) -> Outline:
+    """The ``Outline(poly)`` of a region, one object per polygon object, so its prepared index is reused."""
+    with _PREPARED_LOCK:
+        hit = _REGION_OUTLINES.pop(id(poly), None)
+        if hit is None or hit[0] is not poly:
+            hit = (poly, Outline(poly))
+            while len(_REGION_OUTLINES) >= _PREPARED_MAX:
+                _REGION_OUTLINES.pop(next(iter(_REGION_OUTLINES)))
+        _REGION_OUTLINES[id(poly)] = hit
+        return hit[1]
 
 
 def _prepared(outline: Outline) -> _PreparedOutline:
     key = id(outline)
-    prep = _PREPARED.get(key)
-    if prep is None or prep.outline is not outline:
-        if len(_PREPARED) >= _PREPARED_MAX:
-            _PREPARED.pop(next(iter(_PREPARED)))
-        prep = _PREPARED[key] = _PreparedOutline(outline)
-    return prep
+    with _PREPARED_LOCK:
+        prep = _PREPARED.pop(key, None)
+        if prep is None or prep.outline is not outline:
+            prep = _PreparedOutline(outline)
+            while len(_PREPARED) >= _PREPARED_MAX:
+                _PREPARED.pop(next(iter(_PREPARED)))
+        _PREPARED[key] = prep  # a hit moves to the end: least recently used goes first
+        return prep
 
 
 def outside_distance(poly: Polygon, outline: Outline) -> Nm:
@@ -1374,6 +1407,7 @@ __all__ = [
     "gap",
     "gap_py",
     "gap_pairs",
+    "outline_of",
     "outside_distance",
     "overlap_area",
     "overlap_area_py",
