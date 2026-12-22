@@ -287,9 +287,13 @@ def _exit_now(code: int) -> None:
     Request threads of open windows are still alive then; one that writes to stderr during teardown aborts
     the process, which Windows keeps (with its program files locked) while it collects an error report.
     Worker processes of a variants set end first, so none outlives the daemon."""
-    from copperlint.daemon.variants import terminate_workers
-
-    terminate_workers()
+    # not imported here: only a daemon that made a set has the module
+    mod = sys.modules.get("copperlint.daemon.variants")
+    if mod is not None:
+        try:
+            mod.terminate_workers()
+        except Exception:
+            pass
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.flush()

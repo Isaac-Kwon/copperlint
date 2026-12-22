@@ -376,7 +376,7 @@ def start_command(paths: Paths, hosted_by: str | None) -> list[str]:
 
 
 def spawn_daemon(paths: Paths, extra_args: list[str] | None = None, *, hosted_by: str | None = None) -> None:
-    """Start ``copperlint serve`` as a background process without a console."""
+    """Start ``copperlint serve`` as a background process without a visible console."""
     paths.ensure_run_dir()
     if "--launch-url-on-console" in (extra_args or []):
         raise ValueError("--launch-url-on-console is for a daemon in the foreground, not a background one")
@@ -393,7 +393,7 @@ def spawn_daemon(paths: Paths, extra_args: list[str] | None = None, *, hosted_by
             )
         else:
             kwargs["start_new_session"] = True
-        # marks the daemon as one without a console: it refuses to print launch links into its log file
+        # marks the daemon as one without a visible console: it refuses to print launch links into the log
         env = dict(os.environ, COPPERLINT_DETACHED="1")
         subprocess.Popen(  # noqa: S603
             args, stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True, env=env, **kwargs

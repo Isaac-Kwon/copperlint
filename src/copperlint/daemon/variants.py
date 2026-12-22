@@ -461,7 +461,8 @@ _POOLS: list[ProcessPoolExecutor] = []
 
 def _kill(pool: ProcessPoolExecutor) -> None:
     """Stop a pool's processes now (their runs are discarded) and forget it."""
-    procs = list(getattr(pool, "_processes", {}).values())  # private, but the only handle on the processes
+    # private, but the only handle on the processes; None once shutdown() ran (a second kill)
+    procs = list((getattr(pool, "_processes", None) or {}).values())
     pool.shutdown(wait=False, cancel_futures=True)
     for p in procs:
         try:
@@ -554,11 +555,12 @@ def compute_runs(
         _kill(pool)
         raise
     finally:
-        if cancelled():
-            _kill(pool)
-        elif pool in _POOLS:
-            pool.shutdown(wait=True)
-            _POOLS.remove(pool)
+        if pool in _POOLS:  # an earlier _kill already ended and forgot it
+            if cancelled():
+                _kill(pool)
+            else:
+                pool.shutdown(wait=True)
+                _POOLS.remove(pool)
 
 
 def _fallback(notes: list[str] | None, why: str) -> None:
