@@ -201,3 +201,59 @@ def test_a_board_variant_lifts_every_root_and_places_it_again(tmp_path: Path) ->
         assert all(int(res.final.x[idx[k]]) <= x1 for c in start.roots for k in prog["bodies"][c]["rel"])
         assert res.statuses in ({}, {"one": "placed", "two": "placed"})
     assert memo.hits > 0  # the strategies that keep the plan's seed share floor results
+
+
+def test_a_pick_inside_a_root_keeps_the_roots_body_so_no_part_is_held(tmp_path: Path) -> None:
+    """A cluster inside a root is staged in place and the root's body is rebased: the run carries that body,
+    so after the pick a load does not take the pick's own moves for a person's."""
+    from copperlint.daemon import variants as dv
+    from copperlint.solver.assemble.body import rigid_poses
+    from copperlint.solver.variants.plan import Run
+
+    be, asm = _asm(tmp_path, "nested")
+    doc = be.read_plan()
+    assert doc is not None
+    one, two = doc["clusters"]
+    doc["clusters"] = [
+        {"id": "blk", "kind": "digital", "members": [], "order": 0},
+        {**one, "parent": "blk"},
+        {**two, "parent": "blk"},
+    ]
+    be.write_plan(model.normalize(doc, be.static))
+    assert asm.auto(200)["stopped"] == "done"
+    doc = be.read_plan()
+    assert doc is not None and set(doc["progress"]["bodies"]) == {"blk"}
+    # an earlier step left C2 1 mm off where staging "one" puts it (the root's body agrees with the board)
+    idx = be.static.index
+    key = {fp.ref: fp.key for fp in be.static.footprints}
+    r = idx[key["C2"]]
+    pl = be.placement
+    pose = (int(pl.x[r]) + 1_000_000, int(pl.y[r]), int(pl.rot[r]))
+    assert be.commit({r: pose}, "earlier step", [], be.snapshot().state_hash).committed
+    Assembler._rebase(doc["progress"], be.snapshot(), {r: pose})  # pyright: ignore[reportPrivateUsage]
+    be.write_plan(doc)
+    ctx = Assembler(be)._load()  # pyright: ignore[reportPrivateUsage]
+    assert ctx is not None and not ctx.doc["progress"].get("held")
+
+    start = dv.prepare_scope(be.snapshot(), be.read_plan(), "one")
+    run = Run(0, "floor_order", (("round", 0),), 7)
+    res = dv.run_one(start, run, {"state_hash": "x"}, None, lambda: False)
+    assert res.status == "ready", res.error
+    assert set(res.moves) == {key["C2"]}
+    assert set(res.bodies) == {"blk"}  # the root's rebased body, though "blk" is outside the scope's subtree
+    # the pick: the moves in one commit, then the plan file gets the run's bodies and statuses
+    moved = {idx[k]: tuple(v) for k, v in res.moves.items()}
+    assert be.commit(moved, "variant", [], be.snapshot().state_hash).committed  # type: ignore[arg-type]
+    after = be.read_plan()
+    assert after is not None
+    after["progress"]["bodies"].update(res.bodies)
+    for c in after["clusters"]:
+        c["status"] = res.statuses.get(c["id"], c["status"])
+    be.write_plan(after)
+    ctx = Assembler(be)._load()  # pyright: ignore[reportPrivateUsage]
+    assert ctx is not None
+    assert not ctx.doc["progress"].get("held")
+    body = ctx.doc["progress"]["bodies"]["blk"]
+    assert not body.get("dropped")
+    want = rigid_poses(tuple(body["frame"]), {idx[k]: tuple(v) for k, v in body["rel"].items()})  # type: ignore[arg-type]
+    assert want[r] == tuple(res.moves[key["C2"]])

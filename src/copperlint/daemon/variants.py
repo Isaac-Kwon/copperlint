@@ -407,7 +407,11 @@ def run_one(
         moves = {k: v for k, v in moves.items() if k in keys}
     bodies, statuses = plan_delta(start.doc, mem.doc)
     if sub is not None:
-        bodies = {k: v for k, v in bodies.items() if k in sub}
+        # a cluster inside a root is staged in place and the assembler rebases the root's body to the
+        # committed poses: that body is kept too (any changed body holding a moved part), or the next load
+        # would take the pick's own moves for a person's and hold those parts
+        moved = set(moves)
+        bodies = {k: v for k, v in bodies.items() if k in sub or moved & set(v.get("rel") or {})}
         statuses = {k: v for k, v in statuses.items() if k in sub}
     return RunResult(
         run,
