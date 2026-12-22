@@ -60,8 +60,8 @@ board as it is now in your session, so unsaved moves and tracks count.
 If the router closed a connection although a HARD rule breaks, a warning under the picture says so and lists the
 first five of them. The route document of a candidate also lists, under `needs_sim`, the coupled runs that
 `MS-DIG-AWAY`, `MS-CLK-ADC` and `NOISE-3W` pass but do not judge (the same items as the route result file; the first
-50, with the rest counted in `needs_sim_more`). Check them in a circuit simulation. The window shows the count under the picture, with the first few
-of them.
+50, with the rest counted in `needs_sim_more`). Check them in a circuit simulation. The window shows the count under the picture, with the first few of
+them.
 
 ## Keys
 

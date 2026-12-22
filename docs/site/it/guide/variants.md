@@ -1,5 +1,5 @@
 ---
-translates: c4c2b0e26593
+translates: f5c2d10c88ff
 ---
 
 # Varianti di piazzamento
@@ -35,7 +35,7 @@ Un insieme che non si può creare lo dice subito, e non viene creato alcun candi
 ## Leggere la tabella
 
 Ogni riga è un candidato: **Rank**, **Name**, **Strategy**, HARD, SOFT, **Moved** (parti), **Open (coarse)** e, per i
-candidati instradati, **Routed** (completamento), **Vias** e **Open**. Un clic su una colonna ordina per quella.
+candidati instradati, **Routed** (completamento), **Vias** e **Open**. Un clic su una colonna ordina per quella. La prima riga, in corsivo, è il riferimento: la scheda com'è adesso, valutata allo stesso modo. È l'esecuzione predefinita con cui si confronta ogni candidato; non ha posizione in classifica e non si può scegliere. Sopra la tabella sono elencati i gruppi lasciati fissi (non riposizionati, con il motivo); ogni altro gruppo dell'ambito è stato variato.
 
 L'ordine mette prima chi ha meno violazioni HARD, poi la loro entità, poi il conteggio approssimato dei collegamenti
 aperti, poi SOFT. Il conteggio approssimato è una stima. Un candidato instradato su una copia viene riordinato tra gli
@@ -59,7 +59,7 @@ Interruttori per le immagini:
 solo un'anteprima: le piste non vengono mai applicate alla tua scheda e la copia non resta accanto ad essa. La copia è fatta dalla scheda così com'è ora nella tua sessione, quindi contano gli spostamenti e le piste non salvati.
 
 Se il router ha chiuso una connessione benché una regola HARD sia violata, un avviso sotto l'immagine lo segnala ed
-elenca le prime cinque. Il documento di routing di un candidato elenca anche, sotto `needs_sim`, i tratti accoppiati che `MS-DIG-AWAY`, `MS-CLK-ADC` e `NOISE-3W` lasciano passare senza giudicarli (le stesse voci del file dei risultati di route; le prime 50, il resto è contato in `needs_sim_more`). Verificali in una simulazione di circuito.
+elenca le prime cinque. Il documento di routing di un candidato elenca anche, sotto `needs_sim`, i tratti accoppiati che `MS-DIG-AWAY`, `MS-CLK-ADC` e `NOISE-3W` lasciano passare senza giudicarli (le stesse voci del file dei risultati di route; le prime 50, il resto è contato in `needs_sim_more`). Verificali in una simulazione di circuito. La finestra mostra il conteggio sotto l'immagine, con le prime voci.
 
 ## Tasti
 

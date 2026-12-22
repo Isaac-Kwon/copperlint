@@ -3094,7 +3094,7 @@ export function varKept(doc) {
  */
 export function varNeedsSim(route) {
   const f = route?.full;
-  if (!f) return null;
+  if (!f || (f.needs_sim === undefined && f.needs_sim_more === undefined)) return null; // an older document has no list: say nothing
   const raw = Array.isArray(f.needs_sim) ? f.needs_sim : [];
   const mm = (nm) => (Number.isFinite(nm) ? Math.round(nm / 1e3) / 1e3 : null);
   const items = raw
