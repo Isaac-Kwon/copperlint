@@ -85,6 +85,8 @@ struct Params {
     share_negotiate: i64,
     share_legal: i64,
     share_ripup: i64,
+    /// v2 entry: negotiation ends when its share is spent (the v1 entry runs on, as it always did).
+    stop_negotiate: bool,
 }
 
 /// Largest window margin and round count taken.
@@ -144,6 +146,7 @@ fn params(p: &[i64], v2: bool) -> Option<Params> {
         share_negotiate: extra[1],
         share_legal: extra[2],
         share_ripup: extra[3],
+        stop_negotiate: v2,
     })
 }
 
@@ -838,16 +841,37 @@ impl<'a> Router<'a> {
         let mut budget = Budget::new(if self.p.exp_total == 0 { -1 } else { self.p.exp_total.max(0) });
         self.stage = budget.split(self.p.share_negotiate);
         if self.p.mode == 0 {
-            for it in 1..=self.p.iterations {
+            'iterations: for it in 1..=self.p.iterations {
                 iterations_run = it;
                 for &net in input.order {
                     let net = net as usize;
-                    if let Some(old) = &prints[net] {
+                    if self.p.stop_negotiate && self.stage.exhausted() {
+                        overused = self.overused(&prints).len();
+                        break 'iterations;
+                    }
+                    let old = prints[net].take();
+                    if let Some(old) = &old {
                         for &i in &old.stamp {
                             self.occ[i] = self.occ[i].wrapping_sub(1);
                         }
                     }
+                    let before = std::mem::take(&mut results[net]);
                     results[net] = self.route_net(net, false)?;
+                    if self.p.stop_negotiate
+                        && self.stage.exhausted()
+                        && results[net].iter().any(|(_, f)| f.status == BUDGET)
+                    {
+                        // the share ran out inside this net: it keeps its last complete route, or none
+                        results[net] = before;
+                        if let Some(old) = old {
+                            for &i in &old.stamp {
+                                self.occ[i] = self.occ[i].wrapping_add(1);
+                            }
+                            prints[net] = Some(old);
+                        }
+                        overused = self.overused(&prints).len();
+                        break 'iterations;
+                    }
                     let fresh = self.footprint(net, &results[net]);
                     for &i in &fresh.stamp {
                         self.occ[i] = self.occ[i].wrapping_add(1);
