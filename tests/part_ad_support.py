@@ -101,6 +101,25 @@ def _boundary_row_board() -> tuple[BoardStatic, Placement, dict[str, Any]]:
     return static, pl, intent
 
 
+def isolator_board(boundary_of: Sequence[str]) -> tuple[BoardStatic, Placement, dict[str, Any]]:
+    """A digital net from digital member D7 to the isolator ISO whose pad tree runs 10 mm through the drawn
+    analog square; ISO is a boundary part of the partitions named in ``boundary_of``."""
+    parts = [
+        Part("A1", [("1", 0, 0, "A")], at=(5 * MM, 8 * MM)),
+        Part("D7", [("1", 0, 0, "SPI"), ("2", 0, MM, "D")], at=(-5 * MM, 5 * MM), half=(MM // 4, MM // 4)),
+        Part("ISO", [("1", 0, 0, "SPI"), ("2", MM, 0, "A")], at=(15 * MM, 5 * MM), half=(MM // 4, MM // 4)),
+    ]
+    static, pl, _ = build(parts)
+    bound = {pid: ["ISO"] if pid in boundary_of else [] for pid in ("ANA", "DIG")}
+    intent = {
+        "partitions": [
+            entry("ANA", "analog", ["A1"], boundary=bound["ANA"], region=ANALOG_SQUARE),
+            entry("DIG", "digital", ["D7"], boundary=bound["DIG"], region=square(-10, 0, -2, 10)),
+        ]
+    }
+    return static, pl, intent
+
+
 BOARDS = (mixed_board, _complement_board, _fixed_region_board, _own_tolerance_board, _boundary_row_board)
 
 

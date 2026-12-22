@@ -295,6 +295,32 @@ def test_a_digital_net_from_parts_outside_every_partition_may_not_enter_the_anal
     assert "outside every partition" in RULE.hint(ana[0])
 
 
+def test_a_digital_net_to_an_isolator_of_the_digital_side_only_is_reported_by_part_ad() -> None:
+    from copperlint.copper import CopperModel
+    from copperlint.rules.builtin.part_ad import PartAd
+
+    # D9 (digital member) to ISO; the copper dips into the analog interior on its way
+    extra = [one_pad("D9", (50, 35), "SPI"), one_pad("ISO", (25, 35), "SPI")]
+    copper = path("SPI", [(50, 35), (45, 35), (15, 37), (25, 35)])
+    DIG_RIGHT = [[40, 0], [60, 0], [60, 40], [40, 40]]  # noqa: N806
+    static, pl, routing = BoardSpec(parts=parts() + extra, tracks=copper).build()
+    # ISO a boundary part of DIG alone, and ISO in no partition: the net is foreign to ANA both times
+    for boundary in (["ISO"], []):
+        digital = entry(id="DIG", kind="digital", components=["D9"], boundary_components=boundary,
+                        ground_policy="solid_partitioned", region_mm=DIG_RIGHT)  # fmt: skip
+        intent = {"partitions": [analog(), digital]}
+        vs, _ = lint(copper, intent, extra)
+        assert [v.discriminator for v in vs if "ANA" in v.extra["partitions"]] == []  # PART-CROSS leaves it
+        ctx = RuleContext("PART-AD", 1.0, {}, facts=facts_of(static, kinds=KINDS))
+        ctx.copper = CopperModel(static, pl, routing)
+        hit = [
+            v
+            for v in PartAd().violations(static, pl, routing, intent, ctx)
+            if v.discriminator == "net:SPI:ANA"
+        ]
+        assert [v.extra["routed"] for v in hit] == [True]
+
+
 def test_touching_or_running_along_the_outline() -> None:
     ring = [Ring(Polygon(np.array([[0, 0], [nm(20), 0], [nm(20), nm(40)], [0, nm(40)]], dtype=np.int64)))]
 

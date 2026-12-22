@@ -239,6 +239,23 @@ def test_net_in_routed_copy_follows_the_copper() -> None:
     assert moved.soft == 0.0
 
 
+@pytest.mark.parametrize(
+    ("boundary_of", "fires"),
+    [
+        (("DIG",), True),  # isolator listed on the digital side only: the net is foreign to the analog square
+        (("ANA",), False),  # the analog partition's own boundary part: the net is local to it
+        (("ANA", "DIG"), False),
+    ],
+)
+def test_only_own_boundary_parts_make_a_net_local(boundary_of: tuple[str, ...], fires: bool) -> None:
+    from part_ad_support import isolator_board
+
+    static, pl, intent = isolator_board(boundary_of)
+    nets = by_kind(run(RULE, static, pl, intent=intent)[0], "net:")
+    got = [(v.measured, v.nets, v.discriminator) for v in nets]
+    assert got == ([(10 * MM, ("SPI",), "net:SPI:ANA")] if fires else [])
+
+
 def boundary_board(x_nm: int) -> tuple[BoardStatic, Placement, dict[str, Any]]:
     parts = [
         Part("A1", [("1", 0, 0, "A")], at=(5 * MM, 5 * MM)),

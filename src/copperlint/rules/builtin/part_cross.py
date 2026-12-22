@@ -38,9 +38,11 @@ nets) that have copper; a partly routed net is judged by the copper it has:
   are not judged.
 
 PART-AD's foreign nets are left out (PART-AD reports their length inside the region), so no defect is reported
-twice. Where two partitions share an outline (they meet within 0.01 mm), a crossing there is one crossing of a
-net both judge: it is in a window when it is in a window of either, and it is reported once under both ids
-(``ANA+DIG``). Findings, one per (outline, net, check), the outline being a partition's own or one it shares:
+twice. Only a partition's own members and boundary parts make a net local to it, so a digital net that ends at
+a boundary part of the digital partition alone is foreign to the analog one and PART-AD's there. Where two
+partitions share an outline (they meet within 0.01 mm), a crossing there is one crossing of a net both judge:
+it is in a window when it is in a window of either, and it is reported once under both ids (``ANA+DIG``).
+Findings, one per (outline, net, check), the outline being a partition's own or one it shares:
 
 * ``outside``: crossings outside every window; any is a finding, cost = the count;
 * ``window``: crossings in the windows above ``max_crossings``; cost = count - limit;
@@ -481,7 +483,7 @@ def _names(pids: Sequence[str]) -> str:
 class PartCross(RoutingOnly):
     id = RULE_ID
     tier: Tier = "SOFT"
-    version = 1
+    version = 2
     default_priority: Priority | None = Priority.P1
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset({"tracks"})
