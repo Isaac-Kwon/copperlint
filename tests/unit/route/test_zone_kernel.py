@@ -232,7 +232,8 @@ def column_section(mode: int, nx: int, ny: int, nl: int, rows: range) -> list[in
 def test_a_closed_wall_is_relaxed_at_once_and_a_capped_walled_search_is_relaxed(kernel: Kernel) -> None:
     """No way round: the flood under the walls finds none, so the relaxed search runs alone (the units of
     cost mode). A way round the walled search cannot find within its per-search cap: relaxed too, after the
-    cap. Either way the connection routes and is counted."""
+    cap. Either way the connection routes and is counted. The two share the cap: the walled search gets half
+    of it and the relaxed one the rest, so a connection never spends more than the cap."""
     nx, ny = 200, 200
     net = [(ny // 2 * nx + 5, ny // 2 * nx + nx - 6)]
     args = board(nx, ny, 2, net)
@@ -241,13 +242,17 @@ def test_a_closed_wall_is_relaxed_at_once_and_a_capped_walled_search_is_relaxed(
     assert closed is not None and cost is not None
     assert (key_of(closed)[1][0], closed[15], conns(closed)[0][0]) == (0, 1, ROUTED)
     assert closed[2] == cost[2], "no walled search before the relaxed one"
-    cap = 20_000
+    cap = 30_000
     capped = board(nx, ny, 1, net, [*PARAMS[:9], cap, *PARAMS[10:]])
     gap = call(kernel, capped, column_section(2, nx, ny, 1, range(1, ny)))
     priced = call(kernel, capped, column_section(1, nx, ny, 1, range(1, ny)))
     assert gap is not None and priced is not None
     assert (key_of(gap)[1][0], gap[15]) == (0, 1)
-    assert gap[2] == cap + priced[2], "the capped walled search, then the relaxed one"
+    assert gap[2] == cap // 2 + priced[2], "the walled search capped at half, then the relaxed one"
+    tight = board(nx, ny, 1, net, [*PARAMS[:9], 20_000, *PARAMS[10:]])
+    short = call(kernel, tight, column_section(2, nx, ny, 1, range(1, ny)))
+    assert short is not None and priced[2] > 20_000 // 2
+    assert (key_of(short)[1][0], short[2]) == (1, 20_000), "the relaxed search needs more than is left"
 
 
 def test_python_and_native_agree_on_the_cases() -> None:
@@ -644,12 +649,26 @@ def test_cells_on_the_outline_join_the_runs_on_one_side(kernel: Kernel) -> None:
 
 @pytest.mark.parametrize("kernel", KERNELS)
 def test_a_run_shorter_than_the_fold_between_two_places_is_no_excursion(kernel: Kernel) -> None:
-    # each inside run is one orthogonal move of 100 um between two places
-    short = call(kernel, row_only(), crossed(cross_section([(100_001, [(17, 1)])])))
-    long = call(kernel, row_only(), crossed(cross_section([(100_000, [(17, 1)])])))
+    # row 2 of a 9 x 5 grid: out at x = 0..1, in at 2..3, on the outline at 4, in at 5..6, out at 7..8; each
+    # run is one orthogonal move of 100 um
+    args = row_only(9)
+    args[9][:, 1] = [18, 26]
+    split = [(20, 2), (23, 2)]
+    zones = zone_section(2, split, split, CROSSED, [[0, 0, 0, 1, 0]])
+    short = call(kernel, args, [*zones, *cross_section([(100_001, [(22, 1)])])])
+    long = call(kernel, args, [*zones, *cross_section([(100_000, [(22, 1)])])])
     assert short is not None and long is not None
-    assert key_of(short)[1][3] == 0, "both inside runs fold: the copper only touched the outline"
+    assert key_of(short)[1][3] == 0, "every run folds: the copper only touched the outline"
     assert key_of(long)[1][3] == 2 * 65536, "a run as long as the fold length is an excursion"
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_a_place_next_to_a_path_end_shorter_than_the_fold_is_not_counted(kernel: Kernel) -> None:
+    """The path's first and last runs (x = 0 and x = 6, no move) are shorter than any fold: the rule may
+    read that copper with a branch that leaves there, so the kernel leaves the two places out."""
+    w = call(kernel, row_only(), crossed(cross_section([(1, [(17, 1)])])))
+    assert w is not None
+    assert key_of(w)[1][3] == 0
 
 
 @pytest.mark.parametrize("kernel", KERNELS)

@@ -96,6 +96,7 @@ from copperlint.solver.route.maze import (
     ZoneCells,
     ZoneQ,
     search,
+    window_maps,
 )
 from copperlint.solver.route.obstacles import TT, TV, VT, VV
 
@@ -664,6 +665,10 @@ def _route(
     warm, force, zones, yields, refs = parsed
 
     orth, diag, bend45, bend90, via, pres0, growth, hist_add = (int(v) for v in params[:8])
+    if zones is not None:
+        walled = [(int(net_meta[i, 0]), nzs.wall_gate) for i, nzs in enumerate(zones.nets)]
+        cells = window_maps(zones.cells, len(zones.zone), walled, blk, nk, nx, ny, orth, diag)
+        zones = replace(zones, cells=cells)
     iterations, exp_search, exp_total, mode, hist_cap, pres_cap, drop_limit = (int(v) for v in params[8:15])
     window, rounds = int(params[15]) & 0xFFFFFFFF, int(params[15]) >> 32
     lns_on = int(params[20]) == 1
@@ -903,6 +908,40 @@ def _route(
     elif mode == 0:
         # with NET_YIELD: the smallest overused count so far and the iterations since it
         least, stall = -1, 0
+        # with ZONES, selective rip-up (``keeps``): per net the search count at its last search (0: none yet)
+        # and whether it had given way then; per search that freed cells, its count and their box
+        selective = zones is not None
+        searches = 0
+        searched_at = [0] * n_nets
+        lifted_at = [False] * n_nets
+        freed: list[tuple[int, tuple[int, int, int, int]]] = []
+
+        def keeps(net: int) -> bool:
+            """The net keeps its route without a search (the kernel's ``Router::keeps``): searched before,
+            every connection routed, not given way since, no cell of its centre lines under another net's
+            halo now, and no later search freed a cell inside the union of its connections' search boxes."""
+            mine = prints[net]
+            if mine is None or not searched_at[net] or (net in lifted) != lifted_at[net]:
+                return False
+            if any(found.status != ROUTED for _pin, found in results[net]):
+                return False
+            boxes = [found.bounds for _pin, found in results[net]]
+            if boxes:
+                a = (
+                    min(b[0] for b in boxes),
+                    max(b[1] for b in boxes),
+                    min(b[2] for b in boxes),
+                    max(b[3] for b in boxes),
+                )
+                for when, b in reversed(freed):
+                    if when <= searched_at[net]:
+                        break
+                    if b[0] <= a[1] and a[0] <= b[1] and b[2] <= a[3] and a[2] <= b[3]:
+                        return False
+            cells, stamp = mine
+            others = occ[cells].astype(np.int64) - np.isin(cells, stamp, assume_unique=True)  # pyright: ignore[reportUnknownMemberType]
+            return not bool((others > 0).any())
+
         for it in range(1, iterations + 1):
             iterations_run = it
             stopped = False
@@ -910,10 +949,13 @@ def _route(
                 if stop_negotiate and stage.exhausted():
                     stopped = True
                     break
+                if selective and keeps(net):
+                    continue
                 old = prints[net]
                 if old is not None:
                     occ[old[1]] -= 1
                 before = results[net]
+                searches += 1
                 results[net] = route_net(net, False)
                 if (
                     stop_negotiate
@@ -927,6 +969,14 @@ def _route(
                     stopped = True
                     break
                 fresh = footprint(net, results[net])
+                if selective:
+                    if old is not None:
+                        gone = np.setdiff1d(old[1], fresh[1], assume_unique=True) % n  # pyright: ignore[reportUnknownMemberType]
+                        if gone.size:
+                            gx, gy = gone % nx, gone // nx
+                            box = (int(gx.min()), int(gx.max()), int(gy.min()), int(gy.max()))
+                            freed.append((searches, box))
+                    searched_at[net], lifted_at[net] = searches, net in lifted
                 prints[net] = fresh
                 occ[fresh[1]] += 1
             over: set[int] = set()
@@ -1166,8 +1216,10 @@ def _crossings(zones: _Zones, zi: int, path: Sequence[int], nx: int, n: int, ort
     from inside to outside, or the cells on the outline between them. A run between two places whose length
     (its moves, in nm) is below the zone's fold length is no excursion: its two places are one. A place is a
     crossing when the runs on its two sides lie on different sides, and it is not counted when a cell of it,
-    of a folded run in it, or next to it lies in the zone's window cells. Vias leave the cell; a move on a
-    layer without the zone starts the path anew after it."""
+    of a folded run in it, or next to it lies in the zone's window cells, or when the run on one of its sides
+    is the first or last run of the stretch and shorter than the fold length (that run may go on in another
+    path of the net, or past a via, as copper the crossing rule joins and folds). Vias leave the cell; a move
+    on a layer without the zone starts the path anew after it."""
     z = zones.cells
     bit = 1 << zi
     fold = zones.fold[zi] if zones.fold else 0
@@ -1185,22 +1237,26 @@ def _crossings(zones: _Zones, zi: int, path: Sequence[int], nx: int, n: int, ort
     def win(c: int) -> int:
         return 1 if z.zwin[c] & bit else 0
 
+    def short(length: int) -> bool:
+        x = f10([length], z.pitch)
+        return x is not None and x < fold
+
     def close() -> int:
         found = 0
-        g_open, g_from, g_win, side = False, 0, 0, 0
+        g_open, g_from, g_win, side, from_short = False, 0, 0, 0, False
         m = len(tokens)
         for k, (is_run, t_side, length, t_win) in enumerate(tokens):
             if is_run:
-                if 0 < k < m - 1:
-                    x = f10([length], z.pitch)
-                    if x is not None and x < fold:
-                        g_win |= t_win
-                        continue
+                end = k == 0 or k == m - 1
+                if not end and short(length):
+                    g_win |= t_win
+                    continue
+                end_short = end and short(length)
                 if g_open:
-                    if g_from and g_from != t_side and not g_win:
+                    if g_from and g_from != t_side and not g_win and not from_short and not end_short:
                         found += 1
                     g_open = False
-                side = t_side
+                side, from_short = t_side, end_short
             elif g_open:
                 g_win |= t_win
             else:

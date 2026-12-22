@@ -24,6 +24,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final
 
+import numpy as np
+
 from copperlint import _native
 from copperlint.solver.route.grid import DIRS, NO_DIR
 from copperlint.solver.route.key import f12
@@ -91,7 +93,8 @@ class Space:
 @dataclass(frozen=True, slots=True)
 class ZoneCells:
     """The cells of the kernel's ``ZONES`` section: per cell the zone bits of the interiors, gate bands and
-    windows, per layer the zones on it, the F12 multiplier and the grid pitch (nm)."""
+    windows, per layer the zones on it, the F12 multiplier and the grid pitch (nm); and the window maps of
+    ``window_maps`` (empty until it ran)."""
 
     zin: list[int]
     zgate: list[int]
@@ -99,6 +102,116 @@ class ZoneCells:
     lmask: list[int]
     mult: int
     pitch: int
+    portal: tuple[tuple[int, ...], ...] = ()
+    """Per zone its portal cells, ascending (empty: no window map)."""
+    dist: tuple[tuple[tuple[Sequence[int], ...], ...], ...] = ()
+    """Per zone and class ``(inside, outside)``: per cell the distance from the nearest portal cell over the
+    interior cells outside the gate band, and over the cells outside the interior (empty: no window map)."""
+    closed: tuple[int, ...] = ()
+    """Per class and layer (``k * nl + l``) the one value every cell of the layer holds when it is not 0, else
+    -1 (the layer is open)."""
+
+
+UNREACHED: Final = (1 << 63) - 1
+"""A cell of a window map that no path from a portal reaches (the kernel's ``i64::MAX``)."""
+
+
+def window_maps(
+    cells: ZoneCells,
+    nz: int,
+    walled: Sequence[tuple[int, int]],
+    blk: Any,
+    nk: int,
+    nx: int,
+    ny: int,
+    orth: int,
+    diag: int,
+) -> ZoneCells:
+    """The window maps of the kernel's ``window_maps``. ``walled``: per net ``(class, wall_gate mask)``. Per
+    zone some net is walled on at its gate: its portal cells (interior cells with an 8-neighbour in the grid
+    outside the interior, not in the gate band); per such zone and class of a net walled on it, the distance
+    from the portals over the interior cells outside the gate band and over the cells outside the interior
+    (``portal_distance``), through the cells some layer of the class does not close to every net (``BLOCKED``
+    of ``obstacles``, ``0xFFFF_FFFF``); per class and layer whether the layer is closed (``blk`` of shape
+    ``(nk, nl, ny, nx)``). Only when ``orth <= diag <= 2 * orth`` and the zone has a portal."""
+    if not 0 <= orth <= diag <= 2 * orth:
+        return cells
+    n = nx * ny
+    grid = np.asarray(blk).reshape(nk, -1, n)
+    portal: list[tuple[int, ...]] = [()] * nz
+    dist: list[tuple[tuple[Sequence[int], ...], ...]] = [()] * nz
+    zin, zgate = cells.zin, cells.zgate
+    free: dict[int, list[bool]] = {}
+    mask = 0
+    for _k, m in walled:
+        mask |= m
+    for zi in range(nz):
+        bit = 1 << zi
+        if not mask >> zi & 1:
+            continue
+        found: list[int] = []
+        for c in range(n):
+            if not zin[c] & bit or zgate[c] & bit:
+                continue
+            y, x = divmod(c, nx)
+            if any(
+                0 <= x + dx < nx and 0 <= y + dy < ny and not zin[(y + dy) * nx + x + dx] & bit
+                for dx, dy in DIRS
+            ):
+                found.append(c)
+        if not found:
+            continue
+        maps: list[tuple[Sequence[int], ...]] = [()] * nk
+        for k, m in walled:
+            if not m & bit or maps[k]:
+                continue
+            if k not in free:
+                free[k] = (grid[k] != 0xFFFF_FFFF).any(axis=0).tolist()
+            ok = free[k]
+            inner = [ok[c] and bool(zin[c] & bit) and not zgate[c] & bit for c in range(n)]
+            outer = [ok[c] and not zin[c] & bit for c in range(n)]
+            maps[k] = (
+                portal_distance(nx, ny, found, orth, diag, inner),
+                portal_distance(nx, ny, found, orth, diag, outer),
+            )
+        portal[zi] = tuple(found)
+        dist[zi] = tuple(maps)
+    if not any(portal):
+        return cells
+    flat = grid.reshape(-1, n)
+    closed = tuple(int(row[0]) if int(row[0]) != 0 and bool((row == row[0]).all()) else -1 for row in flat)
+    return replace(cells, portal=tuple(portal), dist=tuple(dist), closed=closed)
+
+
+def portal_distance(
+    nx: int, ny: int, sources: Sequence[int], orth: int, diag: int, region: Sequence[bool]
+) -> list[int]:
+    """Per cell the distance in ``orth`` / ``diag`` steps (8-neighbour moves between cells of ``region``, no
+    other obstacle) from the nearest cell of ``sources`` (Dijkstra, the kernel's ``portal_distance``):
+    ``UNREACHED`` for a cell no such path reaches and for every cell outside the region (sources are 0)."""
+    d = [UNREACHED] * (nx * ny)
+    heap: list[tuple[int, int]] = []
+    for c in sources:
+        d[c] = 0
+        heap.append((0, c))
+    heapq.heapify(heap)
+    while heap:
+        g, c = heapq.heappop(heap)
+        if g > d[c]:
+            continue
+        y, x = divmod(c, nx)
+        for dx, dy in DIRS:
+            ax, ay = x + dx, y + dy
+            if not (0 <= ax < nx and 0 <= ay < ny):
+                continue
+            c2 = ay * nx + ax
+            if not region[c2]:
+                continue
+            g2 = g + (diag if dx and dy else orth)
+            if g2 < d[c2]:
+                d[c2] = g2
+                heapq.heappush(heap, (g2, c2))
+    return d
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,6 +319,8 @@ class Found:
     used: int
     near_path: tuple[int, ...] = ()
     """States from a source to ``nearest`` when not routed, else empty."""
+    bounds: tuple[int, int, int, int] = (0, 0, 0, 0)
+    """The cells ``(x0, x1, y0, y1)`` the search that gave this result was kept in."""
 
 
 def search(
@@ -229,21 +344,27 @@ def search(
     no path the margin doubles, up to the board. Expansions add up over the tries. ``zone``: the net's zones.
     A net with walls takes one more search on the whole board with its walls as prices, with the units left,
     when ``reach`` is false (``Reach`` found no target with the walls closed: the walled search is skipped),
-    when the walled search finds no path, or when it ends on the per-search cap while the stage has units
-    left. ``refs``: what the net pays over gaps of its reference plane and at its layer changes."""
+    when the walled search finds no path, or when it ends on its cap while the stage has units left. The
+    walled search (all its windows) may take half of ``exp_search`` and the relaxed retry what is left of it,
+    so one connection never takes more than ``exp_search``. ``refs``: what the net pays over gaps of its
+    reference plane and at its layer changes."""
     if zone is None or not zone.has_walls():
         return _windows(sp, k, owner, sources, targets, pour_mask, via_block, legal, budget, zone, refs)
+    cap = sp.exp_search
     used = 0
     if reach:
-        found = _windows(sp, k, owner, sources, targets, pour_mask, via_block, legal, budget, zone, refs)
+        found = _windows(
+            sp, k, owner, sources, targets, pour_mask, via_block, legal, budget, zone, refs, max(cap, 0) // 2
+        )
         capped = found.status == BUDGET and (budget < 0 or found.used < budget)  # the cap, not the stage
         if found.status != NO_PATH and not capped:
             return found
         used = found.used
     left = budget if budget < 0 else max(budget - used, 0)
     full = (0, sp.nx - 1, 0, sp.ny - 1)
+    relaxed = zone.relaxed()
     again = _search(
-        sp, k, owner, sources, targets, pour_mask, via_block, legal, left, full, zone.relaxed(), refs
+        sp, k, owner, sources, targets, pour_mask, via_block, legal, left, full, relaxed, refs, cap - used
     )
     return replace(again, used=again.used + used)
 
@@ -323,14 +444,21 @@ def _windows(
     budget: int,
     zone: ZoneQ | None,
     refs: RefQ | None = None,
+    shared: int | None = None,
 ) -> Found:
-    """``search`` without the relaxed retry."""
+    """``search`` without the relaxed retry. ``shared``: a cap the windows take together (default: each
+    window ``exp_search`` of its own)."""
     nx, ny = sp.nx, sp.ny
     n = nx * ny
     full = (0, nx - 1, 0, ny - 1)
     if sp.window <= 0 or pour_mask != 0 or not targets or not sources:
-        return _search(sp, k, owner, sources, targets, pour_mask, via_block, legal, budget, full, zone, refs)
+        return _search(
+            sp, k, owner, sources, targets, pour_mask, via_block, legal, budget, full, zone, refs, shared
+        )
     cells = [s % n for s in (*sources, *targets)]
+    if zone is not None:  # a connection that crosses only at a portal searches windows that hold the portals
+        for zi in _forced_zones(zone, k, owner, sources, targets, n, sp.nl):
+            cells += zone.cells.portal[zi]
     bx0, bx1 = min(c % nx for c in cells), max(c % nx for c in cells)
     by0, by1 = min(c // nx for c in cells), max(c // nx for c in cells)
     margin = sp.window
@@ -343,11 +471,64 @@ def _windows(
             min(by1 + margin, ny - 1),
         )
         left = budget if budget < 0 else max(budget - used, 0)
-        found = _search(sp, k, owner, sources, targets, pour_mask, via_block, legal, left, bounds, zone, refs)
+        cap = None if shared is None else shared - used
+        found = _search(
+            sp, k, owner, sources, targets, pour_mask, via_block, legal, left, bounds, zone, refs, cap
+        )
         used += found.used
         if found.status != NO_PATH or bounds == full:
             return replace(found, used=used)
         margin = min(margin * 2, 1 << 30)
+
+
+def _forced_zones(
+    zone: ZoneQ, k: int, owner: int, sources: Mapping[int, int], targets: Mapping[int, int], n: int, nl: int
+) -> list[int]:
+    """The zones whose gate wall sends one search through a portal (the kernel's ``forced_zones``): the net
+    is walled on the zone's gate band, the zone has a window map, every grid layer off the zone is closed to
+    the net, all targets lie on one side, and no source, target or own access state lies on a gate cell.
+    Ascending."""
+    z = zone.cells
+    out: list[int] = []
+    for zi in range(len(z.dist)):
+        bit = 1 << zi
+        if not zone.wall_gate & bit or not z.dist[zi] or not z.dist[zi][k] or owner == 0xFFFF_FFFF:
+            continue
+        if any(not z.lmask[li] & bit and z.closed[k * nl + li] in (-1, owner) for li in range(nl)):
+            continue
+        if len({bool(z.zin[t % n] & bit) for t in targets}) != 1:
+            continue
+        if any(z.zgate[s % n] & bit for s in (*targets, *sources, *zone.exempt)):
+            continue
+        out.append(zi)
+    return out
+
+
+def _window_terms(
+    zone: ZoneQ,
+    k: int,
+    owner: int,
+    sources: Mapping[int, int],
+    targets: Mapping[int, int],
+    n: int,
+    nl: int,
+) -> list[tuple[int, bool, int, Sequence[int], Sequence[int]]]:
+    """``(bit, targets inside, e, near, far)`` per zone of ``_forced_zones`` (the kernel's ``window_terms``):
+    ``near`` is the window map of the targets' side, ``far`` the other one, ``e`` the least ``near`` of a
+    target. A path crosses the outline only at portals, so it costs at least ``far + e`` from the other side
+    and ``e - near`` from the targets' side; with moves that cost at least their step the maximum with the
+    box distance is admissible and consistent. A zone with no target reached from its portals gives none."""
+    z = zone.cells
+    out: list[tuple[int, bool, int, Sequence[int], Sequence[int]]] = []
+    first = next(iter(targets))
+    for zi in _forced_zones(zone, k, owner, sources, targets, n, nl):
+        bit = 1 << zi
+        inside = bool(z.zin[first % n] & bit)
+        near, far = z.dist[zi][k] if inside else z.dist[zi][k][::-1]
+        e = min(near[t % n] for t in targets)
+        if e != UNREACHED:
+            out.append((bit, inside, e, near, far))
+    return out
 
 
 def _search(
@@ -363,8 +544,10 @@ def _search(
     bounds: tuple[int, int, int, int],
     zone: ZoneQ | None = None,
     refs: RefQ | None = None,
+    cap: int | None = None,
 ) -> Found:
-    """``search`` inside the cells ``bounds = (x0, x1, y0, y1)``, ends included."""
+    """``search`` inside the cells ``bounds = (x0, x1, y0, y1)``, ends included, at most ``cap`` expansions
+    (default ``exp_search``)."""
     wx0, wx1, wy0, wy1 = bounds
     nx, ny, nl = sp.nx, sp.ny, sp.nl
     n = nx * ny
@@ -372,7 +555,8 @@ def _search(
     blk, via_ok, occ, hist, mult = sp.blk, sp.via_ok, sp.occ, sp.hist, sp.layer_mult
     pres, orth, diag = sp.pres, sp.orth, sp.diag
     drop = pour_mask != 0
-    limit = sp.exp_search if budget < 0 else min(sp.exp_search, budget)
+    cap = sp.exp_search if cap is None else cap
+    limit = cap if budget < 0 else min(cap, budget)
     blk_k = k * nl * n
     occ_k = k * (nl + 1) * n
     via_k = k * n
@@ -382,14 +566,30 @@ def _search(
         x0, x1 = min(c % nx for c in cells), max(c % nx for c in cells)
         y0, y1 = min(c // nx for c in cells), max(c // nx for c in cells)
 
-    def h_of(s: int) -> int:
-        if drop:
-            return 0 if pour_mask >> (s // n) & 1 else sp.via
-        y, x = divmod(s % n, nx)
+    def to_box(c: int) -> int:
+        y, x = divmod(c, nx)
         dx = x0 - x if x < x0 else (x - x1 if x > x1 else 0)
         dy = y0 - y if y < y0 else (y - y1 if y > y1 else 0)
         lo, hi = (dx, dy) if dx < dy else (dy, dx)
         return orth * (hi - lo) + diag * lo
+
+    wins = []
+    if not drop and targets and zone is not None:
+        wins = _window_terms(zone, k, owner, sources, targets, n, nl)
+    zin = zone.cells.zin if zone is not None else []
+
+    def h_of(s: int) -> int:
+        if drop:
+            return 0 if pour_mask >> (s // n) & 1 else sp.via
+        c = s % n
+        h = to_box(c)
+        for bit, inside, e, near, far in wins:
+            if bool(zin[c] & bit) != inside:
+                if far[c] != UNREACHED:
+                    h = max(h, far[c] + e)
+            elif near[c] < e:
+                h = max(h, e - near[c])
+        return h
 
     best: dict[int, int] = {}
     parent: dict[int, int] = {}
@@ -418,19 +618,20 @@ def _search(
     while queue:
         _f, h, s, d, g = heapq.heappop(queue)
         if s >= states:
-            return Found(ROUTED, path_to((s - states) * 9 + d), -1, used)
+            return Found(ROUTED, path_to((s - states) * 9 + d), -1, used, (), bounds)
         key = s * 9 + d
         if g > best[key]:
             continue
         if used >= limit:
-            return Found(BUDGET, (), near, used, near_path(near_key))
+            return Found(BUDGET, (), near, used, near_path(near_key), bounds)
         used += 1
-        if near < 0 or h < near_h:
-            near, near_h, near_key = s, h, key
+        hb = to_box(s % n) if wins else h  # the state nearest the target box (the window terms aside)
+        if near < 0 or hb < near_h:
+            near, near_h, near_key = s, hb, key
         layer, c = divmod(s, n)
         if drop:
             if d == NO_DIR and key in parent and pour_mask >> layer & 1:
-                return Found(ROUTED, path_to(key), -1, used)
+                return Found(ROUTED, path_to(key), -1, used, (), bounds)
         elif s in targets:
             heapq.heappush(queue, (g + targets[s], 0, s + states, d, g))
         y, x = divmod(c, nx)
@@ -518,7 +719,7 @@ def _search(
                         length[key2] = length.get(key, 0)
                         h2 = h_of(s2)
                         heapq.heappush(queue, (g3 + h2, h2, s2, NO_DIR, g3))
-    return Found(NO_PATH, (), near, used, near_path(near_key))
+    return Found(NO_PATH, (), near, used, near_path(near_key), bounds)
 
 
 def route_grid(*args: Any) -> bytearray | None:
