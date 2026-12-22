@@ -1,5 +1,5 @@
 ---
-translates: 7a4fa567be0d
+translates: e013ba4166d2
 ---
 
 # 배치 후보

@@ -168,7 +168,7 @@ async function routeFully(id) {
     startPoll();
   } catch (e) {
     V.busy = false;
-    V.note = e?.code === "board_copy_failed" ? t("var.msg.unsaved", "copperlint could not copy the board as it is now in this session. Close any open dialog in KiCad and check that KiCad is still connected, then route again.") : errorText(e);
+    V.note = e?.code === "board_copy_failed" ? t("var.msg.unsaved", "copperlint could not copy the board as it is now in this session. Check that KiCad is still connected and not busy, then route again.") : errorText(e);
     renderVariants();
   }
 }

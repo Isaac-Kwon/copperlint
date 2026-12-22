@@ -1,5 +1,5 @@
 ---
-translates: 7a4fa567be0d
+translates: e013ba4166d2
 ---
 
 # Variantes de placement
@@ -45,7 +45,7 @@ Boutons d'affichage :
 - **Differences (D)** : les composants déplacés par rapport à la carte.
 
 **Route fully (R)** route le candidat choisi sur une copie pour que son image montre de vraies pistes. Le routage n'est
-qu'un aperçu : les pistes ne sont jamais appliquées à votre carte et la copie n'est pas gardée à côté d'elle.
+qu'un aperçu : les pistes ne sont jamais appliquées à votre carte et la copie n'est pas gardée à côté d'elle. La copie est faite à partir de la carte telle qu'elle est maintenant dans votre session, donc les déplacements et pistes non enregistrés comptent.
 
 ## Touches
 

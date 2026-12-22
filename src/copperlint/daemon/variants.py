@@ -40,7 +40,7 @@ from copperlint.assembling import (
 )
 from copperlint.core.model import Placement, fab_hash, intent_hash
 from copperlint.core.units import mm_to_nm, nm_to_mm
-from copperlint.daemon.errors import ServiceError
+from copperlint.daemon.errors import CODES, ServiceError
 from copperlint.daemon.session_locks import answer_lock
 from copperlint.intent.assembly import edits
 from copperlint.intent.variants import model as vm
@@ -831,10 +831,12 @@ class VariantService:
         moves = {m["id"]: vm.move_pose(m) for m in v["moves"]}
         snap = self.s.assembly_snapshot()
         if self.asm._running():  # pyright: ignore[reportPrivateUsage]
-            raise ServiceError("assembly_busy", "another assembly job is running on this session")
+            raise self.asm._busy()  # pyright: ignore[reportPrivateUsage]
         source, why, code = self._source_text()
         if source is None:
-            raise ServiceError("board_copy_failed", why, details={"cause": code})
+            raise ServiceError(
+                "board_copy_failed", why, retryable=CODES.get(code, (False, 0))[0], details={"cause": code}
+            )
 
         def body(job: Any) -> tuple[str, JsonDict]:
             try:
@@ -843,7 +845,9 @@ class VariantService:
                     seed=int(v["seed"]), source_text=source,
                 )  # fmt: skip
             except (PreviewError, PipelineError, OSError, ValueError) as exc:
-                raise ServiceError("route_failed", _route_note(exc)) from exc
+                raise ServiceError(
+                    "route_failed", _route_note(exc), details={"reason": _reason(exc)}
+                ) from exc
             cp = coarse_preview(
                 snap.static, snap.placement, snap.routing, snap.intent, snap.fab, snap.facts, moves
             )
@@ -1035,6 +1039,14 @@ def _route_note(exc: Exception) -> str:
     if isinstance(exc, OSError):
         return "the full route failed: a scratch file could not be written"
     return "the full route failed: the board copy could not be read"
+
+
+_PATH_RE: Final = re.compile(r"(?:[A-Za-z]:)?[\\/][^\s'\"]*|\b[\w.-]+[\\/][^\s'\"]*")
+
+
+def _reason(exc: Exception) -> str:
+    """The original reason for a failed full route, with file paths removed and cut short."""
+    return _PATH_RE.sub("<path>", str(exc))[:300]
 
 
 def _failed_info(r: RunResult) -> JsonDict:
