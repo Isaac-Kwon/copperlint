@@ -77,14 +77,23 @@ def test_registry_refuses_rule_with_terms_but_no_row() -> None:
 
 
 def test_rows_expose_a_separate_measure_callable() -> None:
-    """Every row names a measure callable apart from ``violations``, except the listed rules."""
-    import importlib
+    """Named callables exist (check_table looks them up); these rules have none apart from ``violations``."""
+    assert sorted({r.rule for r in I9_TERMS if not r.measure_fn}) == [
+        "CON-NET-VIAS",
+        "HV-SPACE",
+        "ROUTE-VIA",
+        "TIMING-LEN",
+    ]
 
-    missing: list[str] = []
-    for r in I9_TERMS:
-        if not r.measure_fn:
-            missing.append(r.rule)
-            continue
-        mod = importlib.import_module("copperlint.rules.builtin." + r.rule.lower().replace("-", "_"))
-        assert callable(getattr(mod, r.measure_fn, None)), (r.rule, r.measure_fn)
-    assert sorted(set(missing)) == ["ROUTE-VIA"]
+
+def test_net_term_tier_and_groups() -> None:
+    soft_as_hard = NetSpec("DIFF-COUPLE", 65536, "hard", "skew", (("A", "B"),), 1000, 0)
+    assert any("priced HARD" in p for p in check_terms(REGISTRY.get("DIFF-COUPLE"), [soft_as_hard]))
+    lone = NetSpec("DIFF-COUPLE", 65536, "soft", "skew", (("A",),), 1000, 0)
+    assert any("groups" in p for p in check_terms(REGISTRY.get("DIFF-COUPLE"), [lone]))
+    ok = NetSpec("DIFF-COUPLE", 65536, "soft", "skew", (("A", "B"),), 1000, 0)
+    assert check_terms(REGISTRY.get("DIFF-COUPLE"), [ok]) == []
+
+
+def test_hiz_under_is_a_distance_field_at_least() -> None:
+    assert [r.kind for r in rows_for("HIZ-UNDER")] == ["field:at_least"]

@@ -3,6 +3,10 @@
 Pure and deterministic: ints only, one floor division per formula at its end. A term built from a lint rule
 steers only the quantity that rule reports; nothing here reads or writes a report.
 
+TODO (integrator): f1..f3 duplicate the R2-1 key formulas (``key.py``) with different domain rules
+(clamps here, bounds and None there); call one definition. Rust F6a has a negative numerator under budget: use
+``div_euclid``.
+
 TODO (integrator): ``plan.py`` builds ``aux`` sections from the terms of ``CopperShapingRule`` rules, skipping
 rules switched off in an intent routing entry's ``terms``.
 """
