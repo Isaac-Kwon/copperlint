@@ -1265,7 +1265,11 @@
             "grid_pitch_mm": {"type": "number", "minimum": 0.05},
             "via_cost": {"type": "integer", "exclusiveMinimum": 0},
             "iterations": {"type": "integer", "minimum": 1, "maximum": 200},
-            "budget": {"type": "integer", "minimum": 0}
+            "budget": {"type": "integer", "minimum": 0},
+            "zone_mode": {"description": "Keep nets out of the zones they do not belong to: `off` (default, nothing changes), `cost` (a search price for every net inside a zone it is foreign to, or crossing a partition boundary outside a window) or `wall` (a closed wall wherever a path exists, priced where none does). The zones are the approved analog / digital `partitions` (PART-AD's region, crossing windows from the boundary components and the `ground_domains` bridge parts) and the bodies of converters, references and analog boundary parts (AN-DIG-UNDER).", "enum": ["off", "cost", "wall"]},
+            "zone_wall_min_speed": {"description": "With `zone_mode: wall`, foreign nets of a speed rank below this (0 quiet, 1 slow, 2 medium, 3 fast) get a price instead of a wall; 0 (default) walls every foreign net.", "type": "integer", "minimum": 0, "maximum": 3},
+            "yield_by_speed": {"description": "Which net gives way in a conflict the zones leave: `analog_first` (default: analog, reference and hi-Z nets never yield, digital nets do, the slower one more), `faster`, `slower`, or `off`.", "enum": ["analog_first", "faster", "slower", "off"]},
+            "zone_mult": {"description": "Price of one cell step into a priced zone cell, in thousandths of a base step; default 8000 (heuristic).", "type": "integer", "minimum": 0, "maximum": 16777216}
           }
         }
       }

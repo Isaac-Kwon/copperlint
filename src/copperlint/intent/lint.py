@@ -20,6 +20,8 @@ Checks, by code:
 * ``net_signals`` entries: ``signal-basis-missing``, ``signal-basis-orphan``, ``signal-cite-missing``,
   ``signal-victim-guess`` (errors: a proposal with one is refused), ``signal-class-conflict`` (warning: a
   record that contradicts the net's class kind)
+* ``routing`` zone params: ``zone-param`` (error: a zone field outside its values), ``zone-no-partition``
+  (warning: zones asked for and no approved analog / digital partition to build them from)
 * ``constraints`` entries: see ``constraint_lint`` (``constraint-field``, ``primitive-duplicates-rule``,
   ``primitive-redundant``; names and pins are checked with the other sections)
 * citations and bound parts: see ``citation_lint`` (``citation-missing``, ``citation-unverified``,
@@ -62,6 +64,7 @@ from copperlint.intent.entries import (
 )
 from copperlint.intent.evidence import CitationCheck, stale_parts
 from copperlint.intent.patterns.model import pattern_findings
+from copperlint.intent.zone_params import read_zone_params
 from copperlint.rules.allowance import basis_missing
 from copperlint.rules.base import Rule
 from copperlint.rules.builtin._signal import FIELDS as SIGNAL_FIELDS
@@ -565,6 +568,7 @@ class _Checker:
         self.diff_pairs()
         self.net_classes()
         self.net_signals()
+        self.routing_zones()
         self.current_paths()
         self.ground_domains()
         self.keepouts()
@@ -800,6 +804,31 @@ class _Checker:
                             f"says {quiet_kind[0]}",
                             e.ref,
                         )
+
+    def routing_zones(self) -> None:
+        """The zone fields of ``routing`` params hold values the router accepts, and a routing entry that
+        turns zones on has analog / digital partitions to build them from."""
+        has_partition = any(
+            e.kind == "partitions"
+            and e.entry.get("kind") in ("analog", "digital")
+            and e.entry.get("status") == "approved"
+            for e in self.entries
+        )
+        for e in self.entries:
+            if e.kind != "routing":
+                continue
+            params = as_map(e.entry.get("params"))
+            zp, errors = read_zone_params(params)
+            for msg in errors:
+                self.add("error", "zone-param", f"{e.path}.params", msg, e.ref)
+            if zp.mode != "off" and not has_partition:
+                self.add(
+                    "warning",
+                    "zone-no-partition",
+                    f"{e.path}.params.zone_mode",
+                    f"zone_mode is {zp.mode} but no approved analog or digital partition exists",
+                    e.ref,
+                )
 
     def ground_domains(self) -> None:
         """A net belongs to one domain; a bridge part touches two of the entry's domains."""

@@ -1,0 +1,680 @@
+"""Zones for the router: where a net may not go, built once per call from the intent and the placement.
+
+A zone is a set of grid cells with a layer mask. This module turns what the lint rules already measure into
+that model and nothing else, so the router's zones and the lint's findings cannot drift:
+
+* ``partition`` zones: the approved analog / digital partitions with the region PART-AD judges them by
+  (``part_ad.zone_layout``), the relation of every net to each (``own``, ``crossing``, ``foreign``, ``none``:
+  PART-AD's own foreign list and its pin test), and the crossing windows (``gnd_policy.bridge_windows``:
+  boundary components and ground-domain bridge parts, grown by ``bridge_margin_mm``).
+* ``body`` zones: the courtyards of the AN-DIG-UNDER subjects, closed to the digital nets not attached to
+  them (``an_dig_under.subjects`` / ``foreign_digital_nets``).
+
+Per zone three cell sets are computed with an integer scanline (no floats): ``interior`` (cell centre strictly
+inside the region, the reading ``Ring.contains(centre) > 0`` gives), ``gate`` (interior cells with an
+8-neighbour outside, minus the window cells; a one-cell band a diagonal cannot jump) and ``window`` (cells
+inside a boundary courtyard or within the margin of it, ``gnd_policy.Windows.contains``). Cell sets are run
+length encoded over the flat cell index ``j * nx + i``.
+
+A foreign net is walled on the interior only: the window cells outside the region stay open to it (the spec
+also names them; the kernel check reads ``interior`` and ``gate`` only, so Z-3 decides).
+
+Per (net, zone) the net gets a mask bit in one of four masks: ``wall_in`` (closed on the interior),
+``wall_gate`` (closed on the gate band), ``price_in`` / ``price_gate`` (a search price instead of a wall).
+A pair is priced instead of walled when walling it cannot work (a pad of the net lies in the walled cells, a
+crossing net's zone has no window at all), when the mode is ``cost``, or when ``zone_wall_min_speed`` says so;
+each such pair is listed in ``ZonePlan.cost_only`` and in the notes, never silently.
+
+Nothing here reads copper or writes a file: the builder returns a value; ``ZonePlan.aux_section`` is the
+``ZONES`` payload the kernel call takes (tag 4), as ints.
+
+Core purity: this module imports no KiCad, network or file-writing code. Unknowns of the rules it reads go
+to throw-away contexts and come back as notes, once, so they do not pile up in a caller's report.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from fractions import Fraction
+from typing import Any, Final, Literal
+
+import numpy as np
+from numpy.typing import NDArray
+
+from copperlint.core.geometry import pad_box_on_board
+from copperlint.core.model import BoardStatic, Placement, Polygon
+from copperlint.core.units import mm_to_nm
+from copperlint.intent.zone_params import (
+    DEFAULT_MODE,
+    DEFAULT_YIELD,
+    DEFAULT_ZONE_MULT,
+    MAX_FACTOR,
+    MODES,
+    YIELD_ORDERS,
+    ZoneParams,
+    intent_zone_params,
+    read_zone_params,
+)
+from copperlint.rules.base import RuleContext
+from copperlint.rules.builtin import _mixed as mx
+from copperlint.rules.builtin import an_dig_under as adu
+from copperlint.rules.builtin import gnd_policy as gnd
+from copperlint.rules.builtin import part_ad as pad
+from copperlint.rules.builtin._prox import facts_nets
+from copperlint.rules.builtin._soft_common import poses
+from copperlint.rules.params import resolve_params, with_overrides
+from copperlint.rules.registry import REGISTRY
+from copperlint.solver.route.grid import Grid
+
+MAX_ZONES: Final = 16
+"""At most 16 zones (heuristic, as ``MAX_CLASSES``): the kernel masks are 16 bits. Later zones are dropped
+with a note."""
+MODE_CODE: Final = {"cost": 1, "wall": 2}
+"""Mode word of the ``ZONES`` section."""
+ZONES_TAG: Final = 4
+"""Tag of the ``ZONES`` aux section (spec zone routing §8)."""
+Q16: Final = 65536
+
+Relation = Literal["own", "crossing", "foreign", "none"]
+Runs = tuple[tuple[int, int], ...]
+"""``(start, length)`` runs over the flat cell index, ascending, disjoint, ``length >= 1``."""
+
+
+# --------------------------------------------------------------------------- the plan
+
+
+@dataclass(frozen=True, slots=True)
+class Zone:
+    index: int
+    id: str
+    kind: Literal["partition", "body"]
+    layer_mask: int
+    interior: Runs
+    gate: Runs
+    window: Runs
+    cells: int
+    gate_cells: int
+    window_cells: int
+    w_q16: int
+    min_nm: int
+    """Partition zone: ``min_net_inside_mm`` in nm. Body zone: the allowance ``max_under_mm`` in nm."""
+    l0_nm: int
+    """Partition zone: the board's size constant. Body zone: ``max(allowance, 1 mm)``."""
+    limit: int
+    """Crossings allowed (PART-CROSS ``max_crossings``, 0)."""
+    subject: str = ""
+    """Partition id, or the key of the part whose body this is."""
+    partition_kind: str = ""
+    """``analog`` / ``digital`` for a partition zone."""
+
+
+@dataclass(frozen=True, slots=True)
+class NetZones:
+    """Masks of one net, bit ``z`` = zone index ``z``."""
+
+    net: str
+    wall_in: int = 0
+    wall_gate: int = 0
+    price_in: int = 0
+    price_gate: int = 0
+    mst_q16: tuple[int, ...] = ()
+    """Per zone, the PART-AD cost of the net's pad MST inside the zone (0 when none)."""
+
+
+@dataclass(frozen=True, slots=True)
+class CostOnly:
+    net: str
+    zone: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class ZonePlan:
+    """The zones of one routing call, ready to serialise."""
+
+    mode: str
+    zone_mult: int
+    zones: tuple[Zone, ...]
+    nets: tuple[NetZones, ...]
+    """One per net, in the order of the ``nets`` argument."""
+    relations: Mapping[str, Mapping[str, Relation]]
+    """Per zone id, the relation of every net the zone relates (``own`` / ``crossing`` / ``foreign`` /
+    ``none``); body zones list only their foreign nets."""
+    cost_only: tuple[CostOnly, ...]
+    notes: tuple[str, ...]
+
+    def payload(self) -> list[int]:
+        """The words of the ``ZONES`` section: ``[n_zones, mode, zone_mult, per zone ..., per net ...]``;
+        empty when there is no zone."""
+        if not self.zones:
+            return []
+        words = [len(self.zones), MODE_CODE[self.mode], self.zone_mult]
+        for z in self.zones:
+            words.append(z.layer_mask)
+            for runs in (z.interior, z.gate, z.window):
+                words.append(len(runs))
+                for start, length in runs:
+                    words += [start, length]
+            words += [z.w_q16, z.min_nm, z.l0_nm, z.limit, 0 if z.kind == "partition" else 1]
+        for nz in self.nets:
+            words += [nz.wall_in, nz.wall_gate, nz.price_in, nz.price_gate, *nz.mst_q16]
+        return words
+
+    def aux_section(self) -> list[int]:
+        """``[tag, length, *payload]``, for the end of the kernel's ``aux`` (after WARM and FORCE); empty when
+        there is no zone, so the call is as it was without zones."""
+        body = self.payload()
+        if not body:
+            return []
+        return [ZONES_TAG, len(body), *body]
+
+    def summary(self) -> dict[str, Any]:
+        """Counts for a report: JSON-able, deterministic."""
+        pairs = {"wall": 0, "price": 0}
+        for nz in self.nets:
+            pairs["wall"] += _pairs(nz.wall_in, nz.wall_gate)
+            pairs["price"] += _pairs(nz.price_in, nz.price_gate)
+        rel: dict[str, int] = {"own": 0, "crossing": 0, "foreign": 0, "none": 0}
+        for per in self.relations.values():
+            for r in per.values():
+                rel[r] += 1
+        return {
+            "mode": self.mode,
+            "zones": [
+                {
+                    "id": z.id,
+                    "kind": z.kind,
+                    "cells": z.cells,
+                    "gate_cells": z.gate_cells,
+                    "window_cells": z.window_cells,
+                    "layer_mask": z.layer_mask,
+                }
+                for z in self.zones
+            ],
+            "relations": rel,
+            "walled_pairs": pairs["wall"],
+            "priced_pairs": pairs["price"],
+            "cost_only": len(self.cost_only),
+            "notes": list(self.notes),
+        }
+
+
+def _pairs(a: int, b: int) -> int:
+    """Number of (net, zone) pairs in two masks (a pair in both counts once)."""
+    return (a | b).bit_count()
+
+
+# --------------------------------------------------------------------------- integer scanline
+
+
+def ring_spans(pts: Sequence[tuple[int, int]], grid: Grid) -> dict[int, list[tuple[int, int]]]:
+    """Per grid row, the inclusive ``(i_lo, i_hi)`` index spans of the cells whose centre is strictly inside
+    the polygon ``pts``. Exact: crossings are fractions, nothing is rounded; a centre on the outline (a
+    horizontal edge, a slanted edge, a vertex) is not inside, as with ``Ring.contains(centre) > 0``."""
+    n = len(pts)
+    if n < 3:
+        return {}
+    edges: list[tuple[int, int, int, int]] = []
+    horizontal: list[tuple[int, int, int]] = []
+    for k in range(n):
+        xa, ya = pts[k]
+        xb, yb = pts[(k + 1) % n]
+        if ya == yb:
+            if xa != xb:
+                horizontal.append((ya, min(xa, xb), max(xa, xb)))
+        else:
+            edges.append((xa, ya, xb, yb))
+    if not edges:
+        return {}
+    ymin = min(min(e[1], e[3]) for e in edges)
+    ymax = max(max(e[1], e[3]) for e in edges)
+    p, x0, y0 = grid.p, grid.x0, grid.y0
+    j_lo = max(0, -((y0 - ymin) // p))
+    j_hi = min(grid.ny - 1, (ymax - y0) // p)
+    out: dict[int, list[tuple[int, int]]] = {}
+    for j in range(j_lo, j_hi + 1):
+        y = y0 + j * p
+        cuts: list[Fraction] = []
+        for xa, ya, xb, yb in edges:
+            lo, hi = (ya, yb) if ya < yb else (yb, ya)
+            if lo <= y < hi:
+                cuts.append(Fraction(xa * (yb - ya) + (y - ya) * (xb - xa), yb - ya))
+        if len(cuts) < 2:
+            continue
+        cuts.sort()
+        spans: list[tuple[int, int]] = []
+        for a, b in zip(cuts[0::2], cuts[1::2], strict=False):
+            lo_i = (a.numerator - x0 * a.denominator) // (p * a.denominator) + 1
+            hi_i = -((x0 * b.denominator - b.numerator) // (p * b.denominator)) - 1
+            lo_i, hi_i = max(lo_i, 0), min(hi_i, grid.nx - 1)
+            if lo_i <= hi_i:
+                spans.append((lo_i, hi_i))
+        for hy, hx0, hx1 in horizontal:
+            if hy == y:
+                spans = _minus(spans, -((x0 - hx0) // p), (hx1 - x0) // p)
+        for vx, vy in pts:  # a vertex whose edges both end at this row cuts nothing but is on the outline
+            if vy == y and (vx - x0) % p == 0:
+                spans = _minus(spans, (vx - x0) // p, (vx - x0) // p)
+        if spans:
+            out[j] = spans
+    return out
+
+
+def _minus(spans: list[tuple[int, int]], lo: int, hi: int) -> list[tuple[int, int]]:
+    """``spans`` without the indices ``lo..hi``."""
+    out: list[tuple[int, int]] = []
+    for a, b in spans:
+        if b < lo or a > hi:
+            out.append((a, b))
+            continue
+        if a < lo:
+            out.append((a, lo - 1))
+        if b > hi:
+            out.append((hi + 1, b))
+    return out
+
+
+def polygon_mask(polys: Iterable[Polygon], grid: Grid) -> NDArray[np.bool_]:
+    """``(ny, nx)`` mask of the cells whose centre is strictly inside any of ``polys``."""
+    mask: NDArray[np.bool_] = np.zeros((grid.ny, grid.nx), dtype=np.bool_)
+    for poly in polys:
+        pts = [(int(x), int(y)) for x, y in poly.pts.tolist()]
+        if len(pts) > 1 and pts[0] == pts[-1]:
+            pts.pop()
+        for j, spans in ring_spans(pts, grid).items():
+            for a, b in spans:
+                mask[j, a : b + 1] = True
+    return mask
+
+
+def window_mask(windows: gnd.Windows, grid: Grid) -> NDArray[np.bool_]:
+    """``(ny, nx)`` mask of the cells whose centre is in a bridge window (``Windows.contains``)."""
+    mask: NDArray[np.bool_] = np.zeros((grid.ny, grid.nx), dtype=np.bool_)
+    for (bx0, by0, bx1, by1), _ in windows.rings:
+        i0, i1 = grid.span(bx0, bx1, grid.x0, grid.nx)
+        j0, j1 = grid.span(by0, by1, grid.y0, grid.ny)
+        for j in range(j0, j1):
+            y = grid.y0 + j * grid.p
+            for i in range(i0, i1):
+                if not mask[j, i] and windows.contains((grid.x0 + i * grid.p, y)):
+                    mask[j, i] = True
+    return mask
+
+
+def gate_mask(inside: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """Cells of ``inside`` that have an 8-neighbour in the grid that is not inside."""
+    ny, nx = inside.shape
+    padded: NDArray[np.bool_] = np.ones((ny + 2, nx + 2), dtype=np.bool_)
+    padded[1:-1, 1:-1] = inside  # off the grid counts as inside: nothing to cross into
+    outside = np.zeros_like(inside)
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dy or dx:
+                outside |= ~padded[1 + dy : 1 + dy + ny, 1 + dx : 1 + dx + nx]
+    return inside & outside
+
+
+def to_runs(mask: NDArray[np.bool_]) -> Runs:
+    """Runs of the true cells over the flat index ``j * nx + i``."""
+    flat: NDArray[np.int8] = np.zeros(mask.size + 2, dtype=np.int8)
+    flat[1:-1] = mask.ravel()
+    delta = flat[1:] - flat[:-1]
+    starts: list[int] = np.nonzero(delta == 1)[0].tolist()
+    ends: list[int] = np.nonzero(delta == -1)[0].tolist()
+    return tuple((a, b - a) for a, b in zip(starts, ends, strict=True))
+
+
+def cells_in(grid: Grid, lo: tuple[int, int], hi: tuple[int, int]) -> list[int]:
+    """Flat indices of the cells whose centre lies in the closed box ``lo``..``hi``; the cell nearest to the
+    box centre when none does (a pad smaller than the pitch)."""
+    i0, i1 = grid.span(lo[0], hi[0], grid.x0, grid.nx)
+    j0, j1 = grid.span(lo[1], hi[1], grid.y0, grid.ny)
+    found = [j * grid.nx + i for j in range(j0, j1) for i in range(i0, i1)]
+    if found:
+        return found
+    cx, cy = (lo[0] + hi[0]) // 2, (lo[1] + hi[1]) // 2
+    i = min(max((cx - grid.x0 + grid.p // 2) // grid.p, 0), grid.nx - 1)
+    j = min(max((cy - grid.y0 + grid.p // 2) // grid.p, 0), grid.ny - 1)
+    return [j * grid.nx + i]
+
+
+# --------------------------------------------------------------------------- builder
+
+
+@dataclass(slots=True)
+class _Z:
+    """A zone while it is built."""
+
+    z: Zone
+    inside: NDArray[np.bool_]
+    gate: NDArray[np.bool_]
+    has_window: bool
+
+
+def _ctx(
+    base: RuleContext, rule_id: str, weights: Mapping[str, float], intent: Mapping[str, Any]
+) -> RuleContext:
+    """A context of its own for ``rule_id``, as the engine builds one: the rule's weight, its parameters
+    resolved against the intent (board level), and collectors of its own, so its unknowns are not the
+    caller's."""
+    resolved, issues = resolve_params(REGISTRY.get(rule_id), intent, {})
+    ctx = replace(
+        base,
+        rule_id=rule_id,
+        weight=float(weights.get(rule_id, 1.0)),
+        unknowns=list(issues),
+        fab_applied={},
+        used=set(),
+        matched=set(),
+        overrides=None,
+        board_params=dict(resolved),
+        params={name: p.value for name, p in resolved.items()},
+    )
+    return ctx
+
+
+def _w_q16(weights: Mapping[str, float], rule_id: str) -> int:
+    return round(float(weights.get(rule_id, 1.0)) * Q16)
+
+
+def build_zones(
+    static: BoardStatic,
+    placement: Placement,
+    intent: Mapping[str, Any],
+    *,
+    grid: Grid,
+    layers: Sequence[int],
+    nets: Sequence[str],
+    facts: Mapping[str, Any],
+    fab: Mapping[str, Any] | None = None,
+    params: ZoneParams | None = None,
+    weights: Mapping[str, float] | None = None,
+    speed_rank: Mapping[str, int] | None = None,
+) -> ZonePlan | None:
+    """The zones of one routing call; ``None`` in mode ``off``. When no zone relates any net to a zone the
+    plan has no zones and its ``aux_section`` is empty: the kernel call carries no ``ZONES`` section and its
+    bytes stay as they were (the notes still say why).
+
+    ``grid`` is the routing grid, ``layers`` the grid layer indices that take tracks (every zone is built
+    on all of them: PART-AD and AN-DIG-UNDER project every layer), ``nets`` the net names in the kernel's
+    net order (the per-net masks follow it). ``params`` defaults to mode ``wall`` here (the intent's own
+    default is ``off``, see ``intent_zone_params``). ``weights`` maps a rule id to its weight (default 1);
+    ``speed_rank`` maps a net to its speed rank (0 quiet .. 3 fast; a net it does not list counts as 1, slow)
+    for ``zone_wall_min_speed``. The rules' unknowns come back in ``notes``; nothing is logged elsewhere.
+    Deterministic: zones by partition id then part key, nets in the given order, no floats in the cell sets.
+    """
+    zp = params or ZoneParams(mode="wall")
+    if zp.mode == "off" or not layers:
+        return None
+    weights = weights or {}
+    base = RuleContext("PART-AD", 1.0, fab or {}, facts=facts)
+    notes: list[str] = []
+    cost_only: list[CostOnly] = []
+    layer_mask = sum(1 << int(li) for li in layers)
+    wanted = {n: k for k, n in enumerate(nets)}
+    kinds = facts_nets(facts)
+
+    # ---- the rules' own views, each with a context of its own
+    ad_ctx = with_overrides(_ctx(base, "PART-AD", weights, intent), static, intent, pad.PARAMS)
+    lay = pad.zone_layout(static, placement, intent, ad_ctx)
+    relations = pad.relations_of(lay)
+    mst = pad.mst_inside(static, lay)
+    include = bool(ad_ctx.param("validity_include_proposed", pad.PARAMS))
+    zone_cost = pad.zone_cost(static, intent, ad_ctx)
+    gnd_ctx = _ctx(base, gnd.RULE_ID, weights, intent)
+    win_polys = gnd.bridge_windows(static, placement, intent, gnd_ctx, include_proposed=include)
+    margin = gnd.bridge_margin(static, intent, gnd_ctx)
+    adu_ctx = with_overrides(_ctx(base, adu.RULE_ID, weights, intent), static, intent, adu.PARAMS)
+
+    # ---- pad cells of each net, for the pin-inside rule
+    fps = static.footprints
+    pose = poses(placement)
+    pad_cells: dict[str, NDArray[np.int64]] = {}
+
+    def cells_of(net: str) -> NDArray[np.int64]:
+        got = pad_cells.get(net)
+        if got is None:
+            found: set[int] = set()
+            for row, pi in lay.net_pads.get(net, ()):
+                x, y, rot, side = pose[row]
+                pts = pad_box_on_board(fps[row].pads[pi], x, y, rot, side).pts
+                lo, hi = pts.min(axis=0), pts.max(axis=0)
+                found.update(cells_in(grid, (int(lo[0]), int(lo[1])), (int(hi[0]), int(hi[1]))))
+            got = pad_cells[net] = np.array(sorted(found), dtype=np.int64)
+        return got
+
+    built: list[_Z] = []
+    rel_of: dict[str, dict[str, Relation]] = {}
+    foreign_of: dict[str, tuple[str, ...]] = {}
+    crossing_of: dict[str, tuple[str, ...]] = {}
+    mst_of: dict[str, dict[str, int]] = {}
+
+    def add(z: Zone, inside: NDArray[np.bool_], gate: NDArray[np.bool_], has_window: bool) -> None:
+        built.append(_Z(z, inside, gate, has_window))
+
+    # ---- partition zones (by partition id)
+    for sp, reg in zip(lay.specs, lay.regions, strict=True):
+        per = relations[sp.pid]
+        if reg is None:
+            notes.append(f"zone {sp.pid}: the partition has no region; no zone")
+            continue
+        inside = polygon_mask(reg.hulls, grid)
+        n_in = int(inside.sum())
+        if n_in == 0:
+            notes.append(f"zone {sp.pid}: the region holds no cell centre at pitch {grid.p} nm; no zone")
+            continue
+        windows = gnd.window_rings(win_polys.get(sp.pid, ()), margin)
+        wmask = window_mask(windows, grid) if windows.rings else np.zeros_like(inside)
+        gate = gate_mask(inside) & ~wmask
+        rel_of[sp.pid] = {n: r for n, r in per.items() if n in wanted}
+        foreign_of[sp.pid] = tuple(n for n in sp.foreign if n in wanted)
+        crossing_of[sp.pid] = tuple(
+            n
+            for n, r in per.items()
+            if r == "crossing" and n in wanted and kinds.get(n) not in ("ground", "power")
+        )
+        mst_of[sp.pid] = mst.get(sp.pid, {})
+        add(
+            Zone(
+                0,
+                sp.pid,
+                "partition",
+                layer_mask,
+                to_runs(inside),
+                to_runs(gate),
+                to_runs(wmask),
+                n_in,
+                int(gate.sum()),
+                int(wmask.sum()),
+                _w_q16(weights, "PART-AD"),
+                zone_cost.min_net_nm,
+                zone_cost.l0,
+                0,
+                sp.pid,
+                sp.kind,
+            ),
+            inside,
+            gate,
+            bool(windows.rings),
+        )
+
+    # ---- body zones (by part key)
+    subs = adu.subjects(static, intent, adu_ctx)
+    digital = mx.net_domains(static, intent, adu_ctx).digital
+    for sub in sorted(subs, key=lambda s: static.footprints[s.row].key):
+        fp = static.footprints[sub.row]
+        polys = adu.body_polygons(static, placement, sub)
+        zid = f"body:{fp.key}"
+        if not polys:
+            notes.append(f"zone {zid}: {fp.ref} has no courtyard and no pads; no zone")
+            continue
+        foreign = tuple(n for n in adu.foreign_digital_nets(fp, digital) if n in wanted)
+        if not foreign:
+            continue
+        inside = polygon_mask(polys, grid)
+        n_in = int(inside.sum())
+        if n_in == 0:
+            notes.append(f"zone {zid}: the body holds no cell centre at pitch {grid.p} nm; no zone")
+            continue
+        allow = _allowance(adu_ctx, sub)
+        rel_of[zid] = dict.fromkeys(foreign, "foreign")
+        foreign_of[zid] = foreign
+        crossing_of[zid] = ()
+        mst_of[zid] = {}
+        add(
+            Zone(
+                0,
+                zid,
+                "body",
+                layer_mask,
+                to_runs(inside),
+                (),
+                (),
+                n_in,
+                0,
+                0,
+                _w_q16(weights, adu.RULE_ID),
+                allow,
+                max(allow, 1_000_000),
+                0,
+                fp.key,
+            ),
+            inside,
+            np.zeros_like(inside),
+            False,
+        )
+
+    # ---- relate: zones with no net pair are no zone at all
+    pairs_of: dict[str, bool] = {z.z.id: bool(foreign_of[z.z.id] or crossing_of[z.z.id]) for z in built}
+    live = [z for z in built if pairs_of[z.z.id]]
+    if len(live) > MAX_ZONES:
+        for z in live[MAX_ZONES:]:
+            notes.append(f"zone {z.z.id}: past {MAX_ZONES} zones, not built")
+        live = live[:MAX_ZONES]
+    if not live:
+        _unknowns(notes, (ad_ctx, gnd_ctx, adu_ctx))
+        return ZonePlan(zp.mode, zp.zone_mult, (), (), {}, (), tuple(notes))
+    zones = tuple(replace(z.z, index=k) for k, z in enumerate(live))
+    flat = {z.z.id: (z.inside.ravel(), z.gate.ravel(), z.has_window) for z in live}
+
+    # ---- per net masks
+    masks: dict[str, list[int]] = {n: [0, 0, 0, 0] for n in nets}
+    mst_words: dict[str, list[int]] = {n: [0] * len(zones) for n in nets}
+    ranks_missing = zp.wall_min_speed > 0 and speed_rank is None
+    if ranks_missing:
+        notes.append("zone_wall_min_speed is ignored: no speed ranks were given, every foreign net is walled")
+    for zone in zones:
+        inside_f, gate_f, has_window = flat[zone.id]
+        bit = 1 << zone.index
+        for net in foreign_of[zone.id]:
+            row = masks[net]
+            reason = ""
+            if zp.mode == "cost":
+                reason = "mode"
+            elif (
+                speed_rank is not None
+                and zp.wall_min_speed > 0
+                and speed_rank.get(net, 1) < zp.wall_min_speed
+            ):
+                reason = "speed"
+            elif cells_of(net).size and bool(inside_f[cells_of(net)].any()):
+                reason = "pin_inside"
+            if reason:
+                row[2] |= bit
+                if reason != "mode":
+                    _cost_only(cost_only, notes, net, zone.id, reason)
+            else:
+                row[0] |= bit
+            if zone.kind == "partition":
+                x = mst_of[zone.id].get(net, 0)
+                if x > zone.min_nm:
+                    mst_words[net][zone.index] = zone.w_q16 + (
+                        zone.w_q16 * x // zone.l0_nm if zone.l0_nm > 0 else 0
+                    )
+        for net in crossing_of[zone.id]:
+            row = masks[net]
+            reason = ""
+            if zp.mode == "cost":
+                reason = "mode"
+            elif not has_window:
+                reason = "no_window"
+            elif cells_of(net).size and bool(gate_f[cells_of(net)].any()):
+                reason = "pin_inside"
+            if reason:
+                row[3] |= bit
+                if reason != "mode":
+                    _cost_only(cost_only, notes, net, zone.id, reason)
+            else:
+                row[1] |= bit
+
+    # a net priced and walled in one zone cannot happen (one relation per pair), but the section forbids it
+    for row in masks.values():
+        row[0] &= ~row[2]
+        row[1] &= ~row[3]
+    _unknowns(notes, (ad_ctx, gnd_ctx, adu_ctx))
+    nz = tuple(
+        NetZones(n, masks[n][0], masks[n][1], masks[n][2], masks[n][3], tuple(mst_words[n])) for n in nets
+    )
+    kept = {z.id for z in zones}
+    return ZonePlan(
+        zp.mode,
+        zp.zone_mult,
+        zones,
+        nz,
+        {zid: dict(r) for zid, r in sorted(rel_of.items()) if zid in kept},
+        tuple(cost_only),
+        tuple(notes),
+    )
+
+
+def _unknowns(notes: list[str], ctxs: Sequence[RuleContext]) -> None:
+    """The unknowns the rules logged while the zones were read, once each, as notes."""
+    seen = set(notes)
+    for c in ctxs:
+        for u in c.unknowns:
+            text = f"{u.kind}: {u.detail}"
+            if text not in seen:
+                seen.add(text)
+                notes.append(text)
+
+
+def _cost_only(out: list[CostOnly], notes: list[str], net: str, zone: str, reason: str) -> None:
+    out.append(CostOnly(net, zone, reason))
+    why = {
+        "pin_inside": "a pad of the net lies in the walled cells",
+        "no_window": "the zone has no crossing window",
+        "speed": "its speed rank is below zone_wall_min_speed",
+    }[reason]
+    notes.append(f"net {net}, zone {zone}: priced, not walled ({why})")
+
+
+def _allowance(ctx: RuleContext, sub: adu.Subject) -> int:
+    """``max_under_mm`` of a subject in nm (its entry and part keys; a per-net value is not modelled)."""
+    return mm_to_nm(float(ctx.limit_for("max_under_mm", adu.PARAMS, sub.keys).value))
+
+
+__all__ = [
+    "DEFAULT_MODE",
+    "DEFAULT_YIELD",
+    "DEFAULT_ZONE_MULT",
+    "MAX_FACTOR",
+    "MAX_ZONES",
+    "MODES",
+    "YIELD_ORDERS",
+    "ZONES_TAG",
+    "CostOnly",
+    "NetZones",
+    "Relation",
+    "Zone",
+    "ZoneParams",
+    "ZonePlan",
+    "build_zones",
+    "gate_mask",
+    "intent_zone_params",
+    "polygon_mask",
+    "read_zone_params",
+    "ring_spans",
+    "to_runs",
+    "window_mask",
+]

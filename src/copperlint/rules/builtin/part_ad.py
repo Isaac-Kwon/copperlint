@@ -483,6 +483,10 @@ def _entries(intent: Mapping[str, Any], include_proposed: bool) -> list[Mapping[
     return sorted((e for e in out if e.get("kind") in KINDS), key=lambda e: str(e.get("id")))
 
 
+partition_entries = _entries
+"""The partitions PART-AD judges (analog / digital, approved, and proposed ones when asked), by id."""
+
+
 def _strings(e: Mapping[str, Any], key: str) -> list[str]:
     raw: Any = e.get(key)
     return [str(t) for t in cast("list[object]", raw)] if isinstance(raw, list) else []
@@ -841,9 +845,30 @@ class ZoneCost:
     l0: int
 
 
+def length_cost(length: int, l0: int) -> float:
+    """The length part of every PART-AD cost: ``length / L0`` (0 when the board has no size constant)."""
+    return length / l0 if l0 > 0 else 0.0
+
+
 def net_cost(length: int, l0: int) -> float:
-    """Cost of a foreign net whose connection runs ``length`` nm inside a region (``1 + length / L0``)."""
-    return 1.0 + (length / l0 if l0 > 0 else 0.0)
+    """Cost of a foreign net whose connection runs ``length`` nm inside a region (``1 + length / L0``); an
+    intruder's depth costs the same. The placer's ``delta_cost`` adds the same two parts, ``1`` per item in
+    ``count`` and ``length_cost`` in ``depth``, so it cannot drift from this one."""
+    return 1.0 + length_cost(length, l0)
+
+
+ZoneLayout = _Layout
+"""What the partitions look like on one placement (specs, regions, pads of the nets). Built once by
+``zone_layout`` and handed to ``relations_of`` and ``mst_inside``, so one router call reads the intent and
+logs the rule's unknowns once."""
+
+
+def zone_layout(
+    static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
+) -> ZoneLayout:
+    """The layout PART-AD judges; ``ctx`` collects the rule's unknowns (give a throw-away one to keep them
+    out of a run's report)."""
+    return _layout(static, placement, intent, ctx)
 
 
 def zone_regions(
@@ -867,7 +892,11 @@ def net_relations(
     static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
 ) -> dict[str, dict[str, Relation]]:
     """Per partition id, the relation of every routable net to it (nets in sorted order)."""
-    lay = _layout(static, placement, intent, ctx)
+    return relations_of(_layout(static, placement, intent, ctx))
+
+
+def relations_of(lay: ZoneLayout) -> dict[str, dict[str, Relation]]:
+    """``net_relations`` of a layout built before."""
     out: dict[str, dict[str, Relation]] = {}
     for sp in lay.specs:
         rel: dict[str, Relation] = {}
@@ -883,6 +912,23 @@ def net_relations(
             else:
                 rel[n] = "crossing"
         out[sp.pid] = rel
+    return out
+
+
+def mst_inside(static: BoardStatic, lay: ZoneLayout) -> dict[str, dict[str, int]]:
+    """Per partition id (those with a region), the length in nm of the pad MST of each foreign net inside the
+    region where it is longer than ``min_net_inside_mm``: what the ``net:`` finding costs while the net has
+    no copper (constant while routing)."""
+    fps = static.footprints
+    out: dict[str, dict[str, int]] = {}
+    for sp, reg in zip(lay.specs, lay.regions, strict=True):
+        found: dict[str, int] = {}
+        if reg is not None:
+            for n in sp.foreign:
+                ln = length_in(_net_segs(n, lay.net_pads[n], fps, lay.pose, {}), reg)
+                if ln > lay.min_net:
+                    found[n] = ln
+        out[sp.pid] = found
     return out
 
 
@@ -1006,7 +1052,7 @@ def _moved(s: PartState, move: Move) -> PartState:
 
 def _soft(s: PartState, t: tuple[int, int, int, int]) -> float:
     count, depth, excess, _ = t
-    return count + (depth / s.l0 if s.l0 > 0 else 0.0) + (excess / s.tol if not s.tol_row else 0.0)
+    return count + length_cost(depth, s.l0) + (excess / s.tol if not s.tol_row else 0.0)
 
 
 def _sums(s: PartState) -> _Sums:
@@ -1113,7 +1159,7 @@ class PartAd:
                         0,
                         "mm",
                         (s.pose[r][0], s.pose[r][1]),
-                        cost=1.0 + (d / s.l0 if s.l0 > 0 else 0.0),
+                        cost=net_cost(d, s.l0),
                         side="bottom" if s.pose[r][3] else "top",
                         extra={
                             "kind": "intruder",
