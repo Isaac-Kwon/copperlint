@@ -19,7 +19,7 @@ Reading rules (one place, so lint, the router and the planner agree):
 
 The speed rank (:func:`speed_rank`) is the order in which the router lets nets yield and the lint scopes read
 speed: 3 fast, 2 medium, 1 slow, 0 quiet. The step sizes and the per-category defaults below are HEURISTIC
-(from memory, unverified, owner question Q-146) and stay so until a person approves other values.
+(from memory, unverified, open question) and stay so until a person approves other values.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ MINIMUM: Final = {
     "noise_tolerance_uv": 1,
 }
 
-# --------------------------------------------------------------------------- heuristic defaults (Q-146)
+# --------------------------------------------------------------------------- heuristic defaults
 
 FAST_MAX_PS: Final = 1000
 """HEURISTIC. An edge of at most this many ps ranks fast (3): about where return-path care is routine."""
