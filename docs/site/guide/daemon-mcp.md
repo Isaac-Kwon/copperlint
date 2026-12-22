@@ -166,8 +166,8 @@ of a large board; see [planning a large board](planning.md).
 `run_placer` with `variants` (2 to 8) makes that many placement candidates for the board, or for one group with a
 `cluster` scope. Nothing is applied. Read them with `get_assembly` and `kind: variants`: the rank table first, then the
 moves of each candidate in pages. The person compares and picks in the window (see [placement variants](variants.md)).
-An agent cannot pick. It can send a candidate's moves through `apply_actions`, which checks them like any other change
-and does not count as a pick. Routing previews run on a copy and are never applied.
+An agent does not pick, and it does not send a candidate's moves through `apply_actions`. It can run, list and show
+the candidates and point the person to the window, where only the person picks. Routing previews run on a copy and are never applied.
 
 The colour map **Where can it go?** is a window feature, a read-only question to the daemon about one part. It moves
 nothing. An agent can ask the same question with `get_placement_map` (placer profile). See [placing a group by hand](hand.md#where-can-it-go).

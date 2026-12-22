@@ -1,5 +1,5 @@
 ---
-translates: fa1975808116
+translates: 17cde28f49a0
 ---
 
 # Daemon und MCP für Coding-Agenten
@@ -179,8 +179,8 @@ Boards zu erstellen; siehe [Ein großes Board planen](planning.md).
 `run_placer` mit `variants` (2 bis 8) erzeugt so viele Platzierungskandidaten für die Platine oder, mit dem Bereich
 `cluster`, für eine Gruppe. Nichts wird angewendet. Gelesen werden sie mit `get_assembly` und `kind: variants`: zuerst die
 Rangtabelle, dann die Verschiebungen jedes Kandidaten seitenweise. Die Person vergleicht und wählt im Fenster (siehe
-[Platzierungsvarianten](variants.md)). Ein Agent kann nicht wählen. Er kann die Verschiebungen eines Kandidaten über
-`apply_actions` senden, das sie wie jede andere Änderung prüft und nicht als Wahl zählt. Routing-Vorschauen laufen auf
+[Platzierungsvarianten](variants.md)). Ein Agent wählt nicht und sendet die Verschiebungen eines Kandidaten nicht über `apply_actions`. Er kann Kandidaten
+starten, auflisten und zeigen und die Person auf das Fenster verweisen, wo nur die Person wählt. Routing-Vorschauen laufen auf
 einer Kopie und werden nie angewendet.
 
 Die Farbkarte **Where can it go?** ist eine Fensterfunktion, eine lesende Frage an den Daemon zu einem Bauteil. Sie
