@@ -53,6 +53,7 @@ from copperlint.solver.route.lns import END_NAMES
 from copperlint.solver.route.obstacles import BLOCKED, RuleClass, rasterise, stencils
 from copperlint.solver.route.plan import POUR, PlanNet, RouteOptions, RoutingPlan, make_plan
 from copperlint.solver.route.planes import PlaneMap, PlaneRow
+from copperlint.solver.route.refs import build_refs
 from copperlint.solver.route.tree import Group, pin_of, prim_order
 from copperlint.solver.route.zones import (
     YIELD_KEEPS,
@@ -390,6 +391,64 @@ def _zone_plan(
     return built.without((n.name for n in plan.nets if n.method == POUR), "poured")
 
 
+def _with_reference(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    fab: Mapping[str, Any],
+    facts: Mapping[str, Any],
+    options: RouteOptions,
+    plan: RoutingPlan,
+    model: CopperModel,
+    grid: Grid,
+    layers: Sequence[int],
+    ruleset: RuleSet | None,
+    zone_plan: ZonePlan,
+    pours: Sequence[PourZone],
+    fan: FanoutResult | None,
+    notes: list[str],
+) -> ZonePlan:
+    """``zone_plan`` with the reference-plane prices of its nets (``refs.build_refs``), unless
+    ``detour_reference`` is ``off`` (``options``, else the intent's) or no net is judged."""
+    zp, _errors = intent_zone_params(intent, include_proposed=options.include_proposed)  # noted by _zone_plan
+    switch = options.detour_reference or zp.detour_reference
+    if switch == "off":
+        return zone_plan
+    if ruleset is None:
+        ruleset = RuleSet.from_registry(REGISTRY, load_catalog(), UNLABELLED_VERSION)
+    active = {a.rule.id: a for a in active_rules(ruleset, intent, routing)}
+    overrides = build_override_index(static, intent, ruleset.rules)
+    track = tuple(li for li, b in enumerate(layers) if model.layers[b] in plan.layers)
+    returns = tuple(
+        (v.net, (int(v.at[0]), int(v.at[1])), model.via_span(v)) for v in (fan.vias if fan else ()) if v.net
+    )
+    built = build_refs(
+        static,
+        placement,
+        routing,
+        intent,
+        model=model,
+        grid=grid,
+        layers=layers,
+        track=track,
+        nets=[n.name for n in plan.nets],
+        facts=facts,
+        via_cost=plan.via_cost or maze.VIA_COST,
+        fab=fab,
+        active=active,
+        overrides=overrides,
+        pours=pours,
+        returns=returns,
+        skip=frozenset(n.name for n in plan.nets if n.method == POUR),
+        via_radius=max((n.via for n in plan.nets), default=0) // 2,
+    )
+    if built is None:
+        return zone_plan
+    notes.extend(f"detour reference: {t}" for t in built.notes)
+    return replace(zone_plan, reference=built)
+
+
 @dataclass(slots=True)
 class _Prepared:
     plan: RoutingPlan
@@ -510,6 +569,26 @@ def _prepare(
             notes.append(
                 f"fanout: {len(fan.misses)} plane pad(s) have no via position, so they keep the drop"
             )
+
+    if zone_plan is not None:
+        zone_plan = _with_reference(
+            static,
+            placement,
+            routing,
+            intent,
+            fab,
+            facts,
+            options,
+            plan,
+            model,
+            grid,
+            layers,
+            ruleset,
+            zone_plan,
+            zones,
+            fan,
+            zone_notes,
+        )
 
     works: list[NetWork] = []
     pads: dict[str, int] = {}

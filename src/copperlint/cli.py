@@ -248,6 +248,7 @@ def _cmd_route(ns: argparse.Namespace) -> int:
             pitch=pitch_from_mm(ns.pitch),
             zones=ns.zones,
             yield_by_speed=ns.yield_by_speed,
+            detour_reference=ns.detour_reference,
         )
         outcome = route_file(
             ns.board,
@@ -502,6 +503,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="with zones: who gives way where the zones leave a conflict; analog_first (analog, reference "
         "and hi-Z nets never do, the slower digital net first), faster, slower or off; default: the "
         "intent's yield_by_speed, else analog_first",
+    )
+    ro.add_argument(
+        "--detour-reference",
+        dest="detour_reference",
+        choices=("on", "off"),
+        default=None,
+        help="with zones: fast and medium nets pay what RET-PATH, RET-VIA and STACK-REF would report where "
+        "their route leaves its reference plane (on) or route as before (off); default: the intent's "
+        "detour_reference, else on",
     )
     ro.add_argument("--fab", help="fab profile name or path")
     ro.add_argument("--intent", type=Path, help="design intent YAML (routing entries)")

@@ -9,6 +9,11 @@ With zones (``ZoneQ``) a move into a cell walled for the net is not taken (its o
 and a move into a cell priced for it costs F12 more per zone. A connection that cannot reach its target with
 the walls closed (``Reach``), finds no path with them, or ends on the per-search cap is searched once more on
 the whole board with its walls as prices (the relaxed retry).
+
+With a ``REFS`` section (``RefQ``) a net it judges pays more for a track move into a gap of its layer's
+reference plane (F12, plus a start price where a run over gap cells begins), for a via landing on a layer
+without a reference, and for a via between two layers whose change needs a return via far from one. These are
+prices only: nothing is walled.
 """
 
 from __future__ import annotations
@@ -134,6 +139,64 @@ class ZoneQ:
 
 
 @dataclass(frozen=True, slots=True)
+class RefCells:
+    """The kernel's ``REFS`` section: per state (``layer * n + cell``) whether it lies over a gap of the
+    layer's reference plane, the gap prices and weight, per layer the price of a via landing on it, per layer
+    the layers a via to which is judged (bit mask), and per cell the weighted cost (Q16) of a judged via.
+    ``island``: per state the id of the reference island under it (0: none); ``escape``: RET-PATH's allowance
+    in nm."""
+
+    n: int
+    pitch: int
+    gap_w: int
+    min_void: int
+    gap_mult: int
+    gap_entry: int
+    escape: int
+    gap: bytes
+    island: tuple[int, ...]
+    entry: tuple[int, ...]
+    vpair: tuple[int, ...]
+    via_unit: int
+    field: tuple[int, ...]
+
+
+REF_GAP: Final = 1
+REF_LAYER: Final = 2
+REF_VIA: Final = 4
+"""Per-net bits of the ``REFS`` section: judged over gaps of its reference plane, on layers without one, at
+layer changes that need a return via."""
+
+
+@dataclass(frozen=True, slots=True)
+class RefQ:
+    """One net's view of the ``REFS`` section (``m``: its bits)."""
+
+    cells: RefCells
+    m: int
+
+    def track(self, layer: int, c: int, c2: int, step: int) -> int:
+        """The price of a track move on ``layer`` from ``c`` to ``c2``: F12 over a gap cell, plus the run's
+        start price when ``c`` is not over one."""
+        r = self.cells
+        if not self.m & REF_GAP or not r.gap[layer * r.n + c2]:
+            return 0
+        return f12(step, r.gap_mult) + (0 if r.gap[layer * r.n + c] else r.gap_entry)
+
+    def via(self, layer: int, l2: int, c: int) -> int:
+        """The price of a via at cell ``c`` from ``layer`` to ``l2``."""
+        r = self.cells
+        price = 0
+        if self.m & REF_LAYER:
+            price += r.entry[l2]
+        if self.m & REF_GAP and r.gap[l2 * r.n + c]:
+            price += r.gap_entry
+        if self.m & REF_VIA and r.vpair[layer] >> l2 & 1:
+            price += r.field[c] * r.via_unit // 65536
+        return price
+
+
+@dataclass(frozen=True, slots=True)
 class Found:
     status: int
     path: tuple[int, ...]
@@ -157,6 +220,7 @@ def search(
     budget: int,
     zone: ZoneQ | None = None,
     reach: bool = True,
+    refs: RefQ | None = None,
 ) -> Found:
     """One connection of class ``k``. ``sources`` and ``targets``: state -> ``g0``. ``pour_mask`` != 0: a
     drop to a pour layer (``targets`` is ignored). ``via_block``: cells this net may not put a via on.
@@ -166,19 +230,21 @@ def search(
     A net with walls takes one more search on the whole board with its walls as prices, with the units left,
     when ``reach`` is false (``Reach`` found no target with the walls closed: the walled search is skipped),
     when the walled search finds no path, or when it ends on the per-search cap while the stage has units
-    left."""
+    left. ``refs``: what the net pays over gaps of its reference plane and at its layer changes."""
     if zone is None or not zone.has_walls():
-        return _windows(sp, k, owner, sources, targets, pour_mask, via_block, legal, budget, zone)
+        return _windows(sp, k, owner, sources, targets, pour_mask, via_block, legal, budget, zone, refs)
     used = 0
     if reach:
-        found = _windows(sp, k, owner, sources, targets, pour_mask, via_block, legal, budget, zone)
+        found = _windows(sp, k, owner, sources, targets, pour_mask, via_block, legal, budget, zone, refs)
         capped = found.status == BUDGET and (budget < 0 or found.used < budget)  # the cap, not the stage
         if found.status != NO_PATH and not capped:
             return found
         used = found.used
     left = budget if budget < 0 else max(budget - used, 0)
     full = (0, sp.nx - 1, 0, sp.ny - 1)
-    again = _search(sp, k, owner, sources, targets, pour_mask, via_block, legal, left, full, zone.relaxed())
+    again = _search(
+        sp, k, owner, sources, targets, pour_mask, via_block, legal, left, full, zone.relaxed(), refs
+    )
     return replace(again, used=again.used + used)
 
 
@@ -256,13 +322,14 @@ def _windows(
     legal: bool,
     budget: int,
     zone: ZoneQ | None,
+    refs: RefQ | None = None,
 ) -> Found:
     """``search`` without the relaxed retry."""
     nx, ny = sp.nx, sp.ny
     n = nx * ny
     full = (0, nx - 1, 0, ny - 1)
     if sp.window <= 0 or pour_mask != 0 or not targets or not sources:
-        return _search(sp, k, owner, sources, targets, pour_mask, via_block, legal, budget, full, zone)
+        return _search(sp, k, owner, sources, targets, pour_mask, via_block, legal, budget, full, zone, refs)
     cells = [s % n for s in (*sources, *targets)]
     bx0, bx1 = min(c % nx for c in cells), max(c % nx for c in cells)
     by0, by1 = min(c // nx for c in cells), max(c // nx for c in cells)
@@ -276,7 +343,7 @@ def _windows(
             min(by1 + margin, ny - 1),
         )
         left = budget if budget < 0 else max(budget - used, 0)
-        found = _search(sp, k, owner, sources, targets, pour_mask, via_block, legal, left, bounds, zone)
+        found = _search(sp, k, owner, sources, targets, pour_mask, via_block, legal, left, bounds, zone, refs)
         used += found.used
         if found.status != NO_PATH or bounds == full:
             return replace(found, used=used)
@@ -295,6 +362,7 @@ def _search(
     budget: int,
     bounds: tuple[int, int, int, int],
     zone: ZoneQ | None = None,
+    refs: RefQ | None = None,
 ) -> Found:
     """``search`` inside the cells ``bounds = (x0, x1, y0, y1)``, ends included."""
     wx0, wx1, wy0, wy1 = bounds
@@ -402,6 +470,8 @@ def _search(
                     if zone.walled(layer, c2, s2):
                         continue
                     price = zone.price(layer, c2, step)
+                if refs is not None:
+                    price += refs.track(layer, c, c2, step)
                 crowd = occ[occ_k + layer * n + c2]
                 if legal and crowd:
                     continue
@@ -421,12 +491,16 @@ def _search(
                     h2 = h_of(s2)
                     heapq.heappush(queue, (g2 + h2, h2, s2, nd, g2))
         v = via_ok[via_k + c]
+        # a state a via reached takes a second via on the same cell only back to the layer it came from: a
+        # chain through a middle layer would be priced by its hops, not by its ends (the direct move to the
+        # far layer is open and never dearer, so this changes no route without the reference prices)
+        back = parent[key] // 9 // n if d == NO_DIR and key in parent else -1
         if nl > 1 and (v == 0 or v == owner) and c not in via_block:
             crowd = occ[occ_k + nl * n + c]
             if not (legal and crowd):
                 g2 = g + sp.via * (1000 + hist[nl * n + c]) * (1000 + pres * crowd) // 10**6
                 for l2 in range(nl):
-                    if l2 == layer:
+                    if l2 == layer or back not in (-1, l2):
                         continue
                     s2 = l2 * n + c
                     g3 = g2
@@ -434,6 +508,8 @@ def _search(
                         if zone.walled(l2, c, s2):
                             continue
                         g3 = g2 + zone.price(l2, c, orth)
+                    if refs is not None:
+                        g3 += refs.via(layer, l2, c)
                     key2 = s2 * 9 + NO_DIR
                     old = best.get(key2)
                     if old is None or g3 < old:

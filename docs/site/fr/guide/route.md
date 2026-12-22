@@ -1,5 +1,5 @@
 ---
-translates: 4296d1bd284b
+translates: f9982d502a4b
 ---
 
 # Router une copie
@@ -138,6 +138,35 @@ résultat liste ces connexions sous `partition_zones.relaxed` avec la cause `yie
 `partition_zones.per_net` les compte par net avec le rang du net, son facteur et la raison de ce rang ;
 `params.costs` contient le facteur de chaque rang. L'ordre n'agit que lorsqu'une zone est construite.
 
+### Des détours qui gardent leur plan de référence
+
+Un net envoyé autour d'une zone peut perdre ce qui rendait son ancien chemin bon : le plan sous lui, un via de
+retour près de son changement de couche. Quand une zone est construite, `--detour-reference on` (par défaut ;
+aussi le paramètre de routage `detour_reference`) fait payer aux nets rapides et moyens ce prix dans la
+recherche, à hauteur de ce que le lint signalerait :
+
+- une piste au-dessus d'un trou ou d'une coupure dans le plan d'une couche voisine, pour les nets que `RET-PATH`
+  juge. Le plan est le contour des zones des nets de plan sur la couche voisine de la piste (celles de la carte et
+  celles du routeur), compté quand il couvre au moins `min_ref_coverage` de la carte ; la frontière entre deux nets
+  de plan compte comme un trou. Comme dans la règle, un trou entre deux morceaux séparés du plan est une coupure et
+  coûte toujours ; un vide dans un seul morceau ne coûte qu'à partir de `min_void_run_mm`, et la longueur à moins
+  de `escape_mm` des extrémités et des vias de la piste n'est pas comptée.
+- un via entre deux couches qui ont chacune une référence et n'en partagent aucune, loin d'un via de retour d'un
+  net de masse ou de plan (`max_return_via_mm`, `min_return_vias`), pour les nets que `RET-VIA` juge. Les vias
+  traversants et les pastilles traversantes de ces nets comptent comme retours, de même que les vias de plan du
+  routeur.
+- un via vers une couche de pistes sans plan de référence, pour les nets que `STACK-REF` juge. Ce n'est qu'un
+  prix : la règle signale un coût par couche, pas par net. Quand aucune couche de pistes n'a de plan, il n'est pas
+  construit.
+
+Le poids et les paramètres de chaque règle s'appliquent comme dans le lint, et une règle désactivée n'ajoute
+rien. Rien n'est muré : un net prend encore le trou quand tout autre chemin coûte plus. Les nets lents et calmes,
+les nets coulés et un net qui a sa propre limite pour l'une de ces règles n'ont pas ce prix. Le résultat liste les
+nets taxés par terme sous `partition_zones.detour_reference`. Les prix estiment ce que le lint signalerait : le
+contour n'est pas le remplissage, donc les antipads, l'espace autour des pastilles et les pistes de la couche de
+plan qui coupent son remplissage ne sont pas vus. Vérifiez le lint de la copie remplie. `--detour-reference off`
+route comme avant.
+
 ## Zones et `kicad-cli`
 
 Le routeur prévoit les zones des plans de masse mais ne les remplit pas. Lorsque `kicad-cli` est trouvé, les zones de la
@@ -178,6 +207,7 @@ Le fichier de résultat liste aussi, sous `needs_sim`, les tronçons couplés qu
 | `--include-proposed` | utiliser aussi les entrées de routage proposées |
 | `--zones off\|cost\|wall` | zones de partition (par défaut : le `zone_mode` de l'intention, sinon `off`) |
 | `--yield analog_first\|faster\|slower\|off` | qui cède là où les zones laissent un conflit (par défaut : le `yield_by_speed` de l'intention, sinon `analog_first`) |
+| `--detour-reference on\|off` | avec des zones, les nets rapides et moyens paient les coûts de plan de référence de leur chemin (par défaut : le `detour_reference` de l'intention, sinon `on`) |
 | `--refill`, `--no-refill` | remplir de nouveau les zones de la copie avec `kicad-cli` (par défaut : activé lorsqu'il est trouvé) |
 | `--verify-drc` | comparer le DRC de l'entrée et de la copie |
 | `--lint` | vérifier avant et après |

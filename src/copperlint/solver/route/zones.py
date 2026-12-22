@@ -56,7 +56,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -87,6 +87,9 @@ from copperlint.rules.engine import ActiveRule, rule_context
 from copperlint.rules.params import OverrideIndex, net_key, resolve_params, with_overrides
 from copperlint.rules.registry import REGISTRY
 from copperlint.solver.route.grid import Grid
+
+if TYPE_CHECKING:
+    from copperlint.solver.route.refs import RefPlan
 
 MAX_ZONES: Final = 16
 """At most 16 zones (heuristic, as ``MAX_CLASSES``): the kernel masks are 16 bits. Later zones are dropped
@@ -194,6 +197,9 @@ class ZonePlan:
     commit_order: str = "plan"
     """``plan`` (the plan order inside each tier) or ``quiet_first`` (with factors, the nets that never give
     way first inside each tier)."""
+    reference: RefPlan | None = None
+    """The reference-plane prices of the nets (``refs.build_refs``, in ``nets`` order), sent with the
+    zones."""
 
     def payload(self, indices: Sequence[int] | None = None) -> list[int]:
         """The words of the ``ZONES`` section: ``[n_zones, mode, zone_mult, pitch_nm, per zone ..., per net
@@ -241,7 +247,8 @@ class ZonePlan:
         return [YIELD_TAG, len(body), *body]
 
     def reordered(self, names: Sequence[str]) -> ZonePlan:
-        """The plan with its nets (and their factors) in the order of ``names`` (the same set of nets)."""
+        """The plan with its nets (and their factors) in the order of ``names`` (the same set of nets); the
+        reference prices, which follow the old order, are dropped (build them after reordering)."""
         at = {nz.net: i for i, nz in enumerate(self.nets)}
         idx = [at[n] for n in names]
         if sorted(idx) != list(range(len(self.nets))):
@@ -252,6 +259,7 @@ class ZonePlan:
             yields=tuple(self.yields[i] for i in idx) if self.yields else (),
             ranks=tuple(self.ranks[i] for i in idx) if self.ranks else (),
             sources=tuple(self.sources[i] for i in idx) if self.sources else (),
+            reference=None,
         )
 
     def yield_of(self) -> dict[str, tuple[int, int, str]]:
@@ -330,6 +338,11 @@ class ZonePlan:
             "priced_pairs": pairs["price"],
             "cost_only": [{"net": c.net, "zone": c.zone, "reason": c.reason} for c in self.cost_only],
             "notes": list(self.notes),
+            **(
+                {"detour_reference": self.reference.summary([nz.net for nz in self.nets])}
+                if self.reference is not None
+                else {}
+            ),
         }
 
 
@@ -485,9 +498,7 @@ class _Z:
     has_window: bool
 
 
-def _active_of(
-    rule_id: str, active: Mapping[str, ActiveRule] | None, intent: Mapping[str, Any]
-) -> ActiveRule:
+def active_of(rule_id: str, active: Mapping[str, ActiveRule] | None, intent: Mapping[str, Any]) -> ActiveRule:
     """The engine's view of ``rule_id``; without a caller's map, the rule as it runs with weight 1 and the
     intent's board-level parameters."""
     if active is not None and rule_id in active:
@@ -504,7 +515,7 @@ def _usable(act: ActiveRule) -> bool:
     return act.status == "not_applicable" and not (act.rule.needs - {"tracks", "vias"})
 
 
-def _ctx(
+def rule_ctx(
     base: RuleContext,
     act: ActiveRule,
     intent: Mapping[str, Any],
@@ -522,7 +533,7 @@ def _ctx(
     return ctx
 
 
-def _w_q16(act: ActiveRule) -> int:
+def w_q16(act: ActiveRule) -> int:
     return round(float(act.weight) * Q16)
 
 
@@ -552,14 +563,14 @@ def _crossing_rule(
     if CROSSING_RULE not in REGISTRY:
         notes.append("no crossing rule is registered: crossing nets are neither walled nor priced")
         return None
-    act = _active_of(CROSSING_RULE, active, intent)
+    act = active_of(CROSSING_RULE, active, intent)
     if not _usable(act):
         notes.append(f"{CROSSING_RULE} does not run: crossing nets are neither walled nor priced")
         return None
-    ctx = _ctx(base, act, intent, overrides)
+    ctx = rule_ctx(base, act, intent, overrides)
     declared = act.rule.params
     if "max_crossings" not in declared:
-        return _Cross(_w_q16(act), 0, lambda _n: False)
+        return _Cross(w_q16(act), 0, lambda _n: False)
     ctx = with_overrides(ctx, static, intent, declared)
     board = int(ctx.limit_for("max_crossings", declared).value)
     per_net = "net" in declared["max_crossings"].keys
@@ -567,7 +578,7 @@ def _crossing_rule(
     def own_limit(net: str) -> bool:
         return per_net and int(ctx.limit_for("max_crossings", declared, (net_key(net),)).value) != board
 
-    return _Cross(_w_q16(act), board, own_limit)
+    return _Cross(w_q16(act), board, own_limit)
 
 
 def build_zones(
@@ -611,11 +622,11 @@ def build_zones(
     kinds = facts_nets(facts)
 
     # ---- the rules' own views, each with a context of its own
-    ad_act = _active_of(PART_AD_RULE, active, intent)
-    adu_act = _active_of(adu.RULE_ID, active, intent)
-    ad_ctx = with_overrides(_ctx(base, ad_act, intent, overrides), static, intent, pad.PARAMS)
-    gnd_ctx = _ctx(base, _active_of(gnd.RULE_ID, active, intent), intent, overrides)
-    adu_ctx = with_overrides(_ctx(base, adu_act, intent, overrides), static, intent, adu.PARAMS)
+    ad_act = active_of(PART_AD_RULE, active, intent)
+    adu_act = active_of(adu.RULE_ID, active, intent)
+    ad_ctx = with_overrides(rule_ctx(base, ad_act, intent, overrides), static, intent, pad.PARAMS)
+    gnd_ctx = rule_ctx(base, active_of(gnd.RULE_ID, active, intent), intent, overrides)
+    adu_ctx = with_overrides(rule_ctx(base, adu_act, intent, overrides), static, intent, adu.PARAMS)
     speed_ctx = replace(base, unknowns=[])
     cross_notes: list[str] = []
     cross = _crossing_rule(static, intent, base, active, overrides, cross_notes)
@@ -696,7 +707,7 @@ def build_zones(
                 n_in,
                 int(gate.sum()),
                 int(wmask.sum()),
-                _w_q16(ad_act),
+                w_q16(ad_act),
                 zone_cost.min_net_nm,
                 zone_cost.l0,
                 cross.limit if cross is not None else 0,
@@ -752,7 +763,7 @@ def build_zones(
                 n_in,
                 0,
                 0,
-                _w_q16(adu_act),
+                w_q16(adu_act),
                 allow,
                 max(allow, 1_000_000),
                 0,
@@ -956,6 +967,7 @@ __all__ = [
     "Zone",
     "ZoneParams",
     "ZonePlan",
+    "active_of",
     "build_zones",
     "gate_mask",
     "insert_section",
@@ -964,7 +976,9 @@ __all__ = [
     "quiet_first",
     "read_zone_params",
     "ring_spans",
+    "rule_ctx",
     "to_runs",
+    "w_q16",
     "window_mask",
     "yield_permille",
 ]

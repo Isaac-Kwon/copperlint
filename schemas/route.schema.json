@@ -209,6 +209,29 @@
             "mode": {"enum": ["cost", "wall"]},
             "yield_by_speed": {"description": "The yield order the router used (`--yield`, else the intent's `routing[].params.yield_by_speed`, else `analog_first`): who gives way where the zones leave a conflict. `off` adds no yield factor. Absent in bodies written before the yield order existed.", "enum": ["analog_first", "faster", "slower", "off"]},
             "yield_commit_order": {"description": "The commit order inside each plan tier (the intent's `routing[].params.yield_commit_order`, default `plan`): `plan` keeps the plan order, `quiet_first` commits the nets that never give way first. Absent in bodies written before it existed.", "enum": ["plan", "quiet_first"]},
+            "detour_reference": {
+              "description": "Only when reference-plane prices were built (`routing[].params.detour_reference` or `--detour-reference` `on`, the default, and a judged fast or medium net in a zoned call): the nets priced per term (`gap` RET-PATH, `layer` STACK-REF, `via` RET-VIA), the gap cells over all track layers, the track layers without a reference, the layer pairs whose vias are judged, the cells where such a via would be reported, and notes. Absent in bodies written before it existed.",
+              "type": "object",
+              "required": ["nets", "gap_cells", "flat_layers", "via_pairs", "field_cells", "notes"],
+              "additionalProperties": false,
+              "properties": {
+                "nets": {
+                  "type": "object",
+                  "required": ["gap", "layer", "via"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "gap": {"type": "array", "items": {"type": "string"}},
+                    "layer": {"type": "array", "items": {"type": "string"}},
+                    "via": {"type": "array", "items": {"type": "string"}}
+                  }
+                },
+                "gap_cells": {"$ref": "#/$defs/count"},
+                "flat_layers": {"type": "array", "items": {"type": "string"}},
+                "via_pairs": {"type": "array", "items": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2}},
+                "field_cells": {"$ref": "#/$defs/count"},
+                "notes": {"type": "array", "items": {"type": "string"}}
+              }
+            },
             "zone_mult": {"description": "Search price of a priced cell in thousandths of a step.", "type": "integer", "minimum": 0},
             "zones": {
               "type": "array",

@@ -298,7 +298,7 @@ def test_payer_side_default() -> None:
 def test_every_row_names_a_rule_with_a_term_kind() -> None:
     for r in I9_TERMS:
         assert rows_for(r.rule)
-        assert r.kind.split(":")[0] in ("field", "path", "net", "zone")
+        assert r.kind.split(":")[0] in ("field", "path", "net", "zone", "ref")
 
 
 def test_the_zone_rows_name_the_rules_the_router_zones_read() -> None:
@@ -309,6 +309,20 @@ def test_the_zone_rows_name_the_rules_the_router_zones_read() -> None:
     assert rows["PART-AD"].limit_params == ("min_net_inside_mm",)
     assert rows["AN-DIG-UNDER"].limit_params == ("max_under_mm",)
     assert not [p for p in check_table(REGISTRY.rules()) if p.startswith(("PART-AD/", "AN-DIG-UNDER/"))]
+
+
+def test_the_ref_rows_name_the_return_path_rules_the_router_prices() -> None:
+    """The reference-plane prices of a detour are RET-PATH's, RET-VIA's and STACK-REF's, through their own
+    scopes and limits; STACK-REF is priced but not in soft."""
+    rows = {r.rule: r for r in I9_TERMS if r.kind.startswith("ref:")}
+    assert {k: r.kind for k, r in rows.items()} == {
+        "RET-PATH": "ref:gap",
+        "RET-VIA": "ref:via",
+        "STACK-REF": "ref:layer",
+    }
+    assert rows["RET-VIA"].limit_params == ("max_return_via_mm", "min_return_vias")
+    assert all(r.measure_fn == "judged_nets" for r in rows.values())
+    assert not [p for p in check_table(REGISTRY.rules()) if p.startswith(("RET-", "STACK-REF/"))]
 
 
 class _Fake:

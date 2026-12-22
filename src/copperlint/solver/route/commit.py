@@ -256,6 +256,8 @@ class Session:
             aux = insert_section(aux, section)
             sent_yield = zones.yield_section(list(indices))
             aux = insert_section(aux, sent_yield)
+            if zones.reference is not None:
+                aux = insert_section(aux, zones.reference.section(list(indices)))
         stream = maze.route_grid2(*args, np.array(aux, dtype=np.int64)) if staged else maze.route_grid(*args)
         if stream is None:
             if own:
@@ -726,7 +728,9 @@ class Session:
             if zone is not None:
                 done.relaxed.append(zone)
             edges += moves
-            done.vias += [v for v in new_vias if v not in done.vias]
+            for v in new_vias:  # a path may change layer twice on one cell (through a pour-only layer)
+                if v not in done.vias:
+                    done.vias.append(v)
             tree |= set(path)
             if not pour:
                 connected.append(conn.pin)
