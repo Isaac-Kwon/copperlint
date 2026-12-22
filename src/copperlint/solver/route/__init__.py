@@ -29,7 +29,7 @@ from copperlint.rules.builtin.via_in_pad import PARAMS as VIA_IN_PAD_PARAMS
 from copperlint.rules.builtin.via_in_pad import allowed_via_in_pad, exposed_pads
 from copperlint.rules.engine import active_rules
 from copperlint.rules.params import build_override_index, part_key, pin_key, with_overrides
-from copperlint.rules.registry import REGISTRY, RuleSet, load_catalog
+from copperlint.rules.registry import REGISTRY, UNLABELLED_VERSION, RuleSet, load_catalog
 from copperlint.solver.pour import (
     DEFAULT_SPLIT_GAP_NM,
     POUR_PREFIX,
@@ -108,13 +108,17 @@ class RouteResult:
     """Work units (expansions) spent per stage: negotiate, legal, ripup, retry, joins. Their sum is
     ``expansions_used`` once the caller has added its ``joins``."""
     key: Key = Key(open=0)
-    """The routing key (open connections, HARD, soft, shape, tie-break) of the committed copper."""
+    """The routing key (open connections, HARD, soft, shape, tie-break): the kernel's key of its first full
+    call (with large-neighbourhood search: of the round kept), with ``open`` counted on the committed copper.
+    The other fields do not follow the single-net retries after the exact check."""
     lns: Mapping[str, int | str] | None = None
     """Large-neighbourhood search counters (steps, accepts, lateral, refused, end); None if off."""
     partition_zones: ZonePlan | None = None
     """The zones the kernel calls carried; None when zones are off or none was built."""
     zone_relaxed: int = 0
     """Committed connections that enter a cell walled for their net (routed by the relaxed retry)."""
+    relaxed: tuple[tuple[str, str], ...] = ()
+    """Those connections as ``(net, zone id)`` (the first zone each enters), in commit order."""
 
 
 def _allow_in_pads(
@@ -333,7 +337,8 @@ def _zone_plan(
     ruleset: RuleSet | None,
     notes: list[str],
 ) -> ZonePlan | None:
-    """The partition zones of the plan's nets, or None (zones off, or no zone relates a net). The mode is
+    """The partition zones of the plan's nets, or None (zones off, or no zone relates a net; with approved
+    partitions the route notes then say why). The mode is
     ``options.zones``, else the intent's; the rules are read as the lint engine reads them (``ruleset``,
     default the built-in rules). Zones lie on the track layers only (``layers`` are the grid's model layer
     indices); pour-method nets get no wall and no price."""
@@ -344,7 +349,7 @@ def _zone_plan(
     if zp.mode == "off":
         return None
     if ruleset is None:  # the built-in rules are registered: this module imports rules.builtin
-        ruleset = RuleSet.from_registry(REGISTRY, load_catalog(), "0.0.0")  # the version only labels reports
+        ruleset = RuleSet.from_registry(REGISTRY, load_catalog(), UNLABELLED_VERSION)
     rs = ruleset
     active = {a.rule.id: a for a in active_rules(rs, intent, routing)}
     overrides = build_override_index(static, intent, rs.rules)
@@ -363,7 +368,11 @@ def _zone_plan(
         overrides=overrides,
     )
     if built is None or not built.zones:
-        return None  # nothing to keep apart: the result stays as with zones off
+        # nothing to keep apart: the result stays as with zones off, with a word why when there are partitions
+        if built is not None and built.partitions:
+            why = "; ".join(built.notes) or "no net is foreign to a partition or crosses one"
+            notes.append(f"zones ({built.mode}): none built for {built.partitions} partition(s): {why}")
+        return None
     return built.without((n.name for n in plan.nets if n.method == POUR), "poured")
 
 
@@ -645,6 +654,7 @@ def route_board(
         _lns_stats(session),
         zone_plan,
         session.zone_relaxed if session else 0,
+        tuple(session.relaxed) if session else (),
     )
 
 

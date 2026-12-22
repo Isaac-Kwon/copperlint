@@ -158,6 +158,8 @@ class ZonePlan:
     notes: tuple[str, ...]
     pitch_nm: int = 0
     """The grid pitch the cells are on: the kernel turns moves into nm with it."""
+    partitions: int = 0
+    """Approved analog / digital partitions the builder read (built into a zone or not)."""
 
     def payload(self, indices: Sequence[int] | None = None) -> list[int]:
         """The words of the ``ZONES`` section: ``[n_zones, mode, zone_mult, pitch_nm, per zone ..., per net
@@ -701,7 +703,7 @@ def build_zones(
         live = live[:MAX_ZONES]
     if not live:
         _unknowns(notes, (ad_ctx, gnd_ctx, adu_ctx, speed_ctx))
-        return ZonePlan(zp.mode, zp.zone_mult, (), (), {}, (), tuple(notes), grid.p)
+        return ZonePlan(zp.mode, zp.zone_mult, (), (), {}, (), tuple(notes), grid.p, len(lay.specs))
     zones = tuple(replace(z.z, index=k) for k, z in enumerate(live))
     flat = {z.z.id: (z.inside.ravel(), z.gate.ravel(), z.has_window) for z in live}
 
@@ -773,6 +775,7 @@ def build_zones(
         tuple(cost_only),
         tuple(notes),
         grid.p,
+        len(lay.specs),
     )
 
 

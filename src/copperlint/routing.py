@@ -554,7 +554,7 @@ def route_file(
     wall = time.monotonic() - t0
     stage_units = _stage_units(result)
     joins_units = 0
-    repair_relaxed = 0
+    repair_relaxed: list[tuple[str, str]] = []
     repair_s = 0.0
     budget_units: int = result.costs["budget"]
     notes = [*result.notes, *joined.notes]
@@ -667,7 +667,7 @@ def route_file(
                 )
                 repair_s += time.monotonic() - t_more
                 joins_units += more.expansions_used
-                repair_relaxed += more.zone_relaxed
+                repair_relaxed += more.relaxed
                 had = {t.uuid for t in tracks} | {v.uuid for v in vias}
                 new_tracks = [t for t in more.tracks if t.uuid not in had]
                 new_vias = [v for v in more.vias if v.uuid not in had]
@@ -808,7 +808,7 @@ def route_file(
             "units": {**stage_units, "joins": joins_units},
             **({"lns": dict(result.lns)} if result.lns else {}),
             **(
-                {"zone_relaxed": result.zone_relaxed + repair_relaxed}
+                {"zone_relaxed": result.zone_relaxed + len(repair_relaxed)}
                 if result.partition_zones is not None
                 else {}
             ),
@@ -842,7 +842,8 @@ def route_file(
         body["planes"] = _planes_json(result)
         body["counts"]["fanout_vias"] = sum(n["fanout_vias"] for n in nets)
     if result.partition_zones is not None:
-        body["partition_zones"] = result.partition_zones.summary()
+        relaxed = [{"net": net, "zone": zone} for net, zone in (*result.relaxed, *repair_relaxed)]
+        body["partition_zones"] = {**result.partition_zones.summary(), "relaxed": relaxed}
     if stitching is not None:
         body["stitching"] = stitching
     if after_drc is not None:
@@ -967,6 +968,8 @@ def summary_text(doc: Mapping[str, Any]) -> str:
         )
         for c in pz["cost_only"]:
             lines.append(f"  zone {c['zone']}: net {c['net']} priced, not walled ({c['reason']})")
+        for r in pz.get("relaxed", []):
+            lines.append(f"  zone {r['zone']}: net {r['net']} routed through the wall")
     for n in b["nets"]:
         if n["status"] not in ("routed", "poured"):
             lines.append(

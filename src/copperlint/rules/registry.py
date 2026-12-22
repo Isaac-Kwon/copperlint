@@ -157,6 +157,12 @@ def coverage(catalog: Sequence[CatalogEntry]) -> dict[str, int | float]:
     return {"catalog_rows": rows, "checked": checked, "manual": manual, "ratio": ratio}
 
 
+UNLABELLED_VERSION: Final = "0.0.0"
+"""The ``RuleSet.version`` of a rule set built for something other than a lint report (the router's zone
+builder reads its rules): the version only labels reports and the state hash, so this one never reaches
+either."""
+
+
 @dataclass(frozen=True)
 class RuleSet:
     """Everything that defines how a run scores: rules, catalogue, priority weights and unit scales.
