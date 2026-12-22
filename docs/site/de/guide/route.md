@@ -1,5 +1,5 @@
 ---
-translates: d4f08217961a
+translates: f731b0587f99
 ---
 
 # Eine Kopie routen
@@ -108,7 +108,7 @@ Ergebnisdatei.
 
 Der Router kann eine Verbindung schließen, obwohl dadurch eine HARD-Regel verletzt wird, etwa ein längerer Pfad als die Längengrenze erlaubt. Jede solche Verbindung steht unter `force_closed` in der Ergebnisdatei und wird in der Zusammenfassung als `FORCE-CLOSED` ausgegeben; der Lint-Bericht der Kopie enthält den Befund.
 
-Die Ergebnisdatei listet außerdem unter `needs_sim` die gekoppelten Abschnitte, die `MS-DIG-AWAY`, `MS-CLK-ADC` und `NOISE-3W` durchlassen, weil sie innerhalb ihres Grenzwerts liegen, aber nahe daran oder auf einem Netz, das sein freigegebener `net_signals`-Eintrag als empfindlich kennzeichnet. Der Lint beurteilt sie nicht: Prüfen Sie sie in einer Schaltungssimulation. Die Zusammenfassung gibt sie als `NEEDS SIMULATION` aus. Diese Liste dient nur der Information und ändert nie einen Kostenwert oder eine Zählung.
+Die Ergebnisdatei listet außerdem unter `needs_sim` die gekoppelten Abschnitte, die `MS-DIG-AWAY`, `MS-CLK-ADC` und `NOISE-3W` durchlassen, weil sie innerhalb ihres Grenzwerts liegen, aber nahe daran oder auf einem Netz, das sein freigegebener `net_signals`-Eintrag als empfindlich kennzeichnet. Der Lint beurteilt sie nicht: Prüfen Sie sie in einer Schaltungssimulation. Die Zusammenfassung gibt sie als `NEEDS SIMULATION` aus. Die Liste verwendet die Standardparameter der Regeln (der Befehl route kennt kein `--param`); ein Lint mit geänderten Parametern kann daher andere Abschnitte auflisten. Sie dient nur der Information und ändert nie einen Befund oder einen Kostenwert.
 
 ## Optionen
 

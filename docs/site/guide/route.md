@@ -95,7 +95,7 @@ connection, the two pins and a reason (for example `blocked: no path on the grid
 
 The router can close a connection although that breaks a HARD rule, for example a longer path than a length limit allows. Each such connection is listed under `force_closed` in the result file and printed as `FORCE-CLOSED` in the summary; the lint report of the copy holds the finding.
 
-The result file also lists, under `needs_sim`, the coupled runs that `MS-DIG-AWAY`, `MS-CLK-ADC` and `NOISE-3W` pass because they lie within their allowance but close to it, or on a net whose approved `net_signals` record marks it sensitive. The lint does not judge them: check them in a circuit simulation. The summary prints them as `NEEDS SIMULATION`. This list is information only and never changes a cost or a count.
+The result file also lists, under `needs_sim`, the coupled runs that `MS-DIG-AWAY`, `MS-CLK-ADC` and `NOISE-3W` pass because they lie within their allowance but close to it, or on a net whose approved `net_signals` record marks it sensitive. The lint does not judge them: check them in a circuit simulation. The summary prints them as `NEEDS SIMULATION`. The list uses the default rule parameters (the route command takes no `--param`), so a lint run with overridden parameters can list other runs. It is information only and never changes a finding or a cost.
 
 The exit code is 2 for a usage or input error, 1 when `--verify-drc` finds new DRC findings, and 0 otherwise. **An
 exit code of 0 does not mean that every net is routed**: check the summary or the result file.

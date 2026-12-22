@@ -83,3 +83,48 @@ def test_a_routed_copy_always_writes_the_list(tmp_path: Path) -> None:
     body = out.result["body"]
     assert body["needs_sim"] == [] and body["counts"]["needs_sim"] == 0
     assert list(Draft202012Validator(SCHEMA).iter_errors(copy.deepcopy(out.result))) == []
+
+
+def test_a_routed_copy_lists_the_lint_rows_in_nm() -> None:
+    from dataclasses import replace
+
+    from mixed_support import BoardSpec, PadSpec, PartSpec, entry, facts_of, finish, trk
+
+    from copperlint.core.units import mm_to_nm
+    from copperlint.pipeline import default_ruleset
+    from copperlint.routing import _needs_sim  # pyright: ignore[reportPrivateUsage]
+    from copperlint.rules.engine import lint_body
+
+    spec = BoardSpec(
+        parts=[
+            PartSpec("U1", [PadSpec("1", (0, 0), "AIN"), PadSpec("2", (1, 0), "SCLK")], at=(0, 0)),
+            PartSpec("U2", [PadSpec("1", (0, 0), "CLK")], at=(40, 0)),
+        ],
+        tracks=[trk(0, 0, 20, 0, w=0.2, net="AIN"), trk(0, 0.5, 20, 0.5, w=0.2, net="CLK")],
+    )
+    b = finish(spec)
+    facts = facts_of(b[0], {"U1": "ic", "U2": "ic"})
+    lim = entry(id="L9", rule="MS-DIG-AWAY", param="max_coupled_mm", value=25.0, on={"net": "AIN"})
+    intent = {
+        "data_converters": [entry(id="ADC1", part="U1", analog_pins=["U1.1"], digital_pins=["U1.2"])],
+        "net_classes": [entry(id="N1", nets=["CLK"], kind="clock")],
+        "limits": [lim],
+    }
+    rows = _needs_sim(b[0], b[1], b[2], intent, {}, facts)
+    full = default_ruleset()
+    only = replace(full, rules=tuple(r for r in full.rules if r.id == "MS-DIG-AWAY"))
+    lint_rows = lint_body(b[0], b[1], b[2], intent, {}, only, facts=facts)["needs_sim"]
+    assert len(rows) == len(lint_rows) == 1
+    r, m = rows[0], lint_rows[0]
+    assert r["id"] == m["id"] and r["reasons"] == m["reasons"]
+    assert r["coupled_nm"] == mm_to_nm(m["coupled_mm"]) == 20_000_000
+    assert r["gap_nm"] == 300_000 and r["allow_nm"] == 25_000_000
+    assert r["widths_nm"] == [200_000, 200_000] and r["at_nm"] == [mm_to_nm(c) for c in m["at_mm"]]
+    assert (
+        list(
+            Draft202012Validator(
+                SCHEMA["properties"]["body"]["properties"]["needs_sim"]["items"]
+            ).iter_errors(r)
+        )
+        == []
+    )

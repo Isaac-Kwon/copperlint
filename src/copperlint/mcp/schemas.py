@@ -517,19 +517,22 @@ _LINT_OUT = _out(
         "needs_sim": arr(
             obj(
                 {
+                    "id": _S,
                     "rule": _S,
                     "victim": _S,
                     "aggressor": _S,
+                    "link": _S,
                     "layers": _STRS,
                     "coupled_mm": _N,
                     "allow_mm": _N,
                     "gap_mm": _N,
                     "reasons": _STRS,
                 },
-                ["rule", "victim", "aggressor", "layers", "coupled_mm", "allow_mm", "gap_mm", "reasons"],
+                ["id", "rule", "victim", "aggressor"],
             )
         ),
         "needs_sim_total": _I,
+        "needs_sim_more": _S,
         "group_fixes": arr(
             obj(
                 {

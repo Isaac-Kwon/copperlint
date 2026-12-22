@@ -83,6 +83,6 @@ def item(
         widths,
         at,
         why,
-        tuple(rec.ids) if rec is not None and SENSITIVE in why else (),
+        tuple(sorted(rec.ids)) if rec is not None and SENSITIVE in why else (),
         link,
     )

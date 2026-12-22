@@ -218,7 +218,7 @@ def test_item_fields(rule: str) -> None:
     sim, _, allow, x, _, _ = CASES[rule]
     (it,) = sim({allow: x})
     assert it.rule == rule and it.allow == nm(x) and it.layers == ("F.Cu",)
-    assert it.widths == (nm(0.2), nm(0.2)) and 0 <= it.gap <= nm(0.5)
+    assert it.widths == (nm(0.2), nm(0.2)) and it.gap == nm(0.3)  # 0.5 pitch minus the 0.2 width
     assert sim_id(rule, it.discriminator).startswith(f"{rule}:sim:")
 
 
@@ -249,6 +249,14 @@ def test_two_runs_and_a_reordered_intent_give_the_same_list() -> None:
     one = dig_sim({"max_coupled_mm": 25.0}, dig_intent(a, b))
     two = dig_sim({"max_coupled_mm": 25.0}, dig_intent(b, a))
     assert one == two == dig_sim({"max_coupled_mm": 25.0}, dig_intent(a, b))
+
+
+def test_records_of_one_victim_are_sorted() -> None:
+    r1 = entry(id="R1", nets=["AIN"], role="victim")
+    r2 = entry(id="R2", nets=["AIN"], role="victim")
+    for order in ((r1, r2), (r2, r1)):
+        (hit,) = dig_sim({"max_coupled_mm": 100.0}, dig_intent(*order))
+        assert hit.records == ("R1", "R2")
 
 
 def test_a_proposed_record_is_not_read() -> None:
@@ -297,3 +305,48 @@ def test_the_report_schema_accepts_the_item_and_refuses_an_unknown_field() -> No
     }
     assert list(check.iter_errors(row)) == []
     assert list(check.iter_errors({**row, "extra": 1})) != []
+
+
+# ---- the engine: the body with and without the list --------------------------------------------------------
+
+
+def dig_body(allowance_mm: float) -> dict[str, Any]:
+    from dataclasses import replace
+
+    from copperlint.pipeline import default_ruleset
+    from copperlint.rules.engine import lint_body
+
+    b = dig_board()
+    full = default_ruleset()
+    only = replace(full, rules=tuple(r for r in full.rules if r.id == "MS-DIG-AWAY"))
+    lim = entry(id="L9", rule="MS-DIG-AWAY", param="max_coupled_mm", value=allowance_mm, on={"net": "AIN"})
+    facts = facts_of(b[0], {"U1": "ic", "U2": "ic"})
+    return lint_body(b[0], b[1], b[2], dig_intent(limits=[lim]), {}, only, facts=facts)
+
+
+def test_the_body_is_the_same_with_the_list_off_and_the_key_is_omitted_when_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    on = dig_body(25.0)
+    assert len(on["needs_sim"]) == 1 and on["needs_sim"][0]["id"].startswith("MS-DIG-AWAY:sim:")
+    monkeypatch.setattr(MsDigAway, "needs_simulation", lambda self, *a, **k: [])
+    off = dig_body(25.0)
+    assert "needs_sim" not in off
+    rest = {k: v for k, v in on.items() if k != "needs_sim"}
+    assert rest == off  # violations, summary and every other key
+
+
+def test_rows_are_sorted_and_a_repeated_id_is_refused() -> None:
+    from copperlint.rules.engine import _needs_sim_rows  # pyright: ignore[reportPrivateUsage]
+    from copperlint.rules.report import DuplicateViolationId
+
+    def item(victim: str, disc: str) -> SimItem:
+        return SimItem("NOISE-3W", disc, victim, "CLK", ("F.Cu",), 1, 2, 3, (4, 4), (0, 0), (ns.NEAR,))
+
+    rows = _needs_sim_rows([item("B", "d2"), item("A", "d1"), item("A", "d0")], (0, 0))
+    assert [(r["victim"], r["id"]) for r in rows] == sorted(
+        [(r["victim"], r["id"]) for r in rows], key=lambda t: (t[0], t[1])
+    )
+    assert [r["victim"] for r in rows] == ["A", "A", "B"]
+    with pytest.raises(DuplicateViolationId):
+        _needs_sim_rows([item("A", "d1"), item("A", "d1")], (0, 0))
