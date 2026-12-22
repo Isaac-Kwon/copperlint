@@ -1121,13 +1121,12 @@ class VariantService:
             )
         if route is not None and opts.get("congestion"):
             heat = HeatGrid.from_rudy(route["rudy"])
-        routed = route is not None and route["full"] is not None
+        full = None if route is None else route["full"]
+        routed = full is not None
         opens: tuple[tuple[int, int, int, int], ...] = ()
-        if opts.get("ratsnest") and routed:
-            assert route is not None
+        if opts.get("ratsnest") and full is not None:
             opens = tuple(
-                (mm_to_nm(o[1]), mm_to_nm(o[2]), mm_to_nm(o[3]), mm_to_nm(o[4]))
-                for o in route["full"]["open"]
+                (mm_to_nm(o[1]), mm_to_nm(o[2]), mm_to_nm(o[3]), mm_to_nm(o[4])) for o in full["open"]
             )
         moved = tuple(p[0] for p in poses) if opts.get("diff") else ()
         if opens or opts.get("diff"):
