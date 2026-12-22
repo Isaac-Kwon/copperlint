@@ -34,7 +34,9 @@ def footprints(spec: BenchBoard) -> int:
     return spec.board.read_bytes().count(b"(footprint ")
 
 
-def bench_board(spec: BenchBoard, out: Path, *, timeout_s: float, repeat: int) -> dict[str, Any]:
+def bench_board(
+    spec: BenchBoard, out: Path, *, timeout_s: float, repeat: int, lns: bool = False, seed: int = 0
+) -> dict[str, Any]:
     folder = out / spec.set / spec.name
     folder.mkdir(parents=True, exist_ok=True)
     record = folder / "record.json"
@@ -46,6 +48,9 @@ def bench_board(spec: BenchBoard, out: Path, *, timeout_s: float, repeat: int) -
         cmd += ["--project", str(spec.project.resolve())]
     if spec.intent is not None:
         cmd += ["--intent", str(spec.intent.resolve())]
+    if lns:
+        cmd += ["--lns"]
+    cmd += ["--seed", str(seed)]
     failed = {"board": spec.name, "set": spec.set}
     try:
         with (folder / "run.log").open("w", encoding="utf-8") as log:
@@ -154,6 +159,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--history", type=Path, default=bench_history.DEFAULT_PATH)
     ap.add_argument("--note", default="router bench")
     ap.add_argument("--timeout", type=float, default=900.0, help="seconds per board")
+    ap.add_argument("--lns", action="store_true", help="run the large-neighbourhood search stage")
+    ap.add_argument("--seed", type=int, default=0, help="seed of the search")
     ap.add_argument("--repeat", type=int, default=1, help="runs per board; above 1 also checks determinism")
     ns = ap.parse_args(argv)
 
@@ -184,7 +191,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     ns.out.mkdir(parents=True, exist_ok=True)
     records: list[dict[str, Any]] = []
     for spec in boards:
-        records.append(bench_board(spec, ns.out, timeout_s=ns.timeout, repeat=ns.repeat))
+        records.append(
+            bench_board(spec, ns.out, timeout_s=ns.timeout, repeat=ns.repeat, lns=ns.lns, seed=ns.seed)
+        )
         print(table(records[-1:]).splitlines()[1], flush=True)
         with (ns.out / f"{ns.set_}.jsonl").open("w", encoding="utf-8", newline="\n") as f:
             f.writelines(json.dumps(r, sort_keys=True) + "\n" for r in records)

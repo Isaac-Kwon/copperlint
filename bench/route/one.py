@@ -160,7 +160,15 @@ def _without_fills(copy: bytes) -> bytes:
     return bytes(out + copy[pos:])
 
 
-def run(spec: BenchBoard, folder: Path, *, repeat: int = 1, freerouting_s: float = 300.0) -> dict[str, Any]:
+def run(
+    spec: BenchBoard,
+    folder: Path,
+    *,
+    repeat: int = 1,
+    freerouting_s: float = 300.0,
+    lns: bool = False,
+    seed: int = 0,
+) -> dict[str, Any]:
     board = working_copy(spec, folder)
     text, read = _load_text_and_board(board)
     layers = len(read.static.stackup.copper_layers)
@@ -187,7 +195,7 @@ def run(spec: BenchBoard, folder: Path, *, repeat: int = 1, freerouting_s: float
         outcome = route_file(
             board,
             out,
-            options=RouteOptions(),
+            options=RouteOptions(lns=lns, seed=seed),
             fab=fab,
             intent=None if spec.intent is None else intent_copy(board),
             verify_drc=True,
@@ -220,9 +228,11 @@ def main() -> int:
     ap.add_argument("--work", type=Path, required=True)
     ap.add_argument("--record", type=Path, required=True)
     ap.add_argument("--repeat", type=int, default=1)
+    ap.add_argument("--lns", action="store_true")
+    ap.add_argument("--seed", type=int, default=0)
     ns = ap.parse_args()
     spec = BenchBoard(ns.name, ns.set_, ns.board, ns.project, ns.intent)
-    record = run(spec, ns.work, repeat=ns.repeat)
+    record = run(spec, ns.work, repeat=ns.repeat, lns=ns.lns, seed=ns.seed)
     ns.record.write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     return 0
 

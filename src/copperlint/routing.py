@@ -680,6 +680,7 @@ def route_file(
             "exact_rejects": result.exact_rejects,
             "retries": result.retries,
             "units": {**stage_units, "joins": joins_units},
+            **({"lns": dict(result.lns)} if result.lns else {}),
         },
         "counts": {
             "nets": len(nets),

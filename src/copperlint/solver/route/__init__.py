@@ -37,6 +37,7 @@ from copperlint.solver.route.commit import NetWork, Session, Unrouted
 from copperlint.solver.route.fanout import MAX_NM, FanoutMiss, FanoutNet, FanoutResult, fanout
 from copperlint.solver.route.grid import Grid, make_grid, pitch_for
 from copperlint.solver.route.key import Key
+from copperlint.solver.route.lns import END_NAMES
 from copperlint.solver.route.obstacles import BLOCKED, RuleClass, rasterise, stencils
 from copperlint.solver.route.plan import POUR, PlanNet, RouteOptions, RoutingPlan, make_plan
 from copperlint.solver.route.planes import PlaneMap, PlaneRow
@@ -99,6 +100,8 @@ class RouteResult:
     ``expansions_used`` once the caller has added its ``joins``."""
     key: Key = Key(0)
     """The routing key (open connections, HARD, soft, tie-break) of the committed copper."""
+    lns: Mapping[str, int | str] | None = None
+    """Large-neighbourhood search counters (steps, accepts, lateral, refused, end); None if off."""
 
 
 def _allow_in_pads(
@@ -440,7 +443,20 @@ def _prepare(
         ]
         shares = {**SHARES, **options.shares}
         session = Session(
-            static, placement, obs, grid, raster, works, mult, off, idx, params, allow, shares=shares
+            static,
+            placement,
+            obs,
+            grid,
+            raster,
+            works,
+            mult,
+            off,
+            idx,
+            params,
+            allow,
+            shares=shares,
+            lns=options.lns,
+            seed=options.seed,
         )
     return _Prepared(
         plan,
@@ -554,7 +570,21 @@ def route_board(
         _fanout_pads(static, fan),
         dict(session.units) if session else dict.fromkeys(SHARES, 0),
         session.key if session else Key(0),
+        _lns_stats(session),
     )
+
+
+def _lns_stats(session: Session | None) -> dict[str, int | str] | None:
+    if session is None or not session.lns_stats.get("steps"):
+        return None
+    s = session.lns_stats
+    return {
+        "steps": s["steps"],
+        "accepts": s["accepts"],
+        "lateral": s["lateral"],
+        "refused": s["refused"],
+        "end": END_NAMES[s.get("end", 0)],
+    }
 
 
 def _fanout_pads(static: BoardStatic, fan: FanoutResult | None) -> dict[tuple[str, str], str]:

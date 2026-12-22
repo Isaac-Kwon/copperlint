@@ -103,7 +103,7 @@ def test_v2_declines_unsupported_words() -> None:
     good = [*args[-1], 2, 600, 500, 800, *V2_DEFAULTS[4:]]  # type: ignore[misc]
     none = np.zeros(0, dtype=np.int64)
     assert route_grid2_py(*args[:-1], np.array(good, dtype=np.int64), none) is not None  # type: ignore[arg-type]
-    for at, value in ((16, 1), (17, 1001), (20, 1), (27, 1), (31, 1)):
+    for at, value in ((16, 1), (17, 1001), (20, 2), (27, 1), (31, 1)):
         bad = list(good)
         bad[at] = value
         assert route_grid2_py(*args[:-1], np.array(bad, dtype=np.int64), none) is None  # type: ignore[arg-type]

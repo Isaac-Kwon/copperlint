@@ -240,6 +240,7 @@ def _cmd_route(ns: argparse.Namespace) -> int:
             layers=names(ns.layers),
             include_proposed=ns.include_proposed,
             seed=ns.seed,
+            lns=ns.lns,
             budget=ns.budget,
             pitch=pitch_from_mm(ns.pitch),
         )
@@ -463,7 +464,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="run kicad-cli DRC on input and copy; exit 1 on new findings",
     )
     ro.add_argument("--lint", action="store_true", help="also lint before and after")
-    ro.add_argument("--seed", type=int, default=0, help="recorded only")
+    ro.add_argument("--seed", type=int, default=0, help="seeds the large-neighbourhood search (--lns)")
+    ro.add_argument(
+        "--lns",
+        action="store_true",
+        help="search the open nets with a large-neighbourhood search and re-run the kernel on copper "
+        "the exact check refuses (default: off)",
+    )
     ro.add_argument(
         "--units",
         "--budget",
