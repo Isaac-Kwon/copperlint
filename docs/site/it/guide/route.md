@@ -1,5 +1,5 @@
 ---
-translates: 9e2352f7225d
+translates: d683ad66abcf
 ---
 
 # Routing di una copia
@@ -107,7 +107,7 @@ delle finestre di attraversamento: i net che devono attraversare un confine di p
 alimentazione e di massa; i net colati ne restano fuori), i net che restano su una partizione con un contorno
 `region_mm` disegnato o con massa divisa e, su una partizione analogica, i net di segnale di componenti fuori da ogni
 partizione, che lì non hanno finestra. Su una partizione con massa divisa senza `region_mm` la fascia segue il
-contorno della zona di rame, dove la regola misura. La fascia è tagliata con la geometria della regola stessa e
+contorno della zona di rame, dove la regola misura; i net estranei a quella partizione lì non hanno finestra, perché la regola non permette loro alcun attraversamento di quel contorno. La fascia è tagliata con la geometria della regola stessa e
 si apre solo dove una pista lascia la regione dentro una finestra di quella partizione. Un net con il muro e senza
 connessioni sotto `partition_zones.relaxed` non fa quindi alcun attraversamento che la regola segnali fuori dalle
 finestre (la ricerca vede gli assi delle piste tra i punti della griglia, non il breve collegamento dalla griglia a

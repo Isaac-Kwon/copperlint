@@ -200,7 +200,10 @@ def test_units_are_recorded_per_stage(src: Path, tmp_path: Path) -> None:
 
 
 def test_units_option_is_the_budget(src: Path, tmp_path: Path) -> None:
-    a, b = tmp_path / "a.kicad_pcb", tmp_path / "b.kicad_pcb"
+    # the same copy name in two folders: the body records the output names
+    (tmp_path / "units").mkdir()
+    (tmp_path / "budget").mkdir()
+    a, b = tmp_path / "units" / "a.kicad_pcb", tmp_path / "budget" / "a.kicad_pcb"
     args = ["route", str(src), "--nets", "SIG", "--no-refill"]
     assert main([*args, "-o", str(a), "--units", "500000"]) == 0
     assert main([*args, "-o", str(b), "--budget", "500000"]) == 0

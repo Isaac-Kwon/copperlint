@@ -928,6 +928,60 @@ def test_a_split_ground_without_a_drawn_region_is_crossed_on_the_pours_outline()
     assert not any("pour's outline, not on this region" in n for n in plan.notes)
 
 
+def test_a_foreign_net_of_a_split_outline_gets_a_closed_twin_and_is_never_counted_above_the_rule() -> None:
+    """PART-CROSS judges a net foreign to a split partition without ``region_mm`` on the pour's outline and
+    allows it no crossing there: the builder puts it on a twin ``ANA:foreign`` with no window and the band
+    all round (no PART-AD price), and the kernel's count of a track across it equals the rule's."""
+    from copperlint.solver.route import negotiate as ng
+
+    static, pl, it, facts = _with_foreign(
+        [
+            Part("D2", [("1", 0, 0, "F")], at=(5 * MM, -5 * MM)),
+            Part("D3", [("1", 0, 0, "F")], at=(5 * MM, 13 * MM)),
+        ]
+    )
+    lay = pa.zone_layout(static, pl, it, RuleContext("PART-AD", 1.0, {}, facts=facts))
+    ctx = RuleContext("GND-POLICY", 1.0, {}, facts=facts)
+    judged = {j.spec.pid: dict(j.judges) for j in pcr.judged_partitions(static, pl, it, lay, ctx, ctx)}
+    assert judged["ANA"]["F"] == "foreign"
+    nets = sorted(n.name for n in static.nets)
+    plan = build_zones(
+        static, pl, it, grid=GRID, layers=LAYERS, nets=nets, facts=facts, params=ZoneParams(mode="wall")
+    )
+    assert plan is not None
+    twin = next(z for z in plan.zones if z.id == "ANA:foreign")
+    assert twin.role == "foreign" and twin.window == () and twin.w_q16 == 0 and twin.gate_cells > 0
+    assert gate_nets(plan, "ANA:foreign") == {"F"}
+    f = next(nz for nz in plan.nets if nz.net == "F")
+    assert f.wall_gate == 1 << twin.index, "of the gate bands, the twin's alone"
+    n = GRID.nx * GRID.ny
+    zones = ng._parse_zones(plan.payload(), n, 2, len(plan.nets))
+    assert zones is not None
+    zones = ng._parse_cross(plan.cross_payload(), n, zones)
+    assert zones is not None
+    for x in (3.0, 5.0, 6.5):
+        path = line(GRID, (x, -5), (x, 13))
+        rule = min(rule_outside(static, pl, it, facts, GRID, "F", [path], m) for m in (False, True))
+        assert rule == 2 and ng._crossings(zones, twin.index, [path], GRID.nx, n, 1000, 1414) == rule
+
+
+def _with_foreign(extra: list[Any]) -> tuple[Any, Any, dict[str, Any], dict[str, Any]]:
+    """ANA (split ground, no drawn region: members A1 and A2, boundary part B1) and DIG (drawn 10..20 mm
+    square) as in :func:`drawn_pair`, with ``extra`` parts made members of DIG."""
+    parts = [
+        Part("A1", [("1", 0, 0, "S"), ("2", MM, 0, "OWN"), ("3", 0, MM, "VDDA")], at=(3 * MM, 5 * MM)),
+        Part("A2", [("1", 0, 0, "OWN")], at=(7 * MM, 3 * MM)),
+        Part("B1", [("1", 0, 0, "S")], at=(10 * MM, 8 * MM)),
+        Part("D1", [("1", 0, 0, "S")], at=(15 * MM, 5 * MM)),
+        *extra,
+    ]
+    static, pl, _ = build_parts(parts)
+    ana = entry("ANA", "analog", ["A1", "A2"], boundary=["B1"])
+    ana["ground_policy"] = "split_at_boundary"
+    dig = entry("DIG", "digital", ["D1", *(p.ref for p in extra)], region=square(10, 0, 20, 10))
+    return static, pl, {"partitions": [ana, dig]}, simple_facts(static)
+
+
 def line(grid: Grid, a: tuple[float, float], b: tuple[float, float], layer: int = 0) -> list[int]:
     """The states of the straight grid path (orthogonal or diagonal) from ``a`` to ``b`` (mm) on ``layer``."""
     (i0, j0), (i1, j1) = (

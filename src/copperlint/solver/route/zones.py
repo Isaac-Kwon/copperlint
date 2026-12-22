@@ -32,7 +32,9 @@ nets of a partition with a drawn outline (``region_mm`` or a split ground), get 
 partition's zone. A split-ground partition without ``region_mm`` is crossed on the pour's outline: its
 crossing nets go on a zone ``<pid>:outline`` built on that outline (no PART-AD price). Digital signal nets of
 parts outside every partition (``unzoned``) go on a twin zone ``<pid>:unzoned`` of an analog partition: no
-window, a gate band all round, no PART-AD price.
+window, a gate band all round, no PART-AD price. The rule's ``foreign`` nets of such a split outline (where it
+differs from PART-AD's region) go on a twin ``<pid>:foreign`` built the same way: the rule allows them no
+crossing of the pour's outline at all.
 
 The wall and the count are two cell sets, each wrong only to its safe side. The *wall* (``gate``) is exact:
 every move between two neighbouring cells that meets the outline is cut as the crossing rule cuts copper
@@ -46,12 +48,14 @@ windows: a net two partitions judge passes a shared outline where both are open.
 than the rule does: the uncounted cells (``window``) are the windows grown by one cell, the ends of every move
 that meets the outline within a window of any zone of the family, and, for the later of two zones that share
 an outline (a cell of one within one cell of the other's), the earlier zone's cells there, which counts the
-crossing once. The ``CROSS`` section (tag 7, ``ZonePlan.cross_section``) gives the kernel per zone the cells
-it reads as lying on the outline (their centre is on it, or a move from them meets the outline in a way the
-sides of its two ends do not tell: a clipped corner, a gap between two hulls narrower than the pitch, a
-crossing at the centre of a diagonal) and the fold length ``min_excursion_mm`` plus two pitches, so the kernel
-counts the rule's places and folds the excursions the rule folds; the count is never above what the rule
-reports on the same copper.
+crossing once; a ``window`` zone next to a ``:foreign`` twin leaves out the twin's cells whatever their order,
+as the rule reports such a crossing once, as the stricter ``foreign`` one (for every net of the zone, not only
+the twin's: the count leaves out more, never less). The ``CROSS`` section (tag 7, ``ZonePlan.cross_section``)
+gives the kernel per zone the cells it reads as lying on the outline (their centre is on it, or a move from
+them meets the outline in a way the sides of its two ends do not tell: a clipped corner, a gap between two
+hulls narrower than the pitch, a crossing at the centre of a diagonal) and the fold length
+``min_excursion_mm`` plus two pitches, so the kernel counts the rule's places and folds the excursions the
+rule folds; the count is never above what the rule reports on the same copper.
 
 Per (net, zone) the net gets a mask bit in one of four masks: ``wall_in`` (closed on the interior),
 ``wall_gate`` (closed on the gate band), ``price_in`` / ``price_gate`` (a search price instead of a wall).
@@ -124,8 +128,8 @@ if TYPE_CHECKING:
 
 MAX_ZONES: Final = 16
 """At most 16 zones (heuristic, as ``MAX_CLASSES``): the kernel masks are 16 bits. Past it the partitions'
-main zones are kept first, then the twins (``:outline``, ``:unzoned``) and the body zones in build order;
-each dropped zone gets a note."""
+main zones are kept first, then the twins (``:outline``, ``:unzoned``, ``:foreign``) and the body zones in
+build order; each dropped zone gets a note."""
 FAR_WINDOW_FACTOR: Final = 3
 """A crossing net is priced on a zone's gate band, not walled, when the shortest way between a pad inside and
 a pad outside through an open gate cell is longer than this many times the straight distance between any pad
@@ -203,7 +207,8 @@ class Zone:
     role: str = "inside"
     """``inside`` (the partition's PART-AD region: foreign nets, and crossing nets where the crossing rule
     measures the same outline), ``outline`` (the split ground's outline the crossing rule measures instead),
-    ``unzoned`` (the analog region closed to nets of parts outside every partition, no windows), ``body``."""
+    ``unzoned`` (the analog region closed to nets of parts outside every partition, no windows), ``foreign``
+    (the split outline closed to the crossing rule's foreign nets, no windows), ``body``."""
     uncounted_cells: int = 0
     """Cells of the ``window`` runs: where a move across the outline is not counted (the windows grown by one
     cell, the ends of the moves that meet the outline within a window, and the cells next to an earlier zone
@@ -636,9 +641,11 @@ class _Z:
     """The zone's own window cells, before the windows of a zone it shares an outline with."""
     foreign: tuple[str, ...]
     crossing: tuple[str, ...]
-    """Nets walled or priced on the gate band: the crossing rule's ``window`` or ``unzoned`` nets."""
+    """Nets walled or priced on the gate band: the crossing rule's ``window``, ``unzoned`` or ``foreign``
+    nets."""
     family: str
-    """``window`` or ``unzoned`` for a zone with crossing nets (only zones of one family share an outline),
+    """``window`` or ``unzoned`` (also a ``foreign`` twin: closed all round) for a zone with crossing nets
+    (only zones of one family share an outline, but a ``window`` zone leaves out a ``foreign`` twin's cells),
     else empty."""
     w_q16: int
     min_nm: int
@@ -784,7 +791,9 @@ def _finish(live: Sequence[_Z], grid: Grid) -> None:
     one (inside or on its outline) lies within one cell of the other's. The crossing rule reads a crossing
     there as one crossing, allowed in a window of either partition: so the uncounted cells of each hold the
     other's window cells that lie within one cell of it, and the later zone does not count a move across the
-    outline that touches the earlier zone's cells next to it (the earlier zone counts it once). Window cells
+    outline that touches the earlier zone's cells next to it (the earlier zone counts it once). A ``window``
+    zone next to a ``foreign`` twin of another partition leaves out the twin's cells there whatever the order:
+    the rule reports such a crossing once, as the stricter ``foreign`` one. Window cells
     are grown by one cell, and the ends of every move that meets the outline within ``SHARED_TOL`` of a window
     of any zone of the family are uncounted as well, so a crossing the rule may read as in a window is never
     counted. A cell at an end of a move whose cut its ends' sides do not tell (``_regular``: a clipped corner,
@@ -811,12 +820,15 @@ def _finish(live: Sequence[_Z], grid: Grid) -> None:
         if z.family:
             here = near[id(z)]
             for m, o in enumerate(live):
-                if o is z or o.family != z.family or o.subject == z.subject:
+                # a foreign zone's crossing is the stricter one: a window zone next to it leaves it out
+                stricter = z.family == "window" and o.role == "foreign"
+                if o is z or (o.family != z.family and not stricter) or o.subject == z.subject:
                     continue
                 if not (here & (o.inside | o.on)).any():
                     continue
-                cwin |= o.windows & here
-                if m < k:
+                if o.family == z.family:
+                    cwin |= o.windows & here
+                if m < k or stricter:
                     exempt |= (o.inside | o.on) & here
         grown = dilate(cwin) if cwin.any() else cwin
         band = gate_mask(z.inside)
@@ -1116,18 +1128,19 @@ def build_zones(
         judges = {n: j for n, j in jd.judges.items() if n in wanted} if jd is not None else {}
         win_nets = tuple(n for n, j in judges.items() if j == "window")
         unz_nets = tuple(n for n, j in judges.items() if j == "unzoned")
+        for_nets = tuple(n for n, j in judges.items() if j == "foreign")
         same = jd is None or jd.region is None or _same_region(jd.region, reg)
         cinside = inside
-        if not same and jd is not None and jd.region is not None and (win_nets or unz_nets):
+        if not same and jd is not None and jd.region is not None and (win_nets or unz_nets or for_nets):
             cinside = polygon_mask(jd.region.hulls, grid)
             if not cinside.any():
                 notes.append(
                     f"zone {sp.pid}: the split ground's outline holds no cell centre at pitch {grid.p} nm; "
                     "its crossing nets are neither walled nor priced"
                 )
-                win_nets, unz_nets = (), ()
+                win_nets, unz_nets, for_nets = (), (), ()
         measured = jd.region if not same and jd is not None and jd.region is not None else reg
-        on = outline_mask(measured.hulls, grid) & ~cinside if win_nets or unz_nets else none
+        on = outline_mask(measured.hulls, grid) & ~cinside if win_nets or unz_nets or for_nets else none
         main_cross = win_nets if same else ()
         rings = measured.rings
         built.append(
@@ -1161,6 +1174,23 @@ def build_zones(
                     none,
                     (),
                     unz_nets,
+                    "unzoned",
+                    on,
+                    rings,
+                    windows,
+                )
+            )
+        if for_nets:
+            # the crossing rule's foreign nets of a split outline: no crossing is allowed, as for unzoned
+            built.append(
+                partition_zone(
+                    f"{sp.pid}:foreign",
+                    sp,
+                    "foreign",
+                    cinside,
+                    none,
+                    (),
+                    for_nets,
                     "unzoned",
                     on,
                     rings,
