@@ -74,6 +74,24 @@ Critical nets, and clock and critical net classes, are routed before the others.
 error. `--include-proposed` uses proposed entries too, but never makes a solid join from them. The
 [intent schema](../schemas/intent.schema.json) has every field.
 
+## Partition zones
+
+With approved `partitions` in the design intent, the router can keep each net out of the partitions it is foreign
+to, read the way the lint reads them: the region `PART-AD` measures, and the bodies of the converters, references
+and analog boundary parts that `AN-DIG-UNDER` protects.
+
+- `--zones wall` closes those cells to the foreign nets. When a connection has no other path, it is routed through
+  the wall once more and counted in `stats.zone_relaxed` of the result.
+- `--zones cost` adds a price for each step into such a cell instead (`zone_mult` in the routing `params`, in
+  thousandths of a base step).
+- `--zones off` routes without zones. Without the option, the `zone_mode` routing parameter decides; its default is
+  `off`.
+
+Some pairs get a price even in `wall` mode, for example a net with a pad inside the partition. The result lists them
+with the reason under `partition_zones.cost_only`, and the summary prints them. Poured nets get no wall and no price,
+and the zones lie on the track layers only. A board without partitions builds no zone, so its result is the same
+as with `--zones off`. Crossings of a partition boundary are not walled or priced yet: no rule reports them.
+
 ## Zones and `kicad-cli`
 
 The router plans pour zones but does not fill them. When `kicad-cli` is found, the zones of the copy are refilled (on
@@ -110,6 +128,7 @@ exit code of 0 does not mean that every net is routed**: check the summary or th
 | `--pour-layers LAYER[,...]` | pour layers (default: the last copper layer) |
 | `--layers LAYER[,...]` | track layers (default: the routing entries' layers, else all) |
 | `--include-proposed` | use proposed routing entries too |
+| `--zones off\|cost\|wall` | partition zones (default: the intent's `zone_mode`, else `off`) |
 | `--refill`, `--no-refill` | refill the copy's zones with `kicad-cli` (default: on when it is found) |
 | `--verify-drc` | compare the DRC of input and copy |
 | `--lint` | lint before and after |

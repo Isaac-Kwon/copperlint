@@ -1,5 +1,5 @@
 ---
-translates: f731b0587f99
+translates: ac5d6c2fc243
 ---
 
 # 사본 배선
@@ -59,6 +59,16 @@ routing:
 
 critical 넷과 clock, critical 넷 클래스는 다른 넷보다 먼저 배선합니다. `params`는 `via_cost`, `iterations`, `budget`도 받습니다. 승인된 항목 둘이 한 넷에 다른 방식이나 다른 층을 주면 오류입니다. `--include-proposed`는 제안(proposed) 항목도 쓰지만, 제안 항목에서는 솔리드 연결을 만들지 않습니다. 모든 필드는 [의도 스키마](../schemas/intent.schema.json)에 있습니다.
 
+## 파티션 존
+
+설계 의도에 승인된 `partitions`가 있으면, 라우저는 각 넷을 그 넷이 속하지 않는(foreign) 파티션 밖에 둘 수 있습니다. 파티션은 린트가 읽는 방식 그대로 읽습니다. `PART-AD`가 측정하는 영역, 그리고 `AN-DIG-UNDER`가 보호하는 컨버터, 레퍼런스, 아날로그 경계 부품의 몸체입니다.
+
+- `--zones wall`은 그 셀을 foreign 넷에 닫습니다. 다른 경로가 없는 연결은 벽을 지나도록 한 번 더 배선하고, 결과의 `stats.zone_relaxed`에 셉니다.
+- `--zones cost`는 대신 그런 셀로 들어가는 걸음마다 가격을 더합니다(routing `params`의 `zone_mult`, 기본 걸음의 1/1000 단위).
+- `--zones off`는 존 없이 배선합니다. 옵션을 주지 않으면 routing 파라미터 `zone_mode`가 정하며, 기본값은 `off`입니다.
+
+`wall` 모드에서도 가격만 받는 쌍이 있습니다. 예를 들어 파티션 안에 패드가 있는 넷입니다. 결과는 이런 쌍을 이유와 함께 `partition_zones.cost_only`에 나열하고, 요약에도 출력합니다. pour되는 넷은 벽도 가격도 받지 않으며, 존은 트랙 층에만 놓입니다. 파티션이 없는 보드는 존을 만들지 않으므로 결과가 `--zones off`와 같습니다. 파티션 경계를 가로지르는 것은 아직 벽도 가격도 받지 않습니다. 그것을 보고하는 규칙이 아직 없습니다.
+
 ## 존과 `kicad-cli`
 
 라우저는 pour 존을 계획하지만 채우지는 않습니다. `kicad-cli`를 찾으면 사본의 존을 다시 채우고(copperlint 자체 임시 사본에서), 두 개 이상의 층에 pour되는 넷에 스티칭 비아를 놓고, 새로 생긴 끊어진(dangling) 트랙과 비아를 지운 뒤, 다시 채운 보드에서 모든 넷의 연결 수를 셉니다.
@@ -88,6 +98,7 @@ critical 넷과 clock, critical 넷 클래스는 다른 넷보다 먼저 배선�
 | `--pour-layers LAYER[,...]` | pour 층 (기본: 마지막 동박층) |
 | `--layers LAYER[,...]` | 트랙 층 (기본: routing 항목의 층, 없으면 전체) |
 | `--include-proposed` | 제안 routing 항목도 사용합니다 |
+| `--zones off\|cost\|wall` | 파티션 존(기본값: 의도의 `zone_mode`, 없으면 `off`) |
 | `--refill`, `--no-refill` | `kicad-cli`로 사본의 존을 다시 채웁니다 (찾으면 기본 켜짐) |
 | `--verify-drc` | 입력과 사본의 DRC를 비교합니다 |
 | `--lint` | 배선 전후를 린트합니다 |

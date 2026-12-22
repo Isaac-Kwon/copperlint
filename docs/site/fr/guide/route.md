@@ -1,5 +1,5 @@
 ---
-translates: f731b0587f99
+translates: ac5d6c2fc243
 ---
 
 # Router une copie
@@ -82,6 +82,25 @@ aussi `via_cost`, `iterations` et `budget`. Deux entrées approuvées qui donnen
 différentes sont une erreur. `--include-proposed` utilise aussi les entrées proposées, mais n'en tire jamais un
 raccordement plein. Le [schéma de l'intention](../schemas/intent.schema.json) décrit tous les champs.
 
+## Zones de partition
+
+Avec des `partitions` approuvées dans l'intention de conception, le routeur peut tenir chaque net hors des partitions
+qui lui sont étrangères, lues comme le lint les lit : la région que mesure `PART-AD`, et les corps des convertisseurs,
+des références et des composants analogiques de frontière que protège `AN-DIG-UNDER`.
+
+- `--zones wall` ferme ces cellules aux nets étrangers. Quand une connexion n'a pas d'autre chemin, elle est routée une
+  fois de plus à travers le mur et comptée dans `stats.zone_relaxed` du résultat.
+- `--zones cost` ajoute plutôt un prix à chaque pas vers une telle cellule (`zone_mult` dans les `params` de routage, en
+  millièmes d'un pas de base).
+- `--zones off` route sans zones. Sans l'option, le paramètre de routage `zone_mode` décide ; sa valeur par défaut est
+  `off`.
+
+Certaines paires reçoivent un prix même en mode `wall`, par exemple un net qui a un pad dans la partition. Le résultat
+les liste avec la raison sous `partition_zones.cost_only`, et le résumé les affiche. Les nets traités en plan de masse
+ne reçoivent ni mur ni prix, et les zones ne couvrent que les couches de pistes. Une carte sans partitions ne construit
+aucune zone : son résultat est le même qu'avec `--zones off`. Les traversées d'une frontière de partition ne sont pas
+encore murées ni tarifées : aucune règle ne les signale.
+
 ## Zones et `kicad-cli`
 
 Le routeur prévoit les zones des plans de masse mais ne les remplit pas. Lorsque `kicad-cli` est trouvé, les zones de la
@@ -120,6 +139,7 @@ Le fichier de résultat liste aussi, sous `needs_sim`, les tronçons couplés qu
 | `--pour-layers LAYER[,...]` | couches de plan (par défaut : la dernière couche de cuivre) |
 | `--layers LAYER[,...]` | couches de pistes (par défaut : les couches des entrées de routage, sinon toutes) |
 | `--include-proposed` | utiliser aussi les entrées de routage proposées |
+| `--zones off\|cost\|wall` | zones de partition (par défaut : le `zone_mode` de l'intention, sinon `off`) |
 | `--refill`, `--no-refill` | remplir de nouveau les zones de la copie avec `kicad-cli` (par défaut : activé lorsqu'il est trouvé) |
 | `--verify-drc` | comparer le DRC de l'entrée et de la copie |
 | `--lint` | vérifier avant et après |

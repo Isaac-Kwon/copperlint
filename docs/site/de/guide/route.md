@@ -1,5 +1,5 @@
 ---
-translates: f731b0587f99
+translates: ac5d6c2fc243
 ---
 
 # Eine Kopie routen
@@ -82,6 +82,25 @@ Kritische Netze sowie Takt- und kritische Netzklassen werden vor den anderen ger
 unterschiedliche Lagen geben, sind ein Fehler. `--include-proposed` verwendet auch vorgeschlagene Einträge, erzeugt aus
 ihnen aber nie eine massive Anbindung. Das [Intent-Schema](../schemas/intent.schema.json) enthält alle Felder.
 
+## Partitionszonen
+
+Mit freigegebenen `partitions` im Design-Intent kann der Router jedes Netz aus den Partitionen heraushalten, die ihm
+fremd sind, so gelesen, wie der Lint sie liest: die Region, die `PART-AD` misst, und die Körper der Wandler, Referenzen
+und analogen Grenzbauteile, die `AN-DIG-UNDER` schützt.
+
+- `--zones wall` sperrt diese Zellen für die fremden Netze. Hat eine Verbindung keinen anderen Weg, wird sie noch einmal
+  durch die Wand geroutet und in `stats.zone_relaxed` des Ergebnisses gezählt.
+- `--zones cost` berechnet stattdessen für jeden Schritt in eine solche Zelle einen Preis (`zone_mult` in den Routing-`params`,
+  in Tausendsteln eines Grundschritts).
+- `--zones off` routet ohne Zonen. Ohne die Option entscheidet der Routing-Parameter `zone_mode`; sein Standard ist
+  `off`.
+
+Manche Paare erhalten auch im Modus `wall` nur einen Preis, zum Beispiel ein Netz mit einem Pad in der Partition. Das
+Ergebnis listet sie mit dem Grund unter `partition_zones.cost_only`, und die Zusammenfassung gibt sie aus. Gepourte
+Netze erhalten weder Wand noch Preis, und die Zonen liegen nur auf den Leiterbahnlagen. Ein Board ohne Partitionen baut
+keine Zone, sein Ergebnis ist also dasselbe wie mit `--zones off`. Querungen einer Partitionsgrenze werden noch weder
+gesperrt noch bepreist: Keine Regel meldet sie.
+
 ## Zonen und `kicad-cli`
 
 Der Router plant die Pour-Zonen, füllt sie aber nicht. Wenn `kicad-cli` gefunden wird, werden die Zonen der Kopie neu
@@ -120,6 +139,7 @@ Die Ergebnisdatei listet außerdem unter `needs_sim` die gekoppelten Abschnitte,
 | `--pour-layers LAYER[,...]` | Pour-Lagen (Standard: die letzte Kupferlage) |
 | `--layers LAYER[,...]` | Leiterbahn-Lagen (Standard: die Lagen der Routing-Einträge, sonst alle) |
 | `--include-proposed` | auch vorgeschlagene Routing-Einträge verwenden |
+| `--zones off\|cost\|wall` | Partitionszonen (Standard: `zone_mode` des Intents, sonst `off`) |
 | `--refill`, `--no-refill` | Zonen der Kopie mit `kicad-cli` neu füllen (Standard: an, wenn es gefunden wird) |
 | `--verify-drc` | DRC von Eingabe und Kopie vergleichen |
 | `--lint` | vor und nach dem Routing prüfen |

@@ -1,5 +1,5 @@
 ---
-translates: f731b0587f99
+translates: ac5d6c2fc243
 ---
 
 # Routing di una copia
@@ -78,6 +78,25 @@ I net critici, e le classi di net di clock e critiche, vengono instradati prima 
 `--include-proposed` usa anche le voci proposte, ma da quelle non crea mai un collegamento pieno. Lo [schema dell'intent](../schemas/intent.schema.json)
 elenca tutti i campi.
 
+## Zone di partizione
+
+Con `partitions` approvate nell'intent di progetto, il router può tenere ogni net fuori dalle partizioni che gli sono
+estranee, lette come le legge il lint: la regione che misura `PART-AD`, e i corpi dei convertitori, dei riferimenti e
+dei componenti analogici di confine che `AN-DIG-UNDER` protegge.
+
+- `--zones wall` chiude queste celle ai net estranei. Quando una connessione non ha altro percorso, viene instradata
+  ancora una volta attraverso il muro e contata in `stats.zone_relaxed` del risultato.
+- `--zones cost` aggiunge invece un prezzo a ogni passo verso una tale cella (`zone_mult` nei `params` di routing, in
+  millesimi di un passo base).
+- `--zones off` instrada senza zone. Senza l'opzione decide il parametro di routing `zone_mode`; il valore predefinito
+  è `off`.
+
+Alcune coppie ricevono un prezzo anche in modalità `wall`, per esempio un net con un pad dentro la partizione. Il
+risultato le elenca con il motivo sotto `partition_zones.cost_only`, e il riepilogo le stampa. I net in pour non
+ricevono né muro né prezzo, e le zone stanno solo sugli strati delle piste. Una scheda senza partizioni non costruisce
+alcuna zona, quindi il suo risultato è lo stesso che con `--zones off`. Gli attraversamenti di un confine di partizione
+non ricevono ancora né muro né prezzo: nessuna regola li segnala.
+
 ## Zone e `kicad-cli`
 
 Il router pianifica le zone di pour ma non le riempie. Quando trova `kicad-cli`, le zone della copia vengono riempite di nuovo (su una
@@ -113,6 +132,7 @@ Il file dei risultati elenca anche, sotto `needs_sim`, i tratti accoppiati che `
 | `--pour-layers LAYER[,...]` | strati di pour (predefinito: l'ultimo strato di rame) |
 | `--layers LAYER[,...]` | strati delle piste (predefinito: quelli delle voci di routing, altrimenti tutti) |
 | `--include-proposed` | usa anche le voci di routing proposte |
+| `--zones off\|cost\|wall` | zone di partizione (predefinito: lo `zone_mode` dell'intent, altrimenti `off`) |
 | `--refill`, `--no-refill` | riempi di nuovo le zone della copia con `kicad-cli` (predefinito: attivo quando viene trovato) |
 | `--verify-drc` | confronta il DRC di input e copia |
 | `--lint` | analizza prima e dopo il routing |
