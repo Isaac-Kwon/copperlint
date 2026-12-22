@@ -858,6 +858,51 @@ def test_a_shared_outline_is_counted_by_the_first_zone_and_opens_at_a_zones_own_
     assert ana.limit == dig.limit == 0, "no crossing outside a window is allowed"
 
 
+def test_grown_windows_reach_the_larger_margin_straight_out_from_an_edge() -> None:
+    """A 1 mm square courtyard with a margin of 0.2 mm, grown by the shared-outline tolerance: a point 5 um
+    past the margin is in the grown window straight out from an edge as well as near a corner, and one 15 um
+    past is not."""
+    win = gp.window_rings([Polygon(np.array([[0, 0], [MM, 0], [MM, MM], [0, MM]], dtype=np.int64))], 200_000)
+    wide = win.grown(pcr.SHARED_TOL)
+    assert wide.margin == 200_000 + pcr.SHARED_TOL and wide.rings[0][1] is win.rings[0][1]
+    assert wide.box() == (-210_000, -210_000, 1_210_000, 1_210_000)
+    for q in ((1_205_000, 500_000), (500_000, -205_000), (-205_000, 500_000), (500_000, 1_205_000)):
+        assert wide.contains(q) and not win.contains(q), q
+    assert wide.contains((1_145_000, 1_145_000)) and not win.contains((1_145_000, 1_145_000)), "by a corner"
+    assert wide.contains((1_210_000, 500_000)) and not wide.contains((1_215_000, 500_000))
+
+
+def test_a_move_across_a_shared_outline_just_past_a_window_is_not_counted() -> None:
+    """A 4 um grid over the place where the shared edge x = 10 mm leaves B1's window (straight out from the
+    courtyard's top edge): the cells beside the edge up to the shared-outline tolerance past the window are
+    uncounted in both zones; a row further out the first zone counts again, and the later zone leaves the
+    move to it."""
+    static, pl, it, facts = drawn_pair()
+    margin = gp.bridge_margin(static, it, RuleContext("GND-POLICY", 1.0, {}, facts=facts))
+    top = 8 * MM + MM // 2 + margin  # where B1's window ends on the shared edge
+    p, half = 4000, 20
+    grid = Grid(10 * MM - p // 2 - half * p, top - p // 2 - half * p, p, 2 * half, 2 * half)
+    plan = build_zones(
+        static,
+        pl,
+        it,
+        grid=grid,
+        layers=LAYERS,
+        nets=sorted(n.name for n in static.nets),
+        facts=facts,
+        params=ZoneParams(mode="wall"),
+    )
+    assert plan is not None
+    ana, dig = (cells(next(z for z in plan.zones if z.id == zid).window) for zid in ("ANA", "DIG"))
+    west, east = half, half + 1  # the columns 2 um either side of the edge
+    for j, past in ((half, -2000), (half + 1, 2000), (half + 2, 6000), (half + 3, 10_000)):
+        assert grid.y0 + j * p - top == past
+        assert {grid.cell(west, j), grid.cell(east, j)} <= ana & dig, past
+    far = {grid.cell(west, half + 4), grid.cell(east, half + 4)}  # 14 um past the window
+    assert not far & ana, "ANA counts a crossing there"
+    assert far & dig == {grid.cell(west, half + 4)}, "DIG leaves it to ANA: only ANA's cell is uncounted"
+
+
 def test_the_cross_section_carries_the_fold_and_the_outline_cells() -> None:
     plan = crossing_plan()
     ana = next(z for z in plan.zones if z.id == "ANA")
@@ -1370,12 +1415,13 @@ def test_a_walled_route_with_nothing_relaxed_crosses_only_in_a_window(
         assert raw is not None
         relaxed, nets = routed(np.frombuffer(raw, dtype=np.int64).tolist(), n)
         paths = [path for _status, path in nets[s]]
-        outside = max(rule_outside(*board, grid, "S", paths, merged) for merged in (False, True))
+        per_move, merged = (rule_outside(*board, grid, "S", paths, m) for m in (False, True))
+        outside = max(per_move, merged)
         zones = ng._parse_zones(plan.payload(), n, 2, len(plan.nets))
         assert zones is not None
         zones = ng._parse_cross(plan.cross_payload(), n, zones)
         assert zones is not None
-        assert ng._crossings(zones, ana.index, paths, nx, n, 1000, 1414) <= outside, (a, b)
+        assert ng._crossings(zones, ana.index, paths, nx, n, 1000, 1414) <= min(per_move, merged), (a, b)
         if not relaxed and all(status == 0 for status, _path in nets[s]):
             kept += 1
             assert outside == 0, (a, b, [(st // n, *grid.ij(st % n)) for st in paths[0]])

@@ -531,6 +531,24 @@ def test_a_walled_net_whose_overuse_is_away_from_its_wall_does_not_give_way(kern
     assert out[1] == 30
 
 
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_the_searches_selective_rip_up_skips_are_counted_in_the_unit_block(kernel: Kernel) -> None:
+    """Nets 0 and 1 are routed clear of everything while nets 2 and 3 share a cell up to the iteration cap.
+    With a zone in the call the first two keep their routes after their first search, and the units those
+    skipped searches last spent are the eleventh word of the unit block; without zones every net is searched
+    in every iteration and the word is 0. The routes are the same either way."""
+    args = _crossing_below(3)
+    masks = [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [1, 0, 0, 0, 0], [0, 0, 0, 0, 0]]
+    plain = call(kernel, args, [])
+    out = call(kernel, args, zone_section(2, [(0, 1)], [], PART, masks))
+    assert plain is not None and out is not None
+    assert (plain[5], plain[16]) == (11, 0)
+    assert out[1] == plain[1] == 30
+    assert out[16] > 0, "units of the skipped searches"
+    assert out[2] < plain[2], "the skipped searches spend nothing"
+    assert conns(out) == conns(plain)
+
+
 SLIDING = [(44, 54), (23, 63)]
 """An 11 x 6 grid: net 0 along row 4 from column 0 to 10, net 1 from (1, 2) to (8, 5), so every shortest path
 of net 1 crosses row 4, at any of columns 1..8."""

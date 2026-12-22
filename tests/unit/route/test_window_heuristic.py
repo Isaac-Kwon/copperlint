@@ -181,7 +181,6 @@ def test_the_window_terms_change_no_path_cost(monkeypatch: pytest.MonkeyPatch) -
             routed += 1
             costs = [path_cost(sp, f.path, sources, targets, zq) for f in (got, plain)]
             assert costs[0] == costs[1], (seed, costs)
-            assert got.used <= plain.used or costs[0] == costs[1]
     assert with_terms >= 60 and routed >= 30, (with_terms, routed)
 
 

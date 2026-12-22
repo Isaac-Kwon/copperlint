@@ -406,7 +406,7 @@ fn parse_cross(i: &Input<'_>, z: &mut Zones, body: &[i64]) -> Option<()> {
     (at == body.len()).then_some(())
 }
 
-/// The window maps of the zones whose gate band some net is walled on (spec: zone routing section 29). Per such
+/// The window maps of the zones whose gate band some net is walled on. Per such
 /// zone its portal cells: the interior cells with an 8-neighbour outside that are not in the gate band, the only
 /// cells where a walled net can step between the outside and the interior on the zone's layers. Per such zone and
 /// per class of a net walled on it, two maps of the distance from the portals: over the interior cells outside the
@@ -1234,7 +1234,7 @@ struct WinTerm<'q> {
     far: &'q [i64],
 }
 
-/// The zones whose gate wall sends one search through a portal (spec: zone routing section 29): the net is
+/// The zones whose gate wall sends one search through a portal: the net is
 /// walled on the zone's gate band, the zone has a window map, every grid layer off the zone is closed to the
 /// net (so the side of a state changes only by a move on the zone's layers, which lands on or leaves a band
 /// cell), all targets lie on one side, and no source, target or own access state lies on a gate cell (from
@@ -1266,7 +1266,7 @@ fn forced_zones(q: &Query<'_>, n: usize, nl: usize) -> Vec<usize> {
     out
 }
 
-/// The window terms of one search, per zone of `forced_zones` (spec: zone routing section 29). A path from a
+/// The window terms of one search, per zone of `forced_zones`. A path from a
 /// state to a target crosses the outline only at portals: its part before the first crossing stays on the
 /// state's side and its part after the last one on the targets' side, so it costs at least `far + e` from the
 /// other side, and `e - near` from the targets' side (the triangle inequality of `near`). Both change by at
@@ -2189,7 +2189,7 @@ impl<'a> Router<'a> {
         Print { used, stamp }
     }
 
-    /// Selective rip-up (spec: zone routing section 29; calls with ZONES only): in a negotiation iteration a
+    /// Selective rip-up (calls with ZONES only): in a negotiation iteration a
     /// net keeps its route without a search when it has been searched before, every connection is routed, it
     /// (none by a relaxed retry that the walled search's cap set off: a later walled search may fit the cap), it
     /// has not given way since, no cell of its centre lines is covered by another net's halo now, and no search
@@ -3232,15 +3232,15 @@ mod tests {
         let b = board(6, 5, 2, &[(0, 16), (5, 23)]);
         let one = run(&b).unwrap();
         let two = run2(&b, &v2_params(&b), &[]).unwrap();
-        assert_eq!((two[0], two[5], two[15], two[16]), (2, 10, 0, 6), "no zones: nothing relaxed");
+        assert_eq!((two[0], two[5], two[15], two[16], two[17]), (2, 11, 0, 0, 6), "no zones: nothing relaxed or kept");
         assert_eq!(two[6] + two[7] + two[8], two[2], "units add up to the expansions");
         assert_eq!(&two[key_of(&two).2..], &one[5..]);
         assert_eq!(
-            &two[17..25],
-            [0, 0, 0, 0, 0, two[22], 0, 0],
+            &two[18..26],
+            [0, 0, 0, 0, 0, two[23], 0, 0],
             "six key words, then an empty term-state block and an empty yield block"
         );
-        assert!(two[22] > 0, "the tie-break counts the routed steps");
+        assert!(two[23] > 0, "the tie-break counts the routed steps");
     }
 
     #[test]
@@ -3394,7 +3394,7 @@ mod tests {
         let column: Vec<(i64, i64)> = (0..4).map(|y| (y * 7 + 3, 1)).collect();
         let out = run2(&b, &v2_params(&b), &zone_section(2, &column, &[], PART, &[[1, 0, 0, 0, 0]])).unwrap();
         let (block, key, _) = key_of(&out);
-        assert_eq!(block, 10);
+        assert_eq!(block, 11);
         assert_eq!(out[15], 0, "nothing relaxed");
         assert_eq!(key[3], 0, "no reported cost");
         let (status, path) = &cells(&out)[0];
@@ -3443,7 +3443,7 @@ mod tests {
         let b = board(6, 5, 2, &[(0, 16), (5, 23)]);
         let plain = run2(&b, &v2_params(&b), &[]).unwrap();
         let zoned = run2(&b, &v2_params(&b), &zone_section(2, &[(7, 3)], &[], PART, &[[0; 5], [0; 5]])).unwrap();
-        assert_eq!((plain[5], plain[15]), (10, 0));
+        assert_eq!((plain[5], plain[15], plain[16]), (11, 0, 0));
         assert_eq!(zoned, plain);
     }
 

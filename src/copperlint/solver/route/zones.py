@@ -795,7 +795,7 @@ def _finish(live: Sequence[_Z], grid: Grid) -> None:
     near = {id(z): dilate(z.inside | z.on) for z in live if z.family}
     moves: dict[int, list[Move]] = {}
     wide = {
-        id(z): gnd.Windows(z.own.margin + SHARED_TOL, z.own.rings)
+        id(z): z.own.grown(SHARED_TOL)
         for z in live
         if z.family == "window" and z.own is not None and z.own.rings
     }
