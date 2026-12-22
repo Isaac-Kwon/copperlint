@@ -1,5 +1,5 @@
 ---
-translates: 17cde28f49a0
+translates: 11c0d743fe8a
 ---
 
 # Démon et MCP pour les agents de codage
@@ -94,12 +94,12 @@ méthodes :
 Ouvrez ensuite une nouvelle session Claude Code, ou choisissez copperlint dans `/mcp` et reconnectez-le. `/mcp` liste le
 serveur et son état.
 
-Le serveur propose 27 outils :
+Le serveur propose 28 outils :
 
 | Groupe | Outils |
 | --- | --- |
 | Sessions | `list_sessions`, `open_session`, `get_board_summary` |
-| Lecture | `get_lint_report` (`violation` : une violation en détail), `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
+| Lecture | `get_lint_report` (`violation` : une violation en détail), `get_components`, `get_pins`, `get_placement_map`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
 | Modification | `apply_actions` (`dry_run` : aperçu seulement), `apply_fix`, `transaction` (`op` : begin, commit, rollback, revert) |
 | KiCad | `overlays` (`op` : render, clear), `select_in_kicad`, `export_copy` |
 | Parcours et tâches | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |
@@ -119,10 +119,10 @@ les outils communs (`list_sessions`, `open_session`, `get_board_summary`, `get_f
 
 | Profil | Ajoute aux outils communs | `tools/list` |
 | --- | --- | --- |
-| `planner` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph`, `get_planner_context`, `propose_intent`, `get_assembly`, `propose_assembly` | 19 outils, 19.0 kB |
-| `placer` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `apply_actions`, `apply_fix`, `transaction`, `overlays`, `run_placer`, `run_drc`, `export_copy` | 19 outils, 15.2 kB |
-| `assembly` | `get_lint_report`, `get_components`, `get_assembly`, `assembly_step`, `propose_assembly`, `overlays`, `export_copy` | 15 outils, 14.9 kB |
-| `all` (par défaut) | tous les outils | 27 outils, 27.0 kB |
+| `planner` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph`, `get_planner_context`, `propose_intent`, `get_assembly`, `propose_assembly` | 19 outils, 19.7 kB |
+| `placer` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `get_placement_map`, `get_assembly`, `apply_actions`, `apply_fix`, `transaction`, `overlays`, `run_placer`, `run_drc`, `export_copy` | 21 outils, 18.3 kB |
+| `assembly` | `get_lint_report`, `get_components`, `get_assembly`, `assembly_step`, `propose_assembly`, `overlays`, `export_copy` | 15 outils, 15.7 kB |
+| `all` (par défaut) | tous les outils | 28 outils, 29.3 kB |
 
 La skill `copperlint-planner` a besoin de `planner`, `copperlint-placer` de `placer`, le prompt `assemble_board`
 d'`assembly`, et `copperlint-flow` de `all` (ou de `dynamic`, voir plus bas).

@@ -80,12 +80,12 @@ terminal does not find `claude` (for example when you use only the VS Code exten
 
 Then start a new Claude Code session, or pick copperlint in `/mcp` and reconnect. `/mcp` lists the server and its state.
 
-The server offers 27 tools:
+The server offers 28 tools:
 
 | Group | Tools |
 | --- | --- |
 | Sessions | `list_sessions`, `open_session`, `get_board_summary` |
-| Reading | `get_lint_report` (`violation`: one finding in full), `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
+| Reading | `get_lint_report` (`violation`: one finding in full), `get_components`, `get_pins`, `get_placement_map`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
 | Changing | `apply_actions` (`dry_run`: preview only), `apply_fix`, `transaction` (`op`: begin, commit, rollback, revert) |
 | KiCad | `overlays` (`op`: render, clear), `select_in_kicad`, `export_copy` |
 | Flow and jobs | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |
@@ -103,10 +103,10 @@ common tools (`list_sessions`, `open_session`, `get_board_summary`, `get_flow`, 
 
 | Profile | Adds to the common tools | `tools/list` |
 | --- | --- | --- |
-| `planner` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph`, `get_planner_context`, `propose_intent`, `get_assembly`, `propose_assembly` | 19 tools, 19.0 kB |
-| `placer` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `apply_actions`, `apply_fix`, `transaction`, `overlays`, `run_placer`, `run_drc`, `export_copy` | 19 tools, 15.2 kB |
-| `assembly` | `get_lint_report`, `get_components`, `get_assembly`, `assembly_step`, `propose_assembly`, `overlays`, `export_copy` | 15 tools, 14.9 kB |
-| `all` (default) | every tool | 27 tools, 27.0 kB |
+| `planner` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph`, `get_planner_context`, `propose_intent`, `get_assembly`, `propose_assembly` | 19 tools, 19.7 kB |
+| `placer` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `get_placement_map`, `get_assembly`, `apply_actions`, `apply_fix`, `transaction`, `overlays`, `run_placer`, `run_drc`, `export_copy` | 21 tools, 18.3 kB |
+| `assembly` | `get_lint_report`, `get_components`, `get_assembly`, `assembly_step`, `propose_assembly`, `overlays`, `export_copy` | 15 tools, 15.7 kB |
+| `all` (default) | every tool | 28 tools, 29.3 kB |
 
 The `copperlint-planner` skill needs `planner`, `copperlint-placer` needs `placer`, the `assemble_board` prompt
 needs `assembly`, and `copperlint-flow` needs `all` (or `dynamic` below).

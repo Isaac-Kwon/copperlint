@@ -50,7 +50,7 @@ conversion in `note`.
 | `ldos` | PSU-AN-LDO | `ic`, `input_pin`, `output_pin`, `ground_pin`, `ground_nets`, `loads`, `source`, `sense`, `max_cap_dist_mm` |
 | `supply_chains` | PSU-AN-ORDER | `rails` (noisy first), `sensitive_loads`, `noisy_loads` |
 | `decap_requirements` | PDN-CAPSET | `ic`, `rail`, `items` (one row per vendor table row), `max_dist_mm`, `value_tolerance` |
-| `net_signals` | none yet (read by the router and later rules) | `nets`, `role` (aggressor / victim / both), `edge_rise_ps`, `toggle_khz`, `bandwidth_khz`, `swing_mv`, `noise_tolerance_uv`, `basis` and `cite` per field |
+| `net_signals` | HS-BEND, RET-PATH, RET-VIA, STACK-REF, STUB (scope: a record with an edge up to `scope_max_rise_ps` brings its net in); MS-CLK-ADC, MS-DIG-AWAY, NOISE-3W (an intolerant victim record lists runs that reach `sim_margin_ratio` of the allowance as needing simulation); ROUTE-DETOUR (net speed order). The router does not read it. | `nets`, `role` (aggressor / victim / both), `edge_rise_ps`, `toggle_khz`, `bandwidth_khz`, `swing_mv`, `noise_tolerance_uv`, `basis` and `cite` per field |
 | `hot_loops`, `net_classes`, `diff_pairs`, `matched_groups`, `current_paths`, `kelvin`, `interfaces`, `thermal_pairs` | power loops, widths, pairs, sense | see schema |
 
 Numbers in these sections that are limits (`max_length_mm`, `min_gap_mm`, `max_dist_mm`, ...) follow the same

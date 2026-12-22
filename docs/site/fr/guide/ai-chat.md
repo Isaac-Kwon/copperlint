@@ -1,5 +1,5 @@
 ---
-translates: d59f5b4da344
+translates: b73bd58b32a7
 ---
 
 # Chat IA dans la fenêtre
@@ -140,10 +140,10 @@ serveur MCP.
 
 | Rôle | Jeux d'outils par étape activés | Désactivés |
 | --- | --- | --- |
-| Placer | 14 outils (`placer`) | 14 outils |
+| Placer | 15 outils (`placer`) | 15 outils |
 | Planner | 15 outils (`planner` : sans prévisualisation) | 16 outils |
 | Assembler | 6 outils (`assembly`) | 6 outils |
-| Flow | les outils de l'étape en cours du flow de la carte : 17 à une étape de planification ou de placement, 20 à l'étape assemble | 25 outils |
+| Flow | les outils de l'étape en cours du flow de la carte : 17 à une étape de planification, 19 à une étape de placement, 20 à l'étape assemble | 26 outils |
 | Ask only | 8 outils (sans étape) | 8 outils |
 
 Le rôle Flow suit la carte : quand une étape est terminée, la requête suivante du modèle offre les outils de l'étape

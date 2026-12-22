@@ -25,11 +25,11 @@
         "value": 1.5
       },
       "scope": {
-        "source": "provisional default: classified = nets of kind high-speed, clock or sensitive, differential pair candidates and crystal nets; all_signals adds every signal net",
+        "source": "provisional default: classified = nets of an approved class of kind high_speed, clock or sensitive, every differential pair candidate and the crystal nets (crystal pads and clock pins); no net is picked by its name (unlike RET-VIA); all_signals adds every signal net",
         "value": "classified"
       },
       "scope_max_rise_ps": {
-        "source": "heuristic: a net whose approved net_signals record gives an edge of at most this many ps is judged as a fast net, besides the nets the classes, pairs and names already pick (the medium bound of the speed rank); nets with no record keep their scope",
+        "source": "heuristic: a net whose approved net_signals record gives an edge of at most this many ps is judged as a fast net, besides the nets the classes, pairs and names already pick (the medium bound of the speed rank); nets with no record keep their scope; a record adds no net it marks a victim, no analog or guard net it does not mark an aggressor and no ground or power net; plane nets are never judged",
         "value": 10000
       }
     },

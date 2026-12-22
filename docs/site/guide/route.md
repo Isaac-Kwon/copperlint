@@ -7,7 +7,7 @@ writes a separate copy. There is no command that applies the routing to a board 
 copperlint route BOARD.kicad_pcb -o build/routed.kicad_pcb --lint --verify-drc
 ```
 
-Existing tracks, vias and zones are kept as they are; the router only adds items. The same board, options and
+Existing tracks, vias and zones are kept; the router only adds items. The fill of a zone that serves as an inner plane is recalculated when the copy is refilled. Pour zones from an earlier copperlint run are reused, not added twice. The same board, options and
 intent give the same items with the same ids.
 
 ## What it writes
@@ -30,7 +30,11 @@ Only nets with at least two pads are routed. The scope is, in this order:
 2. else the nets named by the approved `routing` entries of the [design intent](intent.md);
 3. else, when there is no such entry, every net.
 
-A net is either joined by **tracks** or **poured**. Ground nets are poured, and `--pour` names further nets. A
+A net is either joined by **tracks** or **poured**. Ground nets are poured, and `--pour` names further nets. On a
+board with four or more copper layers the router first looks for inner planes: an approved `routing.planes` entry, the
+board's own large inner-layer zones, or the default signal/ground/power/signal stack. Ground and power nets with a plane
+ride that plane, each pad gets a fanout via, and the result file lists them under `planes`. Where there is no plane for a
+ground net, it is routed with tracks unless `--pour` or `--pour-layers` names it. A
 routing entry can set the method of a net (`trace`, `pour` or `auto`). With `auto`, a power net is also poured on a
 board with four or more copper layers when the entry assigns it layers. One copper layer holds the pour of one net;
 a net that finds no free pour layer is routed with tracks, and a note says so. The default pour layer is the last
@@ -193,7 +197,7 @@ connection, the two pins and a reason (for example `blocked: no path on the grid
 
 The router can close a connection although that breaks a HARD rule, for example a longer path than a length limit allows. Each such connection is listed under `force_closed` in the result file and printed as `FORCE-CLOSED` in the summary; the lint report of the copy holds the finding.
 
-The result file also lists, under `needs_sim`, the coupled runs that `MS-DIG-AWAY`, `MS-CLK-ADC` and `NOISE-3W` pass because they lie within their allowance but close to it, or on a net whose approved `net_signals` record marks it sensitive. The lint does not judge them: check them in a circuit simulation. The summary prints them as `NEEDS SIMULATION`. The list uses the default rule parameters (the route command takes no `--param`), so a lint run with overridden parameters can list other runs. It is information only and never changes a finding or a cost.
+The result file also lists, under `needs_sim`, the coupled runs that `MS-DIG-AWAY`, `MS-CLK-ADC` and `NOISE-3W` pass because they lie within their allowance but close to it (within `sim_margin_ratio` below it, default 20 %), or, on a net whose approved `net_signals` record marks the victim as intolerant, because they reach `sim_margin_ratio` (default 20 %) of the allowance. A coupled run below that share is not listed, also on a sensitive net. The lint does not judge them: check them in a circuit simulation. The summary prints them as `NEEDS SIMULATION`. The list uses the default rule parameters (the route command takes no `--param`), so a lint run with overridden parameters can list other runs. It is information only and never changes a finding or a cost.
 
 The exit code is 2 for a usage or input error, 1 when `--verify-drc` finds new DRC findings, and 0 otherwise. **An
 exit code of 0 does not mean that every net is routed**: check the summary or the result file.
@@ -206,7 +210,7 @@ exit code of 0 does not mean that every net is routed**: check the summary or th
 | `--nets all\|NET[,NET...]` | nets to route; may be repeated |
 | `--pour NET[,NET...]` | also pour these nets |
 | `--pour-layers LAYER[,...]` | pour layers (default: the last copper layer) |
-| `--layers LAYER[,...]` | track layers (default: the routing entries' layers, else all) |
+| `--layers LAYER[,...]` | track layers (default: the routing entries' layers, else all copper layers except inner plane layers, unless the stack-up marks a layer `mixed`) |
 | `--include-proposed` | use proposed routing entries too |
 | `--zones off\|cost\|wall` | partition zones (default: the intent's `zone_mode`, else `off`) |
 | `--yield analog_first\|faster\|slower\|off` | who gives way where the zones leave a conflict (default: the intent's `yield_by_speed`, else `analog_first`) |

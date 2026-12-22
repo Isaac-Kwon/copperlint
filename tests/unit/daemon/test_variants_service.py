@@ -95,8 +95,9 @@ class FakeSession:
         )
         pl = SimpleNamespace(locked=np.array([False, False]))
         return SimpleNamespace(
-            state_hash=self.state, intent={}, fab={}, static=static, placement=pl, frozen=frozenset()
-        )
+            state_hash=self.state, intent={}, fab={}, static=static, placement=pl, frozen=frozenset(),
+            parked=frozenset(), ruleset=None,
+        )  # fmt: skip
 
     def preview_poses(self, poses: Any, expected: str) -> dict[str, Any]:
         before, after = 0, 1 if self.hard_rises else 0
@@ -248,7 +249,7 @@ def test_reads_show_the_table_stale_flag_and_paged_moves(svc: dv.VariantService)
     svc.s.state = "sha256:moved"  # type: ignore[attr-defined]
     stale = svc.read(None, None, None, compact=True)
     assert stale["body"]["stale"] is True and stale["body"]["reason"] == "state"
-    assert code(svc.read, None, "va-ffffffffff", None).code == "unknown_variant"  # type: ignore[arg-type]
+    assert code(lambda: svc.read(None, "va-ffffffffff", None, compact=True)).code == "unknown_variant"
 
 
 def test_a_scope_without_a_set_is_none(svc: dv.VariantService) -> None:
@@ -430,8 +431,8 @@ def test_variant_routes_and_their_auth() -> None:
     by = {(r.method, r.pattern.pattern): r.auth for r in api.ROUTES if "/variants" in r.pattern.pattern}
     writes = [k for k, a in by.items() if k[0] == "POST"]
     assert len(writes) == 4 and all(by[k] == "window" for k in writes)
-    reads = [k for k in by if k[0] == "GET"]
-    assert len(reads) == 2 and all(by[k] == "api" for k in reads)
+    reads = [k for k in by if k[0] == "GET"]  # the table, a candidate's route document, its picture
+    assert len(reads) == 3 and all(by[k] == "api" for k in reads)
     assert "variants" in api.ASM_KINDS
 
 
@@ -488,6 +489,98 @@ def test_route_with_a_running_job_takes_no_copy(svc: dv.VariantService) -> None:
     assert err.code == "assembly_busy" and not calls
 
 
+def test_a_full_route_fills_the_table_row_and_the_variant(
+    svc: dv.VariantService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """After "Route fully" the row of the table (and so its sort and an MCP read) and the variant's own file
+    carry the routed numbers; the rank stays the set's."""
+    from copperlint.variants_route import FullRoute
+
+    svc.s.scratch_copy_text = lambda: "(kicad_pcb)"  # type: ignore[attr-defined]
+    svc.s._board_path = tmp_path / "b.kicad_pcb"  # type: ignore[attr-defined]
+    svc.asm._running = lambda: False  # type: ignore[attr-defined]
+    plain = svc.s.assembly_snapshot
+    svc.s.assembly_snapshot = lambda: SimpleNamespace(**vars(plain()), routing=None, facts=None)  # type: ignore[method-assign]
+    ran: list[Any] = []
+
+    def launch(actor: str, wait_s: float, body: Any, **meta: Any) -> Any:
+        ran.append(body(None))
+        return SimpleNamespace(id="j1")
+
+    svc.asm._launch = launch  # type: ignore[attr-defined]
+    full = {
+        "completion": 0.75, "vias": [[1.0, 1.0, 0.6]], "open": [["N1", 0.0, 0.0, 1.0, 1.0]], "length_mm": 3.0,
+        "route_hash": "sha256:" + "d" * 64, "layers": ["F.Cu", "B.Cu"], "tracks": [], "force_closed": [],
+        "needs_sim": [],
+    }  # fmt: skip
+    metrics = {
+        "force_closed": 0, "completion": 0.75, "vias": 1, "open": 1, "length_mm": 3.0, "route_open": 1,
+        "routed_key": [0, 0.0, 1.5],
+    }  # fmt: skip
+    monkeypatch.setattr(dv, "full_preview", lambda *a, **k: FullRoute(full, metrics))
+    cp = SimpleNamespace(
+        rudy={"tile_mm": 1.0, "grid": [1, 1], "origin_mm": [0.0, 0.0], "peak_utilisation": 0.1,
+              "util_permille": [1]},
+        open=2, connections=4, expansions=1, pitch_nm=1_000_000, budget=10,
+    )  # fmt: skip
+    monkeypatch.setattr(dv, "coarse_preview", lambda *a, **k: cp)
+    before = svc.read("board", None, None, compact=True)
+    assert "route" not in before["rows"][0]
+    out = svc.route({"scope": "board", "id": OK}, "human:ui")
+    assert out["job"] == "j1" and ran and ran[0][0] == "done"
+    table = svc.read("board", None, None, compact=True)
+    row = next(r for r in table["rows"] if r["id"] == OK)
+    assert row["route"] == {"completion": 0.75, "vias": 1, "open": 1, "force_closed": 0}
+    assert row["rank"] == 1 and row["basis"] == "coarse"
+    one = svc.read("board", OK, None, compact=True)
+    assert one["body"]["row"]["route"] == row["route"]
+    assert one["body"]["route"]["full"]["completion"] == 0.75
+    folder = tmp_path / "variants" / SET
+    v = vm.loads((folder / f"{OK}.json").read_text(encoding="utf-8"))
+    assert v["metrics"]["route"] == metrics
+
+
+def test_open_links_are_the_routed_copys_and_differences_need_no_slot_b(
+    svc: dv.VariantService, tmp_path: Path
+) -> None:
+    """Open links (N) draws the links a full route left open (before one, the airwires); Differences (D)
+    marks moved parts only, never the open links."""
+    from route_cli_support import board_text
+
+    from copperlint.io.kicad_file.reader import parse_board
+    from copperlint.variants_route import route_doc
+
+    read = parse_board(board_text())
+    svc.s.assembly_snapshot = lambda: SimpleNamespace(  # type: ignore[method-assign]
+        static=read.static, placement=read.placement, routing=read.routing
+    )
+    cp = SimpleNamespace(
+        rudy={"tile_mm": 1.0, "grid": [1, 1], "origin_mm": [0.0, 0.0], "peak_utilisation": 0.1,
+              "util_permille": [1]},
+        open=2, connections=3, expansions=1, pitch_nm=1_000_000, budget=10,
+    )  # fmt: skip
+    folder = tmp_path / "variants" / SET
+
+    def full(opens: list[list[Any]]) -> dict[str, Any]:
+        return {
+            "completion": 0.5, "vias": [], "open": opens, "length_mm": 1.0,
+            "route_hash": "sha256:" + "e" * 64, "layers": ["F.Cu", "B.Cu"], "tracks": [], "force_closed": [],
+            "needs_sim": [],
+        }  # fmt: skip
+
+    def pic(**opts: bool) -> str:
+        return svc.board_svg("board", OK, opts)
+
+    assert 'class="rat"' in pic(ratsnest=True)  # coarse only: the airwires
+    dv._write(folder / f"{OK}.route.json", route_doc(SET, OK, BASE, cp, full([["SIG", 5.0, 5.0, 12.0, 5.0]])))  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage]
+    routed = pic(ratsnest=True)
+    assert routed.count('class="op"') == 1 and 'class="rat"' not in routed
+    assert 'class="op"' not in pic(diff=True) and 'class="op"' not in pic()
+    dv._write(folder / f"{OK}.route.json", route_doc(SET, OK, BASE, cp, full([])))  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage]
+    done = pic(ratsnest=True)
+    assert 'class="op"' not in done and 'class="rat"' not in done  # routed with nothing left open
+
+
 def test_a_route_failure_keeps_the_reason_without_paths() -> None:
     from copperlint.pipeline import PipelineError
 
@@ -511,7 +604,8 @@ def test_build_set_writes_the_route_note_when_the_board_copy_fails(
               "util_permille": [1]},
         open=0, connections=4, expansions=1, pitch_nm=1_000_000, budget=10,
     )  # fmt: skip
-    monkeypatch.setattr(dv, "lint", lambda *a, **k: {"body": {"summary": {}}})
+    summary = {"hard": 0, "hard_magnitude": 0.0, "soft_cost": 0.0, "by_rule": {}}  # a lint summary
+    monkeypatch.setattr(dv, "lint", lambda *a, **k: {"body": {"summary": summary}})
     monkeypatch.setattr(dv, "coarse_preview", lambda *a, **k: cp)
     monkeypatch.setattr(dv, "spread_ratio", lambda *a, **k: 0.1)
     monkeypatch.setattr(dv, "hpwl_mm", lambda *a, **k: 3.0)
@@ -519,8 +613,8 @@ def test_build_set_writes_the_route_note_when_the_board_copy_fails(
     result = dv.RunResult(run, OK, "ready", moves={"a": (1_000_000, 2_000_000, 90_000)}, final=object())  # type: ignore[arg-type]
     snap = svc.s.assembly_snapshot()
     snap.routing, snap.facts = None, None
-    req = vplan.Request(n=1, route_top_k=1)
-    request = {"n": 1, "strategies": [], "route_top_k": 1, "seed": 0, "mode": None}
+    req = vplan.Request(n=2, route_top_k=1)  # a set asks for 2..8 candidates
+    request = {"n": 2, "strategies": [], "route_top_k": 1, "seed": 0, "mode": None}
     svc.build_set(snap, BASE, "board", SET, request, req, [result], lambda: False)
     folder = tmp_path / "variants" / SET
     doc = vm.loads((folder / f"{OK}.route.json").read_text(encoding="utf-8"))

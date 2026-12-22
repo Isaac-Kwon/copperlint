@@ -1,5 +1,5 @@
 ---
-translates: 17cde28f49a0
+translates: 11c0d743fe8a
 ---
 
 # 데몬과 코딩 에이전트용 MCP
@@ -87,12 +87,12 @@ Claude Code의 `/mcp`는 이미 등록된 서버를 다시 연결하거나 켜�
 그다음 Claude Code 세션을 새로 열거나, `/mcp`에서 copperlint를 선택해 다시 연결합니다. `/mcp`에서 등록된 서버와 연결
 상태를 확인할 수 있습니다.
 
-서버는 27개의 도구를 제공합니다.
+서버는 28개의 도구를 제공합니다.
 
 | 그룹 | 도구 |
 | --- | --- |
 | 세션 | `list_sessions`, `open_session`, `get_board_summary` |
-| 읽기 | `get_lint_report` (`violation`: 위반 하나 자세히 보기), `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
+| 읽기 | `get_lint_report` (`violation`: 위반 하나 자세히 보기), `get_components`, `get_pins`, `get_placement_map`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
 | 변경 | `apply_actions` (`dry_run`: 미리보기만), `apply_fix`, `transaction` (`op`: begin, commit, rollback, revert) |
 | KiCad | `overlays` (`op`: render, clear), `select_in_kicad`, `export_copy` |
 | 흐름과 작업 | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |
@@ -112,10 +112,10 @@ Claude Code의 `/mcp`는 이미 등록된 서버를 다시 연결하거나 켜�
 
 | 프로필 | 공통 도구에 더하는 도구 | `tools/list` |
 | --- | --- | --- |
-| `planner` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph`, `get_planner_context`, `propose_intent`, `get_assembly`, `propose_assembly` | 도구 19개, 19.0 kB |
-| `placer` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `apply_actions`, `apply_fix`, `transaction`, `overlays`, `run_placer`, `run_drc`, `export_copy` | 도구 19개, 15.2 kB |
-| `assembly` | `get_lint_report`, `get_components`, `get_assembly`, `assembly_step`, `propose_assembly`, `overlays`, `export_copy` | 도구 15개, 14.9 kB |
-| `all` (기본값) | 모든 도구 | 도구 27개, 27.0 kB |
+| `planner` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph`, `get_planner_context`, `propose_intent`, `get_assembly`, `propose_assembly` | 도구 19개, 19.7 kB |
+| `placer` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `get_placement_map`, `get_assembly`, `apply_actions`, `apply_fix`, `transaction`, `overlays`, `run_placer`, `run_drc`, `export_copy` | 도구 21개, 18.3 kB |
+| `assembly` | `get_lint_report`, `get_components`, `get_assembly`, `assembly_step`, `propose_assembly`, `overlays`, `export_copy` | 도구 15개, 15.7 kB |
+| `all` (기본값) | 모든 도구 | 도구 28개, 29.3 kB |
 
 `copperlint-planner` 스킬에는 `planner`, `copperlint-placer`에는 `placer`, `assemble_board` 프롬프트에는
 `assembly`가 필요하고, `copperlint-flow`에는 `all`(또는 아래의 `dynamic`)이 필요합니다.

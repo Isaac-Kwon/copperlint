@@ -34,19 +34,44 @@ nets) that have copper; a partly routed net is judged by the copper it has:
   too. On an outline derived from clusters of parts they are not judged (the copper hops between the
   clusters);
 * on an analog partition, signal nets from parts outside every partition (no pin on any partition's member)
-  that the intent does not mark analog: they may not enter the analog region at all. Supply nets of such parts
-  are not judged.
+  that the intent does not mark analog: they may not enter the analog region at all. A net counts as analog
+  when any claim names it: a class, a converter pin, a guard, a sensor chain, a symmetric pair, an analog
+  ground domain, or a claim that another claim contests (also claimed digital). Supply nets of such parts
+  are not judged;
+* on a ``split_at_boundary`` partition without ``region_mm``, PART-AD's foreign nets (no pin on the
+  partition's members or boundary parts): they may not enter the split outline at all (since version 4).
 
-PART-AD's foreign nets are left out (PART-AD reports their length inside the region), so no defect is reported
-twice. Only a partition's own members and boundary parts make a net local to it, so a digital net that ends at
-a boundary part of the digital partition alone is foreign to the analog one and PART-AD's there. Where two
-partitions share an outline (they meet within 0.01 mm), a crossing there is one crossing of a net both judge:
-it is in a window when it is in a window of either, and it is reported once under both ids (``ANA+DIG``).
-Findings, one per (outline, net, check), the outline being a partition's own or one it shares:
+Elsewhere PART-AD's foreign nets are left out: there the outline is the region PART-AD measures them in and
+it reports their length inside, so no defect is reported twice. On a ``split_at_boundary`` partition without
+``region_mm`` the two differ. The pour splits along one hull around all members, PART-AD measures only inside
+the hull of each cluster of members, and copper that passes between two clusters is inside the first and
+outside the second, so PART-AD does not see it. Every crossing of the split outline by a foreign net is
+therefore a finding here, and no window excuses it. PART-AD still reports the length such a net runs inside a
+cluster's hull; that is a second finding for a net that does both, and it measures another thing. When the
+members form one cluster whose hull is the split outline, the two regions are the same and the foreign nets
+stay PART-AD's alone.
+
+A foreign net with a pad strictly inside the split outline (its part is placed between the clusters) has to
+cross the outline to leave, however it is routed. Its ``foreign`` finding names the parts with such a pad, and
+its fix is to move them out of the outline (or to make them parts of the partition), not to reroute the net;
+a locked part is named as locked and gets no move. Not reported by this rule or by PART-AD (a limit): copper
+of a foreign net that lies wholly inside the split outline and outside every cluster's hull, which crosses
+nothing, and a part of the other kind placed there, which PART-AD's intruder check does not see.
+
+Only a partition's own members and boundary parts make a net local to it, so a digital net that ends at a
+boundary part of the digital partition alone is foreign to the analog one. Where two partitions share an
+outline (they meet within 0.01 mm), a crossing there is one crossing of a net both judge: it is in a window
+when it is in a window of either, and it is reported once under both ids (``ANA+DIG``). When one of the two
+judges the net as foreign (a split outline) and the other by its windows, the crossing is reported once, as
+the ``foreign`` one under the split partition's id: that check allows no crossing, so it is the stricter, and
+the other partition's checks leave the crossing out. Findings, one per (outline, net, check), the outline
+being a partition's own or one it shares:
 
 * ``outside``: crossings outside every window; any is a finding, cost = the count;
 * ``window``: crossings in the windows above ``max_crossings``; cost = count - limit;
-* ``unzoned``: every crossing of a net from parts outside every partition; cost = the count.
+* ``unzoned``: every crossing of a net from parts outside every partition; cost = the count;
+* ``foreign``: every crossing of a split outline by a net foreign to the partition; cost = the count. The
+  cost is the same whether the net passes through or ends on a part inside.
 
 ``max_crossings`` (2, heuristic: in and out once) can be set per net and per partition (key ``group``
 ``partitions/<id>``); the strictest value that applies wins. The points of a finding are listed in its hint. A
@@ -66,11 +91,13 @@ from copperlint.copper.kernels import Ring, isqrt_round
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import div_round, mm_to_nm, nm_to_mm
 from copperlint.rules.base import FixAction, Limit, Param, Priority, RuleContext, Tier, Violation
+from copperlint.rules.builtin import _return_common as rc
 from copperlint.rules.builtin import gnd_policy as gp
 from copperlint.rules.builtin import part_ad as pa
-from copperlint.rules.builtin._mixed import net_domains, quiet, read_ground_domains
+from copperlint.rules.builtin._mixed import quiet, read_ground_domains
 from copperlint.rules.builtin._prox import facts_nets
 from copperlint.rules.builtin._routing_only import RoutingOnly
+from copperlint.rules.builtin._soft_common import pad_centres
 from copperlint.rules.params import group_key, net_key, resolve_params, with_overrides
 from copperlint.rules.registry import REGISTRY
 
@@ -81,8 +108,8 @@ SHARED_TOL: Final = 10_000
 """(heuristic) Crossings of one net on two partitions' outlines closer than this (nm; 0.01 mm, the step of an
 outline drawn in mm with two decimals) are one crossing of a shared outline."""
 
-Check = Literal["outside", "window", "unzoned"]
-Judge = Literal["window", "unzoned"]
+Check = Literal["outside", "window", "unzoned", "foreign"]
+Judge = Literal["window", "unzoned", "foreign"]
 Pt = tuple[int, int]
 
 PARAMS: Mapping[str, Param] = {
@@ -99,8 +126,8 @@ PARAMS: Mapping[str, Param] = {
         0.5,
         "mm",
         "(heuristic) copper that crosses the outline and comes back within less than this length of track "
-        "is no crossing (a clipped corner, a track along a drawn edge); the value of PART-AD's "
-        "min_net_inside_mm",
+        "is no crossing (a clipped corner, a track along a drawn edge); an independent parameter whose "
+        "default equals PART-AD's min_net_inside_mm default (0.5 mm)",
         minimum=0.0,
     ),
 }
@@ -354,6 +381,17 @@ def _sibling(ctx: RuleContext, rule_id: str, intent: Mapping[str, Any]) -> RuleC
     )
 
 
+def _same_outline(a: pa.Region | None, b: pa.Region) -> bool:
+    """Whether two regions made of convex hulls have the same outline: the same hulls, vertex for vertex."""
+    if a is None:
+        return False
+
+    def hulls(r: pa.Region) -> list[list[Pt]]:
+        return sorted(sorted({(int(x), int(y)) for x, y in h.pts.tolist()}) for h in r.hulls)
+
+    return hulls(a) == hulls(b)
+
+
 @dataclass(frozen=True, slots=True)
 class _Zone:
     pid: str
@@ -376,6 +414,9 @@ class _Group:
     outside: tuple[tuple[Pt, ...], ...]
     inside: tuple[tuple[Pt, ...], ...]
     windows: tuple[str, ...]
+    held: tuple[tuple[str, str, bool], ...] = ()
+    """``foreign`` only: (reference, partition id, locked) of each part with a pad of the net strictly inside
+    the partition's split outline, sorted. Such a net cannot be routed around the outline."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -418,19 +459,24 @@ def judged_partitions(
     rel = pa.relations_of(lay)
     policies = gp.approved_policies(intent)
     kinds = facts_nets(q.facts)
-    analog = net_domains(static, intent, q).analog
+    analog = rc.claimed_analog_nets(static, intent, q)
     members_all = frozenset(r for sp in lay.specs for r in sp.members)
     out: list[Judged] = []
     for sp, region in zip(lay.specs, lay.regions, strict=True):
         policy = policies.get(sp.pid)
         on_pour = policy == "split_at_boundary" and sp.pid in split and split[sp.pid][0] == policy
+        # wider: the outline is the split one and not the region PART-AD measures the foreign nets in
+        wider = False
         if on_pour:
+            wider = sp.fixed is None and not _same_outline(region, split[sp.pid][1])
             region = split[sp.pid][1]
         drawn = sp.fixed is not None or policy == "split_at_boundary"
         judges: dict[str, Judge] = {}
         for net, r in rel[sp.pid].items():
             if r == "crossing" or (r == "own" and drawn):
                 judges[net] = "window"
+            elif r == "foreign" and wider:
+                judges[net] = "foreign"
             elif (
                 r == "none"
                 and sp.kind == "analog"
@@ -476,6 +522,8 @@ def _evaluate(
     zones: list[_Zone] = []
     pairs: list[tuple[str, str]] = []
     found: dict[tuple[str, Judge], list[tuple[int, Crossing]]] = {}
+    held: dict[tuple[int, str], list[tuple[str, str, bool]]] = {}
+    centres: dict[int, tuple[Pt, ...]] = {}
     for jd in judged_partitions(static, placement, intent, lay, gctx, q):
         sp, region = jd.spec, jd.region
         if region is None:
@@ -493,6 +541,24 @@ def _evaluate(
             found.setdefault((net, judge), []).extend(
                 (zi, c) for c in crossings(segs, region.rings, excursion)
             )
+            if judge != "foreign":
+                continue
+            # the net's parts with a pad strictly inside the split outline: the net has to cross to leave
+            inside_rows: set[int] = set()
+            for row, pad in lay.net_pads[net]:
+                if row not in centres:
+                    centres[row] = tuple((int(c[0]), int(c[1])) for c in pad_centres(fps[row], lay.pose[row]))
+                x, y = centres[row][pad]
+                if _state(region.rings, Fraction(x), Fraction(y)) > 0:
+                    inside_rows.add(row)
+            held[(zi, net)] = [(fps[r].ref, sp.pid, bool(placement.locked[r])) for r in sorted(inside_rows)]
+    # a crossing that a partition judges as foreign is never allowed. Where another partition shares that
+    # outline and judges the same net by its windows (or as unzoned), the crossing is the same place: it is
+    # reported once, by the stricter check, and left out of the other
+    for (net, judge), items in found.items():
+        strict = found.get((net, "foreign"), []) if judge != "foreign" else []
+        if strict:
+            items[:] = [it for it in items if not any(it[0] != f[0] and _near(it[1], f[1]) for f in strict)]
     groups: list[_Group] = []
     crossed_outside: set[int] = set()
     for (net, judge), items in sorted(found.items()):
@@ -534,10 +600,16 @@ def _evaluate(
                     tuple(sorted(out_l)),
                     tuple(sorted(in_l)),
                     tuple(sorted({n for z in zs for n in zones[z].names})),
+                    tuple(sorted({h for z in zs for h in held.get((z, net), ())})),
                 )
             )
     no_window = tuple(zones[z].pid for z in sorted(crossed_outside) if not zones[z].windows.rings)
     return _Result(tuple(pairs), tuple(groups), no_window)
+
+
+def _held(extra: Mapping[str, Any]) -> list[tuple[str, str, bool]]:
+    """(reference, partition id, locked) of the parts a ``foreign`` finding found inside the split outline."""
+    return [(str(h["ref"]), str(h["partition"]), bool(h["locked"])) for h in extra.get("inside", ())]
 
 
 def _names(pids: Sequence[str]) -> str:
@@ -552,7 +624,7 @@ def _names(pids: Sequence[str]) -> str:
 class PartCross(RoutingOnly):
     id = RULE_ID
     tier: Tier = "SOFT"
-    version = 2
+    version = 4
     default_priority: Priority | None = Priority.P1
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset({"tracks"})
@@ -582,8 +654,8 @@ class PartCross(RoutingOnly):
         origin = static.origin
         out: list[Violation] = []
         for g in res.groups:
-            if g.judge == "unzoned":
-                out.append(self._finding(g, "unzoned", g.outside, 0, None, origin))
+            if g.judge != "window":
+                out.append(self._finding(g, g.judge, g.outside, 0, None, origin))
                 continue
             if g.outside:
                 out.append(self._finding(g, "outside", g.outside, 0, None, origin))
@@ -625,6 +697,7 @@ class PartCross(RoutingOnly):
                 "check": check,
                 "points": points,
                 "windows": list(g.windows),
+                "inside": [{"ref": r, "partition": p, "locked": k} for r, p, k in g.held],
             },
         )
 
@@ -673,6 +746,24 @@ class PartCross(RoutingOnly):
                 f"Net {net} crosses the outline of {_names(pids)} {v.measured} times in its windows (limit "
                 f"{v.limit}), {where}; route it so that it crosses fewer times."
             )
+        if e["check"] == "foreign":
+            head = (
+                f"Net {net} has no pin on a part of the {e['kind']} {_names(pids)}, but its copper crosses "
+                f"the outline the ground is split along {v.measured} time(s) {where}"
+            )
+            held = _held(e)
+            if not held:
+                return f"{head}; route it around the partition."
+            refs = sorted({r for r, _, _ in held})
+            locked = sorted({r for r, _, k in held if k})
+            sits = "is" if len(refs) == 1 else "are"
+            note = f" ({', '.join(locked)} locked: only a person moves a locked part)" if locked else ""
+            return (
+                f"{head}. {', '.join(refs)} {sits} placed inside that outline and the net ends there, so no "
+                f"route avoids the crossing: move {', '.join(refs)} out of the outline{note}, or make "
+                f"{'it a part' if len(refs) == 1 else 'them parts'} of the partition, then route the net "
+                "around the partition."
+            )
         return (
             f"Net {net} comes from parts outside every partition, but its copper enters the {e['kind']} "
             f"{_names(pids)}, crossing the outline {v.measured} time(s) {where}; route it around the region, "
@@ -680,7 +771,18 @@ class PartCross(RoutingOnly):
         )
 
     def fix_actions(self, v: Violation) -> list[FixAction]:
-        change = "avoid_region" if v.extra.get("check") == "unzoned" else "cross_in_window"
+        """A reroute hint, except for a foreign net that ends on a part inside the split outline: no route
+        avoids that crossing, so the actions are those of a part in the wrong region (as PART-AD gives an
+        intruder): move it out unless it is locked, or change the partition."""
+        held = _held(v.extra) if v.extra.get("check") == "foreign" else []
+        if held:
+            out: list[FixAction] = []
+            for ref, pid, locked in held:
+                if not locked:
+                    out.append(FixAction("move_out", {"ref": ref, "region": pid}))
+                out.append(FixAction("adjust_region", {"region": pid, "ref": ref}))
+            return out
+        change = "avoid_region" if v.extra.get("check") in ("unzoned", "foreign") else "cross_in_window"
         return [FixAction("reroute_hint", {"net": str(v.extra.get("net", "")), "change": change})]
 
 

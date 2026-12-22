@@ -217,7 +217,7 @@
       "items": {"$ref": "#/$defs/routingEntry"}
     },
     "net_signals": {
-      "description": "Per-net speed and noise facts: how fast the edges of a net are, how often it toggles, and for a victim the band that must stay clean and the noise it tolerates. Every number is an integer (ps, kHz, mV, uV) with a basis (`datasheet`, `intent` or `heuristic`) and a citation per field. Rules and the router read approved entries only; no rule reads them yet, so a record changes the intent hash and nothing else. Victim `bandwidth_khz` and `noise_tolerance_uv` come from a datasheet only, never from a guess: a victim without them counts as intolerant.",
+      "description": "Per-net speed and noise facts: how fast the edges of a net are, how often it toggles, and for a victim the band that must stay clean and the noise it tolerates. Every number is an integer (ps, kHz, mV, uV) with a basis (`datasheet`, `intent` or `heuristic`) and a citation per field. Rules and the router read approved entries only: a record with a short edge brings its net into the scope of the high-speed and return-path rules, a victim record decides which findings need simulation, and the records set the net speed order, so approving one can change the lint report as well as the intent hash. Victim `bandwidth_khz` and `noise_tolerance_uv` come from a datasheet only, never from a guess: a victim without them counts as intolerant.",
       "type": "array",
       "items": {"$ref": "#/$defs/netSignal"}
     },

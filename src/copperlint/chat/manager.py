@@ -103,6 +103,7 @@ ROLE_TOOLS: dict[str, tuple[str, ...]] = {
     "ask": READ_TOOLS,
     "placer": (
         *READ_TOOLS,
+        "get_assembly",
         "apply_actions",
         "apply_fix",
         "begin",

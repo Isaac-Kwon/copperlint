@@ -1793,9 +1793,12 @@ class Assembler:
         return (*own, *tied[:NEAR_KEEP])
 
     def _quarters(self, c: Cluster) -> tuple[int, ...]:
+        """The quarter turns to try, in order: the rotations hook's answer when every entry is a distinct
+        quarter 0..3, else all four (an answer with any bad entry is refused whole, not trimmed)."""
         hook = self.hooks.rotations if self.hooks is not None else None
-        q = tuple(x for x in (hook(c) if hook is not None else ()) if x in (0, 1, 2, 3))
-        return q if q and len(set(q)) == len(q) else (0, 1, 2, 3)
+        q = tuple(hook(c)) if hook is not None else ()
+        ok = bool(q) and all(type(x) is int and 0 <= x <= 3 for x in q) and len(set(q)) == len(q)
+        return q if ok else (0, 1, 2, 3)
 
     @staticmethod
     def _redo_free(ctx: _Ctx, c: Cluster) -> set[int]:

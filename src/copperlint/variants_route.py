@@ -6,9 +6,11 @@ Two levels, both preview only: nothing here is applied to a board.
   base board with the variant's moves. Pure computation on the model; no files.
 * ``full_preview``: the base board text with the moves is written to a scratch copy under
   ``<tmp_dir>/variants/<vid>/`` and routed with ``route_file`` into a second copy there; the routed copy is
-  linted. The user's board file is never written; ``route_file`` (``check_output_path``) refuses a target
-  inside a private folder of this repository, and the scratch folder is refused when it is the input's
-  folder.
+  linted. The project files beside the board (``.kicad_pro`` with the net classes and via rules, and
+  ``.kicad_dru``) are copied beside the scratch copy under its name, so the preview routes with the same
+  widths and clearances as ``copperlint route`` on the board itself. The user's board file is never written;
+  ``route_file`` (``check_output_path``) refuses a target inside a private folder of this repository, and
+  the scratch folder is refused when it is the input's folder.
 
 ``route_doc`` shapes the ``kind: route`` document of ``copperlint/variants@0`` (lengths in mm, I-8 at I/O
 only). Moves are ``{key: (x nm, y nm, rot mdeg)}`` in the model frame (board-local), the same poses
@@ -55,6 +57,8 @@ MAX_FORCED: Final = 50
 """Force-closed entries kept in a route document; the rest is counted in ``force_closed_more``."""
 MAX_SIM: Final = 50
 """Needs-simulation entries kept in a route document; the rest is counted in ``needs_sim_more``."""
+PROJECT_SUFFIXES: Final = (".kicad_pro", ".kicad_dru")
+"""Project files of the board copied beside the scratch copy (the router reads the net classes there)."""
 
 __all__ = [
     "CoarsePreview",
@@ -177,8 +181,9 @@ def full_preview(
     """Route a scratch copy of ``board`` with ``moves``.
 
     ``source_text`` is the board as the session holds it (poses and copper, from the session copy writer);
-    with it the file at ``board`` is neither read nor compared, it only names the folder the scratch copy
-    must stay out of. Without it the file's own text is the base.
+    with it the file at ``board`` is neither read nor compared: it names the folder the scratch copy must stay
+    out of and the project files (``PROJECT_SUFFIXES``) copied beside the scratch copy. Without it the file's
+    own text is the base.
 
     The result holds the document's ``full`` object and the row's ``metrics.route``.
 
@@ -202,6 +207,12 @@ def full_preview(
     check_output_path(board, routed, True)
     copy_text = patch_board(raw, static, placement, moved)
     copy.write_bytes(copy_text.encode("utf-8"))
+    for suffix in PROJECT_SUFFIXES:  # route_file reads the net classes and via rules beside its input
+        src, dst = board.with_suffix(suffix), copy.with_suffix(suffix)
+        if src.is_file():
+            dst.write_bytes(src.read_bytes())
+        elif dst.exists():
+            dst.unlink()  # an earlier preview's copy of a project file the board no longer has
     outcome = route_file(
         copy,
         routed,

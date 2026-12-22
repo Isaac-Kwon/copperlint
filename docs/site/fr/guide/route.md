@@ -1,5 +1,5 @@
 ---
-translates: f269ed2ed834
+translates: 9e2352f7225d
 ---
 
 # Router une copie
@@ -11,7 +11,7 @@ carte et écrit une copie séparée. Aucune commande n'applique le routage à un
 copperlint route BOARD.kicad_pcb -o build/routed.kicad_pcb --lint --verify-drc
 ```
 
-Les pistes, vias et zones existants sont conservés tels quels ; le routeur n'ajoute que des éléments. La même carte, les
+Les pistes, vias et zones existants sont conservés ; le routeur n'ajoute que des éléments. Le remplissage d'une zone qui sert de plan interne est recalculé quand la copie est remplie à nouveau. Les zones de plan d'une exécution antérieure de copperlint sont réutilisées, pas ajoutées deux fois. La même carte, les
 mêmes options et la même intention donnent les mêmes éléments avec les mêmes identifiants.
 
 ## Ce qu'il écrit
@@ -34,8 +34,7 @@ Seuls les nets ayant au moins deux pads sont routés. Le périmètre est, dans c
 2. sinon, les nets nommés par les entrées `routing` approuvées de l'[intention de conception](intent.md) ;
 3. sinon, en l'absence de telle entrée, tous les nets.
 
-Un net est soit relié par des **pistes**, soit traité en **plan de masse**. Les nets de masse sont traités en plan de
-masse, et `--pour` désigne d'autres nets. Une entrée de routage peut fixer la méthode d'un net (`trace`, `pour` ou
+Un net est soit relié par des **pistes**, soit traité en **plan de masse**. Les nets de masse sont traités en plan de masse, et `--pour` désigne d'autres nets. Sur une carte à quatre couches de cuivre ou plus, le routeur cherche d'abord des plans internes : une entrée `routing.planes` approuvée, les grandes zones de couche interne de la carte elle-même, ou l'empilement par défaut signal/masse/alimentation/signal. Les nets de masse et d'alimentation qui ont un plan passent par ce plan, chaque pad reçoit un via de dégagement, et le fichier de résultats les liste sous `planes`. Quand un net de masse n'a pas de plan, il est routé avec des pistes, sauf si `--pour` ou `--pour-layers` le désigne. Une entrée de routage peut fixer la méthode d'un net (`trace`, `pour` ou
 `auto`). Avec `auto`, un net d'alimentation est aussi traité en plan de masse sur une carte à quatre couches de cuivre
 ou plus, lorsque l'entrée lui affecte des couches. Une couche de cuivre ne porte le plan de masse que d'un seul net ;
 un net qui ne trouve pas de couche libre pour son plan est routé avec des pistes, et une note le signale. La couche de
@@ -219,7 +218,7 @@ de résultat.
 
 Le routeur peut fermer une connexion même si cela enfreint une règle HARD, par exemple un chemin plus long que la limite de longueur. Chaque connexion de ce type figure sous `force_closed` dans le fichier de résultat et s'affiche comme `FORCE-CLOSED` dans le résumé ; le rapport de lint de la copie contient le constat.
 
-Le fichier de résultat liste aussi, sous `needs_sim`, les tronçons couplés que `MS-DIG-AWAY`, `MS-CLK-ADC` et `NOISE-3W` laissent passer parce qu'ils restent dans leur tolérance, mais près de celle-ci, ou sur un réseau que son enregistrement `net_signals` approuvé marque comme sensible. Le lint ne les juge pas : vérifiez-les dans une simulation de circuit. Le résumé les affiche sous `NEEDS SIMULATION`. La liste utilise les paramètres par défaut des règles (la commande route n'a pas de `--param`) : un lint avec des paramètres modifiés peut donc lister d'autres tronçons. Elle est purement informative et ne modifie jamais un constat ni un coût.
+Le fichier de résultat liste aussi, sous `needs_sim`, les tronçons couplés que `MS-DIG-AWAY`, `MS-CLK-ADC` et `NOISE-3W` laissent passer parce qu'ils restent dans leur tolérance, mais près de celle-ci (à `sim_margin_ratio` au plus en dessous, 20 % par défaut), ou, sur un réseau dont l'enregistrement `net_signals` approuvé marque la victime comme intolérante, parce qu'ils atteignent `sim_margin_ratio` (20 % par défaut) de la tolérance. Un tronçon couplé en dessous de cette part n'est pas listé, même sur un réseau sensible. Le lint ne les juge pas : vérifiez-les dans une simulation de circuit. Le résumé les affiche sous `NEEDS SIMULATION`. La liste utilise les paramètres par défaut des règles (la commande route n'a pas de `--param`) : un lint avec des paramètres modifiés peut donc lister d'autres tronçons. Elle est purement informative et ne modifie jamais un constat ni un coût.
 
 ## Options
 
@@ -229,7 +228,7 @@ Le fichier de résultat liste aussi, sous `needs_sim`, les tronçons couplés qu
 | `--nets all\|NET[,NET...]` | nets à router ; peut être répétée |
 | `--pour NET[,NET...]` | traiter aussi ces nets en plan de masse |
 | `--pour-layers LAYER[,...]` | couches de plan (par défaut : la dernière couche de cuivre) |
-| `--layers LAYER[,...]` | couches de pistes (par défaut : les couches des entrées de routage, sinon toutes) |
+| `--layers LAYER[,...]` | couches de pistes (par défaut : les couches des entrées de routage, sinon toutes les couches de cuivre sauf les couches de plan interne, à moins que l'empilement ne marque une couche `mixed`) |
 | `--include-proposed` | utiliser aussi les entrées de routage proposées |
 | `--zones off\|cost\|wall` | zones de partition (par défaut : le `zone_mode` de l'intention, sinon `off`) |
 | `--yield analog_first\|faster\|slower\|off` | qui cède là où les zones laissent un conflit (par défaut : le `yield_by_speed` de l'intention, sinon `analog_first`) |

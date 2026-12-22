@@ -127,10 +127,10 @@ the role may do. The stage tool sets are the MCP server's [profiles](daemon-mcp.
 
 | Role | Stage tools on | Stage tools off |
 | --- | --- | --- |
-| Placer | 14 tools (`placer`) | 14 tools |
+| Placer | 15 tools (`placer`) | 15 tools |
 | Planner | 15 tools (`planner`: no preview) | 16 tools |
 | Assembler | 6 tools (`assembly`) | 6 tools |
-| Flow | the tools of the board's current flow stage: 17 at a planner or placer stage, 20 at assemble | 25 tools |
+| Flow | the tools of the board's current flow stage: 17 at a planner stage, 19 at a placer stage, 20 at assemble | 26 tools |
 | Ask only | 8 tools (no stage) | 8 tools |
 
 The Flow role follows the board: when a stage is done, the model's next request offers the tools of the next stage,

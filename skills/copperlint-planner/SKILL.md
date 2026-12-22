@@ -251,6 +251,8 @@ A value the datasheet does not give is not a number you may set.
   as one group`. Say in the hand-over which entries are heuristic.
 - `net_signals` numbers may be `basis: heuristic` (a category default, no citation), but a victim's band and
   noise tolerance may not: `propose_intent` refuses them without a datasheet basis and citation.
+  Approved `net_signals` records are read by lint rules, so say in the hand-over that approving one can add
+  findings or needs-simulation entries to the lint report, not only change the intent hash.
 - A number from the proposers is already labelled with its basis in `evidence`; keep that text.
 
 ## Mixed ADC / DAC boards: decision checklist

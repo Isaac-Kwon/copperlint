@@ -293,3 +293,24 @@ def test_english_build_excludes_translation_sources(tmp_path: Path) -> None:
         shutil.rmtree(out, ignore_errors=True)
         shutil.rmtree(out.with_name("test-docs-src-ko"), ignore_errors=True)
         shutil.rmtree(out.with_name("test-docs-src-it"), ignore_errors=True)
+
+
+def _nav_pages(items: Any) -> list[str]:
+    """Every page target of a nav list, in order, however deep."""
+    out: list[str] = []
+    for _label, target in items:
+        if isinstance(target, str):
+            out.append(target)
+        else:
+            out += _nav_pages(target)
+    return out
+
+
+def test_every_english_nav_page_is_in_each_language_nav() -> None:
+    text = (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
+    nav = text.split("\nnav:", 1)[1].split("\nvalidation:", 1)[0]
+    expected = re.findall(r":\s+(\S+\.md)\s*$", nav, re.M)
+    assert len(expected) > 20
+    for code, spec in build_docs.LANGUAGES.items():
+        assert spec.nav is not None, code
+        assert _nav_pages(spec.nav) == expected, code

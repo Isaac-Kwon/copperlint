@@ -10,6 +10,10 @@ entry (its ``net``, or the net of its ``from`` and ``to`` pins when both are pin
 chain pair. Entries may name nets with glob patterns. A net class whose length field is null owns nothing. The
 ``exempt_nets`` parameter (comma-separated names) adds nets.
 
+Since version 2 the owned set is the shared one. Against version 1 this adds a matched or limited clock, the
+pin form of a CON-NET-LEN entry and nets named by a glob pattern, and it no longer counts a net class whose
+length field is null.
+
 Along the net's trunk (the shortest copper path between the two pads that are furthest apart) the copper is
 cut into legs: runs of pieces that stay within 20 degrees of the first piece of the leg, on one layer.
 Legs shorter than ``min_leg_mm`` are dropped. A reversal is a leg pair two apart (i, i + 2), antiparallel
@@ -226,7 +230,7 @@ def _evaluate(
 class MeanderUnmatched(RoutingOnly):
     id = RULE_ID
     tier: Tier = "SOFT"
-    version = 1
+    version = 2
     default_priority: Priority | None = Priority.P3
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset({"tracks"})

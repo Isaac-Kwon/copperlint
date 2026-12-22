@@ -10,8 +10,11 @@ Holes are read from the filled plane polygons as they are stored (never refilled
 when no third hole is closer to both (relative neighbourhood) and their centres are at most ``pair_max_mm``
 apart. The web is the length of the plane copper on the straight line between the centres, in the stretch
 that holds the midpoint; zero when the midpoint is not copper. A pair is judged when one hole belongs to a
-scope net, or the midpoint lies within ``reach_mm`` of a scope net track on an adjacent layer. Placement
-moves do not move copper: ``delta_cost`` is zero.
+scope net, or the midpoint lies within ``reach_mm`` of a scope net track on an adjacent layer. Scope is the
+classified fast nets of RET-VIA; unlike RET-PATH, an approved ``net_signals`` edge record does not add nets
+here. Two holes at the same spot have no direction between them, so the line is taken along +x and the web is
+read through the shared centre: it comes out as 0 (judged as a merged pair) or the pair is not cleared or is a
+plane gap and is not reported. It does not crash. Placement moves do not move copper: ``delta_cost`` is zero.
 """
 
 from __future__ import annotations
@@ -80,8 +83,12 @@ PARAMS: Mapping[str, Param] = {
     "scope": Param(
         "classified",
         "text",
-        "provisional default: classified = nets of kind high-speed, clock or sensitive, differential pair "
-        "candidates and nets with a clock / SPI / serial-converter name; all_signals adds every signal net",
+        "provisional default: classified = nets of an approved class of kind high_speed or clock, nets with "
+        "a fast-signal name (clock, SPI, converter, USB, Ethernet, MIPI, SD/QSPI, LVDS, HDMI, PCIe, SATA), "
+        "and differential pair candidates where one net has a fast name or class "
+        "(the same scope as RET-VIA); "
+        "nets the intent marks as slow analog are skipped unless a class opts them in; "
+        "all_signals adds every signal net",
         choices=("classified", "all_signals"),
     ),
 }

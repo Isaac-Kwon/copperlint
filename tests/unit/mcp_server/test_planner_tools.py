@@ -504,7 +504,9 @@ def test_reads_and_dry_runs_are_byte_identical(ctx: Ctx, tmp_path: Path) -> None
     assert snap() == snap()
 
 
-def test_the_intent_file_is_the_same_bytes_for_the_same_proposal(tmp_path: Path) -> None:
+def test_the_intent_file_is_the_same_bytes_for_the_same_proposal(tmp_path: Path, fixed_clock: None) -> None:
+    # the entry's provenance carries the proposal time to the second: the two runs compare equal only on a
+    # frozen clock, so the test names the fixture (autouse here) to hold also when it is called on its own
     def run(sub: str) -> bytes:
         base = tmp_path / sub
         base.mkdir()

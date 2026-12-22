@@ -123,7 +123,8 @@ def test_full_preview_writes_only_in_the_scratch_folder(board: Path, tmp_path: P
     moved = parse_board((folder / f"{VID}.kicad_pcb").read_text(encoding="utf-8"))
     assert int(moved.placement.x[2]) == 9 * MM
     m = full.metrics
-    assert set(m) == {"completion", "vias", "open", "length_mm", "route_open", "routed_key"}
+    assert set(m) == {"completion", "vias", "open", "length_mm", "route_open", "routed_key", "force_closed"}
+    assert m["force_closed"] == 0  # nothing on this board is closed by breaking a HARD rule
     assert len(m["routed_key"]) == 3 and m["completion"] <= 1
     assert full.doc["tracks"] and all(len(t) == 6 for t in full.doc["tracks"])
     assert full.doc["route_hash"].startswith("sha256:")
@@ -146,6 +147,35 @@ def test_full_preview_uses_the_session_text_not_the_file(board: Path, tmp_path: 
     moved = parse_board((scratch / "variants" / VID / f"{VID}.kicad_pcb").read_text(encoding="utf-8"))
     assert int(moved.placement.x[2]) == 9 * MM
     assert full.doc["tracks"]
+
+
+def test_full_preview_routes_with_the_boards_net_classes(board: Path, tmp_path: Path) -> None:
+    """The project files beside the board go beside the scratch copy, so the preview routes with the
+    project's net class widths, not the defaults; the board's own folder is left as it was."""
+    pro = board.with_suffix(".kicad_pro")
+    pro.write_text(
+        json.dumps(
+            {"net_settings": {"classes": [{"name": "Default", "track_width": 0.5, "clearance": 0.4}]}}
+        ),
+        encoding="utf-8",
+    )
+    dru = board.with_suffix(".kicad_dru")
+    dru.write_text("(version 1)\n", encoding="utf-8")
+    before = sorted((p.name, p.read_bytes()) for p in board.parent.iterdir())
+    full = full_preview(board, {}, tmp_path / "s", VID, refill=False)
+    assert sorted((p.name, p.read_bytes()) for p in board.parent.iterdir()) == before
+    folder = tmp_path / "s" / "variants" / VID
+    assert (folder / f"{VID}.kicad_pro").read_bytes() == pro.read_bytes()
+    assert (folder / f"{VID}.kicad_dru").read_bytes() == dru.read_bytes()
+    assert full.doc["tracks"] and {t[5] for t in full.doc["tracks"]} == {0.5}
+    result = json.loads((folder / f"{VID}.route-result.json").read_text(encoding="utf-8"))
+    assert [(c["width_mm"], c["clearance_mm"]) for c in result["body"]["params"]["classes"]] == [(0.5, 0.4)]
+    # a later preview of a board with no project file routes with the defaults again
+    pro.unlink()
+    dru.unlink()
+    plain = full_preview(board, {}, tmp_path / "s", VID, refill=False)
+    assert not (folder / f"{VID}.kicad_pro").exists() and not (folder / f"{VID}.kicad_dru").exists()
+    assert {t[5] for t in plain.doc["tracks"]} != {0.5}
 
 
 def test_a_route_doc_carries_the_reason_when_not_routed(board: Path) -> None:

@@ -1,5 +1,5 @@
 ---
-translates: 3c33b1de39f2
+translates: 5c81d978eb30
 ---
 
 # Plans de masse : lint, pour et refill
@@ -11,7 +11,7 @@ paramètres figurent dans la [référence des règles](../rules/index.md).
 
 ## Ce que les règles vérifient
 
-Elles tournent dans l'exécution normale du [lint](lint.md) dès que la carte a du cuivre (des zones). Déplacer des composants
+Elles tournent dans l'exécution normale du [lint](lint.md) dès que la carte a du cuivre : des zones pour les règles de plan de masse, des pistes pour `PART-CROSS`. Sans lui, la règle signale « non applicable ». Déplacer des composants
 ne déplace pas le cuivre : elles ne jugent donc que des cartes routées. Une zone hachurée ou sans remplissage est signalée
 comme inconnue (« remplissez à nouveau les zones dans KiCad »), jamais comme propre : les règles ne remplissent rien elles-mêmes.
 
@@ -22,7 +22,7 @@ comme inconnue (« remplissez à nouveau les zones dans KiCad »), jamais comme 
 | `STITCH` | Des remplissages de masse sur deux couches de cuivre qui se recouvrent sans être reliés par assez de vias. La règle donne le point le plus éloigné d'un via de liaison ou d'un pin traversant, et la surface au-delà de la limite. |
 | `EMC-EDGE-STITCH` | Une clôture de vias manquante au bord de la carte, là où les remplissages de masse de deux couches l'atteignent. |
 | `GND-POLICY` | Un plan de masse qui ne suit pas le `ground_policy` d'une partition approuvée (voir plus bas). |
-| `PART-CROSS` | Une piste qui traverse le contour d'une partition analogique ou numérique approuvée hors de ses fenêtres de passage (voir plus bas). Les pistes de signal, d'alimentation et de masse sont jugées ; le remplissage lui-même relève de `GND-POLICY`. |
+| `PART-CROSS` | Une piste qui traverse le contour d'une partition analogique ou numérique approuvée hors de ses fenêtres de passage (voir plus bas). Les nets de signal, d'alimentation et de masse sont jugés, sauf les nets que les faits marquent comme nets de plan (un net de plan de masse relève de `GND-POLICY`) et les nets sans cuivre. |
 
 `EMC-EDGE-STITCH` ne tourne que si la carte donne `max_freq_mhz` (le pas vaut alors un vingtième de la longueur d'onde sur
 FR-4, `er` 4,2) ou `pitch_mm` ; sans l'un ni l'autre, elle indique « non applicable ». `GND-POLICY` demande une partition
@@ -122,14 +122,29 @@ eux seuls ouvrent une fenêtre, et le contour est celui le long duquel le rempli
 
 - chaque traversée hors des fenêtres (coût : le nombre) ;
 - plus de `max_crossings` (2) traversées d'un net dans les fenêtres, une limite réglable par net ou par partition ;
-- sur une partition analogique, un net de signal de composants hors de toute partition dont le cuivre y entre ;
-- sur un contour `region_mm` dessiné ou une partition coupée, un net qui reste sur les composants de la partition mais sort
-  du contour et y revient.
+- sur une partition analogique, un net de signal que l'intention ne marque pas comme analogique et dont toutes les broches sont sur des composants hors de toute partition, quand son cuivre entre dans la partition : chaque traversée compte, les fenêtres ne l'excusent pas (les nets d'alimentation de tels composants ne sont pas jugés) ;
+- sur un contour `region_mm` dessiné ou une partition `split_at_boundary`, un net dont toutes les broches sont sur les composants de la partition (membres ou composants de limite) mais dont le cuivre sort du contour et y revient : ces traversées doivent aussi passer par une fenêtre ;
+- sur une partition `split_at_boundary` sans `region_mm`, un net que PART-AD traite comme étranger à la partition (une broche sur les composants de l'autre type et aucune sur ceux de celle-ci, par exemple un net numérique qui passe entre les composants analogiques), quand son cuivre traverse le contour le long duquel le remplissage est coupé : chaque traversée compte, les fenêtres ne l'excusent pas.
 
 Une piste qui traverse et revient en moins de `min_excursion_mm` (0,5) de cuivre, comme un coin rogné, ne compte pas. Quand
 deux partitions partagent un contour, une traversée à cet endroit est jugée une seule fois, par rapport aux fenêtres des
-deux, et signalée une seule fois sous les deux identifiants. Les nets que PART-AD signale (un net numérique qui passe dans la
-région analogique) lui sont laissés.
+deux, et signalée une seule fois sous les deux identifiants. Quand le net est étranger à l'une des deux (le dernier cas
+ci-dessus), la traversée est signalée une seule fois comme cette traversée étrangère, sous le seul identifiant de la
+partition coupée : aucune fenêtre de l'autre partition ne l'excuse.
+
+Partout ailleurs, un net étranger à la partition est laissé à PART-AD, qui le signale s'il court sur plus de
+`min_net_inside_mm` dans la région de PART-AD : le polygone `region_mm` ou, sans lui, l'enveloppe de chaque groupe de
+composants de la partition. Sur une partition coupée sans `region_mm`, le remplissage est coupé le long d'une seule
+enveloppe autour de tous les composants, plus large que les enveloppes des groupes. Une piste étrangère entre deux
+groupes se trouve donc à l'intérieur du contour de coupe et hors de la région de PART-AD ; c'est pourquoi `PART-CROSS`
+y compte les traversées du contour de coupe. Un net étranger qui passe en plus dans l'enveloppe d'un groupe reçoit un
+signalement de chaque règle : PART-AD pour la longueur dans l'enveloppe, `PART-CROSS` pour les traversées du contour de
+coupe.
+
+Un net étranger qui se termine sur un composant placé à l'intérieur du contour de coupe (un composant numérique entre
+les composants analogiques) ne peut pas le contourner. Le signalement nomme alors le composant, et la correction est de
+déplacer le composant hors du contour ou d'en faire un composant de la partition ; un nouveau routage seul ne le
+supprime pas. Un composant verrouillé est indiqué comme verrouillé, et c'est à vous de le déplacer.
 
 Listez le convertisseur, les isolateurs et les composants du filtre d'alimentation comme `boundary_components` des deux
 partitions qu'ils relient : chaque ligne qui doit traverser a alors une fenêtre de chaque côté, et un remplissage coupé s'y
@@ -150,8 +165,15 @@ qui gêne un via de couture, restent des constats de lint à corriger. Voir les 
   KiCad ; la carte ouverte n'est pas touchée.
 - Les zones existantes restent telles quelles. Une couche avec votre zone de priorité 0 n'est pas remplie.
 - `PART-CROSS` mesure une partition sans `region_mm` (et sans masse coupée) par rapport à la région de PART-AD : les
-  enveloppes des groupes de ses composants. Une piste qui passe entre deux groupes traverse aussi ce contour. Dessinez
-  `region_mm` pour une partition dont les traversées comptent.
+  enveloppes des groupes de ses composants. Une piste qui passe entre deux groupes traverse aussi ce contour, et un net
+  étranger qui passe entre deux groupes sans entrer dans une enveloppe est hors de cette région : aucune des deux règles
+  ne le signale. Dessinez `region_mm` pour une partition dont les traversées comptent.
+- Sur une partition `split_at_boundary` sans `region_mm`, `PART-CROSS` ne signale un net étranger que là où son cuivre
+  traverse le contour de coupe. Le cuivre de l'autre type qui se trouve entièrement à l'intérieur de ce contour et hors
+  de toute enveloppe de groupe (les deux extrémités sur des composants placés entre les groupes) ne traverse rien, et
+  PART-AD ne signale pas un composant de l'autre type placé là : aucune des deux règles ne les signale. Dessinez
+  `region_mm` pour une telle partition : PART-AD mesure alors le cuivre et les composants étrangers par rapport au
+  contour dessiné.
 - Les seuils et les pas de grille et de clôture sont des valeurs heuristiques par défaut. C'est un point de départ à remplacer
   par carte ou par net, pas une validation.
 - Le remplissage et la couture demandent `kicad-cli` : définissez `COPPERLINT_KICAD_CLI`, mettez-le dans le `PATH`

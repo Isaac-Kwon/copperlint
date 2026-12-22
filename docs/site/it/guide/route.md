@@ -1,5 +1,5 @@
 ---
-translates: f269ed2ed834
+translates: 9e2352f7225d
 ---
 
 # Routing di una copia
@@ -11,7 +11,7 @@ una copia separata. Non esiste un comando che applichi il routing a una scheda a
 copperlint route BOARD.kicad_pcb -o build/routed.kicad_pcb --lint --verify-drc
 ```
 
-Le piste, i via e le zone già presenti restano come sono; il router aggiunge soltanto elementi. La stessa scheda, le stesse
+Le piste, i via e le zone già presenti restano; il router aggiunge soltanto elementi. Il riempimento di una zona che funge da piano interno viene ricalcolato quando la copia viene riempita di nuovo. Le zone di pour di un'esecuzione precedente di copperlint vengono riutilizzate, non aggiunte due volte. La stessa scheda, le stesse
 opzioni e lo stesso intent danno gli stessi elementi con gli stessi id.
 
 ## Che cosa scrive
@@ -34,7 +34,7 @@ Vengono instradati solo i net con almeno due pad. L'ambito è, in quest'ordine:
 2. altrimenti i net indicati dalle voci `routing` approvate dell'[intent di progetto](intent.md);
 3. altrimenti, se non esiste una voce del genere, tutti i net.
 
-Un net è collegato con **piste** oppure è **pour**. I net di massa sono in pour, e `--pour` ne indica altri. Una voce di routing
+Un net è collegato con **piste** oppure è **pour**. I net di massa sono in pour, e `--pour` ne indica altri. Su una scheda con quattro o più strati di rame il router cerca prima i piani interni: una voce `routing.planes` approvata, le grandi zone di strato interno della scheda stessa, oppure lo stack predefinito segnale/massa/alimentazione/segnale. I net di massa e di alimentazione con un piano usano quel piano, ogni pad riceve un via di fanout, e il file dei risultati li elenca sotto `planes`. Dove un net di massa non ha un piano, viene instradato con piste, a meno che `--pour` o `--pour-layers` lo indichi. Una voce di routing
 può impostare il metodo di un net (`trace`, `pour` o `auto`). Con `auto`, anche un net di alimentazione va in pour su una
 scheda con quattro o più strati di rame, quando la voce gli assegna degli strati. Uno strato di rame ospita il pour di un solo
 net; un net che non trova uno strato libero per il pour viene instradato con piste, e una nota lo dice. Lo strato di pour
@@ -211,7 +211,7 @@ Il codice di uscita è 2 per un errore di uso o di input, 1 quando `--verify-drc
 
 Il router può chiudere una connessione anche se ciò viola una regola HARD, per esempio un percorso più lungo del limite di lunghezza. Ogni connessione di questo tipo compare sotto `force_closed` nel file dei risultati e viene stampata come `FORCE-CLOSED` nel riepilogo; il rapporto di lint della copia contiene il rilievo.
 
-Il file dei risultati elenca anche, sotto `needs_sim`, i tratti accoppiati che `MS-DIG-AWAY`, `MS-CLK-ADC` e `NOISE-3W` lasciano passare perché restano entro il loro limite, ma vicini ad esso, oppure su una rete che il suo record `net_signals` approvato segna come sensibile. Il lint non li giudica: verificateli in una simulazione del circuito. Il riepilogo li stampa come `NEEDS SIMULATION`. L'elenco usa i parametri predefiniti delle regole (il comando route non ha `--param`): un lint con parametri modificati può quindi elencare altri tratti. È solo informativo e non cambia mai un esito né un costo.
+Il file dei risultati elenca anche, sotto `needs_sim`, i tratti accoppiati che `MS-DIG-AWAY`, `MS-CLK-ADC` e `NOISE-3W` lasciano passare perché restano entro il loro limite, ma vicini ad esso (entro `sim_margin_ratio` sotto di esso, 20 % di default), oppure, su una rete il cui record `net_signals` approvato segna la vittima come intollerante, perché raggiungono `sim_margin_ratio` (20 % di default) del limite. Un tratto accoppiato sotto questa quota non viene elencato, nemmeno su una rete sensibile. Il lint non li giudica: verificateli in una simulazione del circuito. Il riepilogo li stampa come `NEEDS SIMULATION`. L'elenco usa i parametri predefiniti delle regole (il comando route non ha `--param`): un lint con parametri modificati può quindi elencare altri tratti. È solo informativo e non cambia mai un esito né un costo.
 
 ## Opzioni
 
@@ -221,7 +221,7 @@ Il file dei risultati elenca anche, sotto `needs_sim`, i tratti accoppiati che `
 | `--nets all\|NET[,NET...]` | net da instradare; può essere ripetuta |
 | `--pour NET[,NET...]` | metti in pour anche questi net |
 | `--pour-layers LAYER[,...]` | strati di pour (predefinito: l'ultimo strato di rame) |
-| `--layers LAYER[,...]` | strati delle piste (predefinito: quelli delle voci di routing, altrimenti tutti) |
+| `--layers LAYER[,...]` | strati delle piste (predefinito: quelli delle voci di routing, altrimenti tutti gli strati di rame tranne i piani interni, a meno che lo stack-up marchi uno strato `mixed`) |
 | `--include-proposed` | usa anche le voci di routing proposte |
 | `--zones off\|cost\|wall` | zone di partizione (predefinito: lo `zone_mode` dell'intent, altrimenti `off`) |
 | `--yield analog_first\|faster\|slower\|off` | chi cede dove le zone lasciano un conflitto (predefinito: lo `yield_by_speed` dell'intent, altrimenti `analog_first`) |
