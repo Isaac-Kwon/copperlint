@@ -16,6 +16,7 @@ from typing import Any, Literal
 from copperlint.core.geometry import point_in, point_to_board
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import COORD_LIMIT_NM, FULL_TURN_MDEG
+from copperlint.rules.builtin import _pattern as pat
 from copperlint.rules.registry import RuleSet
 from copperlint.solver.actions import dfa_base_gap, frozen_rows
 from copperlint.solver.assemble.body import ChildBody, body_box, make_rel, rigid_poses
@@ -35,6 +36,7 @@ __all__ = [
     "NoStagingSpace",
     "StageRequest",
     "StageResult",
+    "layout_rel",
     "stage_cluster",
 ]
 
@@ -106,6 +108,32 @@ class StageResult:
     notes: tuple[str, ...] = field(default=())
     out_of_budget: bool = False
     """A placer run of the stage stopped on its candidate budget (a retry with another seed may help)."""
+
+
+def layout_rel(
+    lead: int,
+    poses: Mapping[int, tuple[int, int, int]],
+    mirror: str = "none",
+    rot_deg: int = 0,
+) -> dict[int, tuple[int, int, int]]:
+    """The arrangement of ``poses`` (row to ``(x, y, rot)`` of a source cluster's members) as a body ``rel``
+    about ``lead``: each member's offset from the lead origin when the lead is at rotation 0, and its
+    rotation relative to the lead's. ``mirror`` ``x`` or ``y`` reflects the arrangement first (a mirrored
+    copy: ``mirror_pose``), then ``rot_deg`` (a multiple of 90) swings every member but the lead about the
+    lead (``compose``), turning each with its offset. Integer arithmetic, exact in nm at quarter turns."""
+    lf = poses[lead]
+    out: dict[int, tuple[int, int, int]] = {}
+    if mirror == "none":
+        flipped = {r: pat.rel_of(lf, p) for r, p in poses.items()}
+    else:
+        relation = "mirror_x" if mirror == "x" else "mirror_y"
+        rot = (FULL_TURN_MDEG // 2 - lf[2]) % FULL_TURN_MDEG if mirror == "x" else -lf[2] % FULL_TURN_MDEG
+        copy = (0, 0, rot)
+        flipped = {r: pat.rel_of(copy, pat.mirror_pose(relation, lf, copy, p)) for r, p in poses.items()}
+    turn = (rot_deg * 1000) % FULL_TURN_MDEG
+    for r, rel in flipped.items():
+        out[r] = rel if r == lead or turn == 0 else pat.compose((0, 0, turn), rel)
+    return out
 
 
 def _sides(placement: Placement, rows: Any) -> dict[int, int]:

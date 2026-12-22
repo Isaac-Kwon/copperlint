@@ -99,6 +99,7 @@ export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => n
     fixApply: (sid, body) => call("POST", `${S(sid)}/fix/apply`, body),
     corrections: (sid) => call("GET", `${S(sid)}/corrections`),
     correctionAnswer: (sid, body) => call("POST", `${S(sid)}/corrections/answer`, body),
+    correctionUndo: (sid, body) => call("POST", `${S(sid)}/corrections/undo`, body),
     intentWaive: (sid, body) => call("POST", `${S(sid)}/intent/waive`, body),
     intentPart: (sid, body) => call("POST", `${S(sid)}/intent/part`, body),
     intentAllowable: (sid) => call("GET", `${S(sid)}/intent/allowable`),

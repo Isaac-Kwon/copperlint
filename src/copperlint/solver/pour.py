@@ -46,9 +46,9 @@ import math
 import uuid
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
-from typing import Any, Final, cast
+from typing import Any, Final, Protocol, cast
 
 from copperlint.copper import CopperModel, Ring
 from copperlint.copper.ids import STITCH_KEY, stitch_uuid
@@ -260,6 +260,8 @@ class PourPlan:
     region_nets: tuple[tuple[str, str], ...]
     """``(partition id, net)`` for the partitions poured with their own ground net."""
     notes: tuple[str, ...]
+    fallback: tuple[tuple[str, str], ...] = ()
+    """``(layer, net)`` of plane rows that got no zone (``plan_planes``): the net falls back to tracks."""
 
 
 def _region_net(
@@ -479,6 +481,91 @@ def plan_pour(
     return PourPlan(tuple(zones), tuple(areas), policy, tuple(parts), tuple(region_nets), tuple(notes))
 
 
+# --------------------------------------------------------------------------- planes
+
+
+class _PlaneRow(Protocol):
+    """One row of the router's plane map (``solver.route.planes``): an inner layer that holds a plane."""
+
+    @property
+    def layer(self) -> str: ...
+    @property
+    def net(self) -> str: ...
+    @property
+    def role(self) -> str: ...
+    @property
+    def regions(self) -> Sequence[tuple[str, str]]: ...
+
+
+def _plane_rows(plane_map: Any) -> Sequence[_PlaneRow]:
+    rows: Any = getattr(plane_map, "rows", plane_map)
+    return tuple(rows)
+
+
+def plan_planes(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    plane_map: Any,
+    settings: PourSettings,
+) -> PourPlan:
+    """Zones and split keepouts for every row of ``plane_map``, one ``plan_pour`` per row, in the given order.
+
+    A ground row passes ``nets = (net, *region nets)`` with the policy ``auto``, so approved partitions
+    decide between split keepouts, region zones and one solid plane. A power row without regions is solid.
+    Only the clearances, thermal values, split gap and bridge margin of ``settings`` are used. A layer that
+    ``blocked_layers`` reports gets a note and no zone, and ``fallback`` lists its ``(layer, net)`` so the
+    net can be routed with tracks instead. An empty map gives an empty plan."""
+    zones: list[PourZone] = []
+    areas: list[SplitArea] = []
+    region_nets: list[tuple[str, str]] = []
+    fallback: list[tuple[str, str]] = []
+    notes: list[str] = []
+    parts: tuple[Partition, ...] = ()
+    policy = "solid"
+    seen: set[str] = set()
+
+    def note(text: str) -> None:
+        if text not in notes:
+            notes.append(text)
+
+    for row in _plane_rows(plane_map):
+        if row.layer in seen:
+            note(f"plane layer {row.layer} listed twice: the first row is used")
+            continue
+        seen.add(row.layer)
+        blocked = blocked_layers(routing, (row.layer,))
+        if row.layer in blocked:
+            note(
+                f"{blocked[row.layer]}: no {row.net} plane there (intersecting zones need distinct "
+                f"priorities); {row.net} falls back to tracks"
+            )
+            fallback.append((row.layer, row.net))
+            continue
+        regions = tuple((str(pid), str(net)) for pid, net in row.regions)
+        names = (row.net, *(n for _, n in regions))
+        requested = "auto" if row.role == "ground" or regions else "solid"
+        sub = replace(settings, nets=names, layers=(row.layer,), policy=requested)
+        try:
+            made = plan_pour(static, placement, routing, intent, sub)
+        except ValueError as e:
+            note(f"plane {row.layer} of {row.net}: {e}; the region nets are left out")
+            made = plan_pour(static, placement, routing, intent, replace(sub, nets=(row.net,)))
+        zones += made.zones
+        areas += made.areas
+        region_nets += made.region_nets
+        for n in made.notes:
+            note(n)
+        if not parts:
+            parts = made.partitions
+        if made.policy == "split":
+            policy = "split"
+    return PourPlan(
+        tuple(zones), tuple(areas), policy, parts, tuple(region_nets), tuple(notes), tuple(fallback)
+    )
+
+
 # --------------------------------------------------------------------------- stitching
 
 
@@ -677,6 +764,7 @@ __all__ = [
     "fence_points",
     "grid_points",
     "item_uuid",
+    "plan_planes",
     "plan_pour",
     "plan_stitching",
     "read_partitions",

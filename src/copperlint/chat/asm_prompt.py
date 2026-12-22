@@ -46,12 +46,13 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-ASM_PROMPT_VERSION: Final = 3
+ASM_PROMPT_VERSION: Final = 4
 STYLES: Final = ("v3", "v2", "v1")
 DEFAULT_STYLE: Final = "v3"
 """``v3`` states the retry rules of the default policy (retry only a run that was cut short; three attempts at
-most); ``v2`` states an older rule and what each option does; ``v1`` is the first text, kept to compare."""
-SYSTEM_MAX: Final = 2600
+most); ``v2`` states an older rule and what each option does; ``v1`` is the first text, kept to compare.
+v2 and v3 also name the anchor, compact and refine steps (prompt 4)."""
+SYSTEM_MAX: Final = 3000
 SUMMARY_MAX: Final = 1000
 STEP_MAX: Final = 2000
 NOTE_MAX: Final = 300
@@ -110,6 +111,10 @@ _SYSTEM_V2: Final = (
     "that says OK (it adds no HARD). Never choose a place option that says RAISES HARD. If no place option "
     "is OK, choose retry; when retry is gone, split; when split is not offered, skip.\n"
     "- fill (the loose parts that belong to no cluster): choose accept.\n"
+    "- anchor (anchored parts and edge connectors go to their anchor or the board edge), compact (the placed "
+    "clusters are pulled together), refine (a last polish of the whole board): choose accept. Do not choose "
+    "retry. Choose skip only when the person's instructions say to leave those parts, or the board, as they "
+    "are.\n"
     "Each option line says what it does and what it costs. The option marked (default) follows these rules.\n"
     'Answer with one JSON object that holds the number of one option, such as {"choose": [2]} for '
     'option [2]. Write nothing else. {"choose": "stop"} means you cannot decide; copperlint then picks '
@@ -134,6 +139,10 @@ _SYSTEM_V3: Final = (
     "is OK: on Attempt 1 choose retry (it pushes placed parts aside); later choose retry only when the run "
     "was cut short and retry is offered; otherwise split if offered, else skip.\n"
     "- fill (the loose parts that belong to no cluster): choose accept.\n"
+    "- anchor (anchored parts and edge connectors go to their anchor or the board edge), compact (the placed "
+    "clusters are pulled together), refine (a last polish of the whole board): choose accept. Do not choose "
+    "retry. Choose skip only when the person's instructions say to leave those parts, or the board, as they "
+    "are.\n"
     "Parts of a group with placement person or person_inside are the person's: never choose an option that "
     "moves them.\n"
     "Each option line says what it does and what it costs. The option marked (default) follows these rules.\n"

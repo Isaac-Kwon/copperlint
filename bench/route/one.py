@@ -45,13 +45,38 @@ def human_routing(board: Path) -> dict[str, Any]:
     }
 
 
+OPEN_BUCKETS = (
+    ("no access", "no_access"),
+    ("blocked", "blocked"),
+    ("depends on a rejected", "blocked"),  # a connection that waits for a blocked one
+    ("budget", "budget"),
+    ("no drop via", "pour_drop"),
+)
+
+
+def open_bucket(reason: str) -> str:
+    """The bench column of one unrouted row's reason (``other`` for a reason not listed here)."""
+    for prefix, bucket in OPEN_BUCKETS:
+        if reason.startswith(prefix):
+            return bucket
+    return "other"
+
+
 def route_record(body: Mapping[str, Any]) -> dict[str, Any]:
-    """The numbers of one route@0 body."""
+    """The numbers of one route@0 body.
+
+    ``opens_by_reason`` counts the unrouted rows of the route (before the pour refill).
+    ``pour_open_after_refill`` counts the pour connections the refilled copy still leaves open.
+    ``trace_vias`` and ``pour_vias`` split the vias by the net's method (pour vias: drop and stitching vias).
+    """
     counts, nets = body["counts"], body["nets"]
     traced = [n for n in nets if n["method"] == "trace"]
+    poured = [n for n in nets if n["method"] == "pour"]
     trace_total = sum(n["connections"] for n in traced)
     trace_routed = sum(n["routed_connections"] for n in traced)
-    reasons: Counter[str] = Counter(u["reason"].split(":")[0] for n in nets for u in n["unrouted"])
+    reasons: Counter[str] = Counter(open_bucket(u["reason"]) for n in nets for u in n["unrouted"])
+    trace_vias = sum(n["vias"] for n in traced)
+    pour_vias = sum(n["vias"] for n in poured)
     segments = counts["tracks"]
     rec: dict[str, Any] = {
         "connections": counts["connections"],
@@ -62,10 +87,17 @@ def route_record(body: Mapping[str, Any]) -> dict[str, Any]:
         "trace_completion_pct": _pct(trace_routed, trace_total),
         "vias": counts["vias"],
         "vias_per_connection": round(counts["vias"] / counts["routed"], 3) if counts["routed"] else None,
+        "trace_vias": trace_vias,
+        "pour_vias": pour_vias,
+        "trace_vias_per_connection": round(trace_vias / trace_routed, 3) if trace_routed else None,
+        "pour_open_after_refill": sum(n["connections"] - n["routed_connections"] for n in poured),
+        "opens_by_reason": {b: reasons.get(b, 0) for b in (*(k for _, k in OPEN_BUCKETS), "other")},
+        "unrouted_reasons": dict(
+            sorted(Counter(u["reason"].split(":")[0] for n in nets for u in n["unrouted"]).items())
+        ),
         "tracks": segments,
         "length_mm": round(sum(n["length_mm"] for n in nets), 2),
         "zones": counts["zones"],
-        "unrouted_reasons": dict(sorted(reasons.items())),
         "open_nets": [
             f"{n['net']} {n['routed_connections']}/{n['connections']} {n['method']}"
             for n in nets

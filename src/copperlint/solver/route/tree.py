@@ -20,6 +20,10 @@ from copperlint.solver.wire import Obstacles
 
 ACCESS_PER_LAYER: Final = 8
 """Heuristic: access candidates kept per pad and layer."""
+ACCESS_RING: Final = 8
+"""Heuristic: access cells are searched up to the pad's half diagonal plus this many grid pitches."""
+ESCAPE_STEPS: Final = 4
+"""Heuristic: escape points lie 0..this many pitches past the pad edge, on the long axis and its normal."""
 _DIGITS: Final = re.compile(r"(\d+)")
 
 PinKey = tuple[str, tuple[tuple[int, int, str], ...], int]
@@ -115,7 +119,7 @@ def access_points(
     pad = fp.pads[pin.ref.pad]
     cx, cy = pc.center
     w, h = pad.size
-    reach = isqrt_round(w * w + h * h) // 2 + 3 * grid.p
+    reach = isqrt_round(w * w + h * h) // 2 + ACCESS_RING * grid.p
     # a stub under a pad narrower than the net's width necks down to the pad
     stub_width = min(width, max(min(w, h), min_width))
     angle = pad_abs_angle(pad.angle, int(placement.rot[pin.ref.fp]), int(placement.side[pin.ref.fp]))
@@ -123,9 +127,11 @@ def access_points(
         angle = (angle + 90_000) % 360_000
     out_by = max(w, h) // 2 + stub_width // 2 + obs.rules.for_net(net).clearance
     escapes: list[Pt] = []
-    for length in (out_by, out_by + 2 * grid.p):
-        ox, oy = rotate((length, 0), angle)
-        escapes += [(cx + ox, cy + oy), (cx - ox, cy - oy)]
+    for step in range(ESCAPE_STEPS + 1):
+        length = out_by + step * grid.p
+        for axis in ((length, 0), (0, length)):
+            ox, oy = rotate(axis, angle)
+            escapes += [(cx + ox, cy + oy), (cx - ox, cy - oy)]
 
     near: list[tuple[int, int]] = []
     i0, i1 = grid.span(cx - reach, cx + reach, grid.x0, grid.nx)
@@ -139,6 +145,7 @@ def access_points(
 
     out: list[Access] = []
     reason = ""
+    skipped: tuple[int, int] | None = None
     for gl, board_layer in enumerate(layers):
         if board_layer not in pc.layers:
             continue
@@ -149,6 +156,8 @@ def access_points(
             i, j = grid.ij(cell)
             v = int(blk[gl, j, i])
             if (v != 0 and v != owner) or (pin.ref, gl, cell) in banned:
+                if skipped is None:
+                    skipped = (board_layer, cell)
                 continue
             end = grid.center(cell)
             paths: list[tuple[Pt, ...]] = [((cx, cy), end)]
@@ -169,4 +178,10 @@ def access_points(
                 reason = reason or why
     if not out and not reason:
         reason = "no free grid cell next to the pad"
+        if skipped is not None:
+            at = grid.center(skipped[1])
+            why = obs.blocker(skipped[0], ((cx, cy), at), stub_width, net, terminals, own_net_holes=True)
+            reason = (
+                f"nearest grid cell is blocked: {why or 'reserved access of another net or clearance halo'}"
+            )
     return out, reason

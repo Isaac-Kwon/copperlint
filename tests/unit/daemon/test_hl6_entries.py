@@ -330,3 +330,34 @@ def test_allow_and_waive_refuse_what_they_cannot_take(tmp_path: Any) -> None:
                 {**body, "reason": "r"},
             )
         assert soft.value.code == "intent_refused" and "SOFT" in soft.value.message
+
+
+def test_free_id_keeps_the_base_when_free_and_counts_up_from_two() -> None:
+    from copperlint.daemon.intent_ui import _free_id
+
+    doc = {"limits": [{"id": "R_ab_w"}, {"id": "R_ab_w_2"}, {"id": "other"}]}
+    assert _free_id(doc, "limits", "R_cd_w") == "R_cd_w"
+    assert _free_id(doc, "limits", "R_ab_w") == "R_ab_w_3"
+    assert _free_id({}, "limits", "R_ab_w") == "R_ab_w"
+
+
+def test_a_waiver_never_replaces_an_entry_holding_its_id(win: Window) -> None:
+    import time
+
+    import yaml
+
+    v = _soft_with_keys(win)
+    body = {"violation": v["id"], "reason": "accepted after review", "by": WHO}
+    first = win.post("/intent/waive", body).json()["entry"]
+    doc = _doc(win)
+    (entry,) = doc["limits"]
+    # put a different, proposed entry under that id, then waive the same finding again
+    doc["limits"] = [{**entry, "status": "proposed", "value": entry["value"] * 2, "provenance": {"by": "ai"}}]
+    win.intent.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    time.sleep(0.8)
+    r = win.post("/intent/waive", body)
+    assert r.status == 200, r.body
+    assert r.json()["entry"] == first + "_2" and r.json()["replaced"] is False
+    ids = [e["id"] for e in _doc(win)["limits"]]
+    assert ids == [first.split("/", 1)[1], first.split("/", 1)[1] + "_2"]
+    assert _doc(win)["limits"][0]["status"] == "proposed"

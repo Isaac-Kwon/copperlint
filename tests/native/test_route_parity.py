@@ -76,7 +76,7 @@ def kernel_input(draw: st.DrawFn) -> tuple[Any, ...]:
         draw(st.sampled_from([300, maze.HIST_CAP])),
         draw(st.sampled_from([600, maze.PRES_CAP])),
         draw(st.sampled_from([0, 3000, 10_000])),
-        0,
+        maze.pack_window(draw(st.sampled_from([0, 0, 1, 2, 5])), draw(st.sampled_from([0, 1, 3]))),
     ]
     return (
         nx,
@@ -106,3 +106,26 @@ def test_native_bytes_equal_the_reference(args: tuple[Any, ...]) -> None:
     got = _native.NATIVE.route_grid(*args)
     assert got == want
     assert maze.route_grid(*args) == want
+
+
+@settings(deadline=None, max_examples=200, derandomize=True)
+@given(kernel_input())
+def test_two_hundred_grids(args: tuple[Any, ...]) -> None:
+    """The acceptance count of the search window and rip-up change: 200 grids whatever the profile."""
+    assert _native.NATIVE.route_grid(*args) == route_grid_py(*args)
+
+
+def test_window_and_ripup_change_something() -> None:
+    """The new parameters are not dead: some grid gives other bytes with them than without."""
+    differs = 0
+
+    @settings(deadline=None, max_examples=200, derandomize=True, database=None)
+    @given(kernel_input())
+    def probe(args: tuple[Any, ...]) -> None:
+        nonlocal differs
+        plain = [*args[:-1], args[-1].copy()]
+        plain[-1][15] = 0
+        differs += route_grid_py(*plain) != route_grid_py(*args)
+
+    probe()
+    assert differs > 0

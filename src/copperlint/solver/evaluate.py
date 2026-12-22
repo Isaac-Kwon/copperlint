@@ -32,6 +32,7 @@ import numpy as np
 
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.rules.base import (
+    BoundedRule,
     DeferredRule,
     Delta,
     LocalRule,
@@ -91,6 +92,9 @@ class Eval:
     rejected: bool = False
     exact: bool = True
     """False when deferred rules were left out of ``dsoft`` (their cost is refreshed later)."""
+    pruned: bool = False
+    """The move was refused from a lower bound of its SOFT change (``reject_above``): ``rejected`` is set too,
+    and ``dsoft`` / ``dshape`` are 0."""
 
     @property
     def hard(self) -> tuple[int, int]:
@@ -246,6 +250,9 @@ class Evaluator:
         self._tail = tuple(s for s in self.slots if s.kind != "hard" or s.shaping)
         self._by_id = {s.rule.id: s for s in self.slots}
         self._deferred = tuple(s for s in self.slots if s.kind == "deferred")
+        self._bounded = frozenset(
+            id(s) for s in self.slots if s.kind == "soft" and isinstance(s.rule, BoundedRule)
+        )
 
     # ------------------------------------------------------------------ identity and poses
 
@@ -336,10 +343,14 @@ class Evaluator:
         forbid_hard_increase: bool = False,
         exact: bool = True,
         shaping: bool = True,
+        reject_above: float | None = None,
     ) -> Eval:
         """Price ``move`` without applying it. HARD rules first; with ``forbid_hard_increase`` a HARD increase
         returns ``rejected`` before any SOFT rule is asked. With ``exact=False`` deferred rules are left
-        out."""
+        out. With ``reject_above`` and no HARD change, the SOFT rules with a lower bound
+        (``BoundedRule``) are priced last: when the other rules' terms plus the bounds already exceed
+        ``reject_above`` the result is ``rejected`` and ``pruned`` and the bounded rules are not priced; else
+        the result equals the one without ``reject_above``."""
         dc = dm = 0
         parts: list[tuple[str, int, int, float]] = []
         for s in self._hard:
@@ -350,6 +361,8 @@ class Evaluator:
                 parts.append((s.rule.id, d.hard_count, d.hard_magnitude, 0.0))
         if forbid_hard_increase and (dc, dm) > (0, 0):
             return Eval(dc, dm, 0.0, 0.0, tuple(parts), rejected=True, exact=exact)
+        if reject_above is not None and (dc, dm) == (0, 0) and self._bounded:
+            return self._evaluate_bounded(move, parts, exact, shaping, reject_above)
         terms: list[float] = []
         shape = 0.0
         for s in self._tail:
@@ -366,6 +379,67 @@ class Evaluator:
             if s.shaping and shaping:
                 shape += cast(ShapingRule, s.rule).shaping(s.state, move)
         return Eval(dc, dm, math.fsum(terms) if terms else 0.0, shape, tuple(parts), exact=exact)
+
+    def _evaluate_bounded(
+        self,
+        move: Move,
+        parts: list[tuple[str, int, int, float]],
+        exact: bool,
+        shaping: bool,
+        reject_above: float,
+    ) -> Eval:
+        """The tail of ``evaluate`` with the bounded slots priced after the others (see ``evaluate``). The
+        terms and shaping values are put together in tail order, so the result is that of the plain loop."""
+        tail = self._tail
+        got: list[tuple[float, float | None] | None] = [None] * len(tail)
+        terms: list[float] = []
+
+        def price(k: int) -> float:
+            s = tail[k]
+            soft = s.rule.delta_cost(s.state, move).soft
+            sv = cast(ShapingRule, s.rule).shaping(s.state, move) if s.shaping and shaping else None
+            got[k] = (soft, sv)
+            return soft
+
+        late: list[int] = []
+        for k, s in enumerate(tail):
+            if s.kind == "hard":
+                if shaping:
+                    got[k] = (0.0, cast(ShapingRule, s.rule).shaping(s.state, move))
+                continue
+            if s.kind == "deferred" and not exact:
+                continue
+            if id(s) in self._bounded:
+                late.append(k)
+                continue
+            soft = price(k)
+            if soft:
+                terms.append(soft)
+        bounds: list[float] = []
+        for k in late:
+            s = tail[k]
+            b = cast(BoundedRule, s.rule).soft_lower_bound(s.state, move)
+            if b is None:
+                bounds = []
+                break
+            bounds.append(b)
+        else:
+            if math.fsum(terms + bounds) > reject_above:
+                return Eval(0, 0, 0.0, 0.0, tuple(parts), rejected=True, exact=exact, pruned=True)
+        for k in late:
+            price(k)
+        shape = 0.0
+        out_terms: list[float] = []
+        for k, s in enumerate(tail):
+            g = got[k]
+            if g is None:
+                continue
+            if g[0]:
+                out_terms.append(g[0])
+                parts.append((s.rule.id, 0, 0, g[0]))
+            if g[1] is not None:
+                shape += g[1]
+        return Eval(0, 0, math.fsum(out_terms) if out_terms else 0.0, shape, tuple(parts), exact=exact)
 
     def delta(self, move: Move, *, tiers: Sequence[Tier] = ("HARD", "SOFT")) -> Delta:
         """Change of the lint key for ``move`` over the rules of ``tiers`` (no shaping)."""

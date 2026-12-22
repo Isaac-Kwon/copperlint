@@ -24,8 +24,9 @@ subtracted to get the board-local frame.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 from xml.sax.saxutils import escape, quoteattr
 
 import numpy as np
@@ -71,6 +72,55 @@ SIDES = ("top", "bottom", "both")
 
 
 @dataclass(frozen=True, slots=True)
+class GhostRoute:
+    """A routing preview as plain data (board-local nm, the frame of the placement)."""
+
+    layers: tuple[str, ...] = ()
+    tracks: tuple[tuple[int, int, int, int, int, int], ...] = ()
+    """``(layer_index, x0, y0, x1, y1, width)``; the index points into ``layers``."""
+    vias: tuple[tuple[int, int, int], ...] = ()
+    """``(x, y, diameter)``."""
+
+
+@dataclass(frozen=True, slots=True)
+class HeatGrid:
+    """Per-tile congestion, as ``oracle.rudy.rudy_grid`` gives it (see ``HeatGrid.from_rudy``)."""
+
+    tile_nm: int
+    nx: int
+    ny: int
+    x0_nm: int
+    y0_nm: int
+    util_permille: tuple[int, ...]
+    """Row-major, ``cy * nx + cx``; 1000 = demand equals capacity."""
+
+    @classmethod
+    def from_rudy(cls, grid: Mapping[str, Any]) -> HeatGrid:
+        nx, ny = (int(v) for v in grid["grid"])
+        ox, oy = grid["origin_mm"]
+        return cls(
+            tile_nm=mm_to_nm(grid["tile_mm"]),
+            nx=nx,
+            ny=ny,
+            x0_nm=mm_to_nm(ox),
+            y0_nm=mm_to_nm(oy),
+            util_permille=tuple(int(v) for v in grid["util_permille"]),
+        )
+
+    def __post_init__(self) -> None:
+        if self.tile_nm <= 0 or self.nx <= 0 or self.ny <= 0 or len(self.util_permille) != self.nx * self.ny:
+            raise ValueError("heat grid: tile and grid sizes must be positive and match util_permille")
+
+
+@dataclass(frozen=True, slots=True)
+class VariantMarks:
+    opens: tuple[tuple[int, int, int, int], ...] = ()
+    """Unconnected pairs ``(x0, y0, x1, y1)`` in the placement frame."""
+    moved: tuple[str, ...] = ()
+    """Component keys whose pose differs from the placement given to ``render_svg``."""
+
+
+@dataclass(frozen=True, slots=True)
 class RenderOptions:
     side: str = "both"
     """``top``, ``bottom`` or ``both``."""
@@ -88,6 +138,16 @@ class RenderOptions:
     legend_max: int = 40
     omit: frozenset[str] = frozenset()
     """Component keys left out of the picture (footprint, label and highlight)."""
+    poses: tuple[tuple[str, int, int, int], ...] = ()
+    """Pose overrides ``(key, x_nm, y_nm, rot_mdeg)`` in the placement frame, drawn instead of the placement's."""
+    ghost_tracks: GhostRoute | None = None
+    """A routing preview drawn as translucent ghosts over the copper."""
+    heat: HeatGrid | None = None
+    """Congestion tiles drawn under the copper."""
+    ratsnest: bool = False
+    """Draw a minimum-spanning-tree airwire set per net, between the (posed) pad centres."""
+    marks: VariantMarks | None = None
+    """Open-connection and moved-part marks of a variant."""
 
     def __post_init__(self) -> None:
         if self.side not in SIDES:
@@ -382,6 +442,149 @@ def _copper_svg(view: _View, routing: Routing, primary: str, only: str | None, o
     return "".join(out)
 
 
+HEAT_BANDS = (
+    (1001, "h4", "#a50f15", "0.55"),
+    (850, "h3", "#e8590c", "0.45"),
+    (600, "h2", "#fab005", "0.40"),
+    (300, "h1", "#ffe066", "0.30"),
+)
+GHOST_COLOUR = {"top": "#f76707", "bottom": "#1c7ed6", "in": "#2f9e44"}
+
+
+def _heat_svg(view: _View, heat: HeatGrid) -> str:
+    paths: dict[str, list[str]] = {name: [] for _, name, _, _ in HEAT_BANDS}
+    for idx, u in enumerate(heat.util_permille):
+        for floor, name, _, _ in HEAT_BANDS:
+            if u >= floor:
+                cy, cx = divmod(idx, heat.nx)
+                x0, y0 = heat.x0_nm + cx * heat.tile_nm, heat.y0_nm + cy * heat.tile_nm
+                a, b = sorted((view.x(x0), view.x(x0 + heat.tile_nm)))
+                if view.sees((a, y0, b, y0 + heat.tile_nm)):
+                    paths[name].append(f"M{_mm(a)} {_mm(y0)}h{_mm(b - a)}v{_mm(heat.tile_nm)}h{_mm(a - b)}z")
+                break
+    out = [
+        f'<path class="{name}" d="{"".join(paths[name])}"/>' for _, name, _, _ in HEAT_BANDS if paths[name]
+    ]
+    return f'<g class="heat">{"".join(out)}</g>' if out else ""
+
+
+def _ghost_svg(view: _View, ghost: GhostRoute, only: str | None) -> str:
+    def cls_of(layer: str) -> str:
+        return {"F.Cu": "top", "B.Cu": "bottom"}.get(layer, "in")
+
+    groups: dict[str, list[str]] = {"bottom": [], "in": [], "top": []}
+    for li, x0, y0, x1, y1, w in ghost.tracks:
+        cls = cls_of(ghost.layers[li]) if 0 <= li < len(ghost.layers) else "in"
+        if only is not None and cls != only:
+            continue
+        groups[cls].append(
+            f'<line x1="{_mm(view.x(x0))}" y1="{_mm(y0)}" x2="{_mm(view.x(x1))}" y2="{_mm(y1)}" stroke-width="{_mm(w)}"/>'
+        )
+    out = [f'<g class="gt {cls}">{"".join(items)}</g>' for cls, items in groups.items() if items]
+    vs = [
+        f'<circle cx="{_mm(view.x(x))}" cy="{_mm(y)}" r="{_mm(d // 2)}"/>'
+        for x, y, d in ghost.vias
+        if view.sees((x - d, y - d, x + d, y + d))
+    ]
+    if vs:
+        out.append(f'<g class="gv">{"".join(vs)}</g>')
+    return "".join(out)
+
+
+def _ratsnest_svg(
+    view: _View, static: BoardStatic, placement: Placement, scale: float, only: str | None
+) -> str:
+    """Per-net minimum spanning tree (Prim, squared integer distances, lowest index on ties)."""
+    planes = {n.name for n in static.nets if n.plane_net}
+    pins: dict[str, list[tuple[int, int]]] = {}
+    for i, fp in enumerate(static.footprints):
+        x, y, rot, side = (
+            int(placement.x[i]),
+            int(placement.y[i]),
+            int(placement.rot[i]),
+            int(placement.side[i]),
+        )
+        for pad in fp.pads:
+            if pad.net is not None and pad.net not in planes:
+                pins.setdefault(pad.net, []).append(pad_center_on_board(pad, x, y, rot, side))
+    lines: list[str] = []
+    for net in sorted(pins):
+        pts = pins[net]
+        n = len(pts)
+        if n < 2:
+            continue
+        best = [(pts[0][0] - p[0]) ** 2 + (pts[0][1] - p[1]) ** 2 for p in pts]
+        link = [0] * n
+        done = [False] * n
+        done[0] = True
+        for _ in range(n - 1):
+            j = min((k for k in range(n) if not done[k]), key=lambda k: (best[k], k))
+            done[j] = True
+            a, b = pts[link[j]], pts[j]
+            if view.sees((min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))):
+                lines.append(f"M{view.pt(a)}L{view.pt(b)}".replace(",", " "))
+            for k in range(n):
+                if not done[k]:
+                    d = (pts[j][0] - pts[k][0]) ** 2 + (pts[j][1] - pts[k][1]) ** 2
+                    if d < best[k]:
+                        best[k], link[k] = d, j
+    if not lines:
+        return ""
+    return f'<path class="rat" d="{"".join(lines)}" stroke-width="{_f(1.0 / scale)}"/>'
+
+
+def _marks_svg(
+    view: _View,
+    static: BoardStatic,
+    base: Placement,
+    placement: Placement,
+    marks: VariantMarks,
+    visible: set[int],
+    scale: float,
+) -> str:
+    out: list[str] = []
+    rows = static.index
+    for key in sorted(marks.moved):
+        i = rows.get(key)
+        if i is None or i not in visible:
+            continue
+        b = footprint_bbox(static, placement, i)
+        c0, c1 = _centre(footprint_bbox(static, base, i)), _centre(b)
+        if c0 != c1:
+            out.append(
+                f'<line class="mvl" x1="{_mm(view.x(c0[0]))}" y1="{_mm(c0[1])}" x2="{_mm(view.x(c1[0]))}" y2="{_mm(c1[1])}"'
+                f' stroke-width="{_f(1.0 / scale)}"/>'
+            )
+        g = _grow(b, NM_PER_MM // 4)
+        x0, x1 = sorted((view.x(g[0]), view.x(g[2])))
+        out.append(
+            f'<rect class="mv" x="{_mm(x0)}" y="{_mm(g[1])}" width="{_mm(x1 - x0)}" height="{_mm(g[3] - g[1])}"/>'
+        )
+    for x0, y0, x1, y1 in marks.opens:
+        if view.sees((min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))):
+            out.append(
+                f'<line class="op" x1="{_mm(view.x(x0))}" y1="{_mm(y0)}" x2="{_mm(view.x(x1))}" y2="{_mm(y1)}"'
+                f' stroke-width="{_f(2.0 / scale)}" stroke-dasharray="{_f(4 / scale)} {_f(3 / scale)}"/>'
+            )
+    return f'<g class="vmarks">{"".join(out)}</g>' if out else ""
+
+
+_STYLE_VARIANT = (
+    """
+.h1{fill:#ffe066;opacity:0.3}.h2{fill:#fab005;opacity:0.4}.h3{fill:#e8590c;opacity:0.45}.h4{fill:#a50f15;opacity:0.55}
+.gt{fill:none;stroke-linecap:round;opacity:0.6}
+.gt.top{stroke:@gt@}.gt.bottom{stroke:@gb@}.gt.in{stroke:@gi@}
+.gv{fill:none;stroke:#555;stroke-width:0.08;opacity:0.7}
+.rat{fill:none;stroke:#2b8a3e;opacity:0.7}
+.mv{fill:none;stroke:#c2255c;stroke-width:0.2}
+.mvl{stroke:#c2255c;stroke-dasharray:0.4 0.3;opacity:0.7}
+.op{stroke:#d81b3c;opacity:0.9}
+""".replace("@gt@", GHOST_COLOUR["top"])
+    .replace("@gb@", GHOST_COLOUR["bottom"])
+    .replace("@gi@", GHOST_COLOUR["in"])
+)
+
+
 def _legend_text(m: Mark) -> str:
     refs = ",".join(m.refs)
     text = f"{m.tier} {m.id} {refs}"
@@ -424,6 +627,10 @@ _STYLE = (
 # --------------------------------------------------------------------------- entry point
 
 
+def _uses_variant(opts: RenderOptions) -> bool:
+    return bool(opts.heat or opts.ghost_tracks or opts.ratsnest or opts.marks)
+
+
 def render_svg(
     static: BoardStatic,
     placement: Placement,
@@ -438,6 +645,14 @@ def render_svg(
     prepared inner content of a kicad-cli SVG export (see ``render.underlay``), drawn behind everything.
     """
     opts = options or RenderOptions()
+    base_placement = placement
+    if opts.poses:
+        index = static.index
+        for key, px, py, prot in opts.poses:
+            row = index.get(key)
+            if row is None:
+                raise ValueError(f"pose for unknown component key {key!r}")
+            placement = placement.with_pose(row, x=px, y=py, rot=prot)
     primary = Side.BOTTOM if opts.side == "bottom" else Side.TOP
     only: str | None = None if opts.side == "both" else opts.side
     rows = [
@@ -482,14 +697,20 @@ def render_svg(
     out = placement.outline
     paths = " ".join(_ring_path(view, p) for p in (out.outer, *out.holes))
     body.append(f'<path class="outline" d="{paths}"/>')
+    if opts.heat is not None:
+        body.append(_heat_svg(view, opts.heat))
     if routing is not None:
         body.append(_copper_svg(view, routing, "bottom" if view.mirror else "top", only, opts))
+    if opts.ghost_tracks is not None:
+        body.append(_ghost_svg(view, opts.ghost_tracks, only))
 
     visible = [i for i in rows if view.sees(boxes[i]) and static.footprints[i].key not in opts.omit]
     hl_refs = set(opts.highlight)
     ordered = sorted(visible, key=lambda i: (int(placement.side[i]) == int(primary), i))
     for i in ordered:
         body.append(_footprint_svg(view, static, placement, i, primary, static.footprints[i].ref in hl_refs))
+    if opts.ratsnest:
+        body.append(_ratsnest_svg(view, static, placement, scale, only))
     if opts.labels:
         for i in ordered:
             fp = static.footprints[i]
@@ -506,6 +727,9 @@ def render_svg(
             body.append(
                 f'<rect class="hl" x="{_mm(x0)}" y="{_mm(b[1])}" width="{_mm(x1 - x0)}" height="{_mm(b[3] - b[1])}"/>'
             )
+
+    if opts.marks is not None:
+        body.append(_marks_svg(view, static, base_placement, placement, opts.marks, set(visible), scale))
 
     # violation overlays (legend numbers are report positions)
     drawn: list[Mark] = []
@@ -564,7 +788,7 @@ def render_svg(
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{opts.width_px}" height="{total_h}"'
         f' viewBox="0 0 {opts.width_px} {total_h}" data-view="{_mm(box[0])} {_mm(box[1])} {_mm(box[2])} {_mm(box[3])}"'
         f' data-side="{opts.side}">\n'
-        f"<style>{_STYLE}</style>\n"
+        f"<style>{_STYLE}{_STYLE_VARIANT if _uses_variant(opts) else ''}</style>\n"
     )
     board = (
         f'<svg x="0" y="0" width="{opts.width_px}" height="{board_h}"'
@@ -582,4 +806,13 @@ def render_svg(
     return head + board + tail + "</svg>\n"
 
 
-__all__ = ["BBox", "RenderOptions", "focus_crop", "footprint_bbox", "render_svg"]
+__all__ = [
+    "BBox",
+    "GhostRoute",
+    "HeatGrid",
+    "RenderOptions",
+    "VariantMarks",
+    "focus_crop",
+    "footprint_bbox",
+    "render_svg",
+]

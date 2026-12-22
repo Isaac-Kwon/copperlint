@@ -401,6 +401,17 @@ class Spec:
     foreign_set: frozenset[str]
 
 
+@dataclass(frozen=True, slots=True)
+class _Sums:
+    """Per-state sums for the bound: per partition the term count, the depth sum and the boundary excess
+    sum (integers), and the board's normalised excess when rows have their own tolerance."""
+
+    count: tuple[int, ...]
+    depth: tuple[int, ...]
+    excess: tuple[int, ...]
+    norm: float
+
+
 @dataclass(frozen=True)
 class PartState(RuleState):
     active: bool
@@ -436,6 +447,8 @@ class PartState(RuleState):
     tol_ref: Limit | None = None
     last: list[tuple[Move, PartState]] = field(default_factory=lambda: [], compare=False)
     """One-slot cache: the last move evaluated on this state and the state it gives."""
+    sums: list[_Sums] = field(default_factory=lambda: [], compare=False)
+    """One-slot cache of the per-partition sums ``soft_lower_bound`` reads."""
 
     def tol_of(self, row: int) -> int:
         return self.tol_row.get(row, self.tol)
@@ -756,6 +769,7 @@ def _replace(s: PartState, **kw: Any) -> PartState:
     vals = {f: getattr(s, f) for f in s.__dataclass_fields__}
     vals.update(kw)
     vals["last"] = []
+    vals["sums"] = []
     return PartState(**vals)
 
 
@@ -866,6 +880,71 @@ def _moved(s: PartState, move: Move) -> PartState:
 def _soft(s: PartState, t: tuple[int, int, int, int]) -> float:
     count, depth, excess, _ = t
     return count + (depth / s.l0 if s.l0 > 0 else 0.0) + (excess / s.tol if not s.tol_row else 0.0)
+
+
+def _sums(s: PartState) -> _Sums:
+    if s.sums:
+        return s.sums[0]
+    count = tuple(len(a) + len(b) for a, b in zip(s.intr, s.netin, strict=True))
+    depth = tuple(sum(a.values()) + sum(b.values()) for a, b in zip(s.intr, s.netin, strict=True))
+    ex = [0] * len(s.specs)
+    for (i, r), d in s.bdist.items():
+        ex[i] += max(0, d - s.tol_of(r))
+    out = _Sums(count, depth, tuple(ex), s.normalised[0] if s.tol_row else 0.0)
+    s.sums[:] = [out]
+    return out
+
+
+def _bound(s: PartState, move: Move) -> float:
+    """Lower bound of ``delta_cost`` (weighted). A move changes only these terms, each >= 0, and new terms
+    only add: for a partition whose hull may change (no fixed region, a moved row among its members) all of
+    its intrusion, net and boundary terms and the boundary terms of the partitions it is opposite to; for
+    every other partition the terms of the moved rows and of their dynamic nets. The integer deltas are
+    then at least minus those sums, and the float operations of ``delta_cost`` are monotone, so the result
+    is not above the exact value, bit for bit."""
+    sm = _sums(s)
+    moved = set(move.rows)
+    specs = s.specs
+    hull = [i for i, sp in enumerate(specs) if sp.fixed is None and not moved.isdisjoint(sp.member_set)]
+    hull_set = set(hull)
+    wide = set(hull)
+    for j, sp in enumerate(specs):
+        if hull_set and not hull_set.isdisjoint(sp.opposite):
+            wide.add(j)
+    nets = {n for r in moved for n in s.row_nets.get(r, ()) if n in s.dynamic}
+    count = depth = excess = 0
+    for i in range(len(specs)):
+        if i in hull_set:
+            count += sm.count[i]
+            depth += sm.depth[i]
+        else:
+            intr, netin = s.intr[i], s.netin[i]
+            for r in moved:
+                d = intr.get(r)
+                if d is not None:
+                    count += 1
+                    depth += d
+            for n in nets:
+                d = netin.get(n)
+                if d is not None:
+                    count += 1
+                    depth += d
+        if i in wide:
+            excess += sm.excess[i]
+        else:
+            for r in moved:
+                d = s.bdist.get((i, r))
+                if d is not None:
+                    excess += max(0, d - s.tol_of(r))
+    lb = _soft(s, (-count, -depth, -excess, 0))
+    if s.tol_row:
+        keep = [
+            max(0, d - s.tol_of(r)) / s.tol_of(r)
+            for (i, r), d in s.bdist.items()
+            if i not in wide and r not in moved
+        ]
+        lb += math.fsum(keep) - sm.norm
+    return s.weight * lb
 
 
 class PartAd:
@@ -1017,6 +1096,16 @@ class PartAd:
         if state.tol_row:
             delta += nxt.normalised[0] - state.normalised[0]
         return Delta(0, 0, state.weight * delta)
+
+    def soft_lower_bound(self, state: RuleState, move: Move) -> float | None:
+        """A float not above ``delta_cost(state, move).soft``, without evaluating the move (see
+        ``_bound``); None when the rule has no bound (a negative weight)."""
+        assert isinstance(state, PartState)
+        if not state.active:
+            return 0.0
+        if state.weight < 0:
+            return None
+        return _bound(state, move)
 
     def apply(self, state: RuleState, move: Move) -> RuleState:
         assert isinstance(state, PartState)

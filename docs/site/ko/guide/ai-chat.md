@@ -192,8 +192,6 @@ Assembler 역할은 큰 보드의 단계별 조립 계획을 한 번에 한 단�
 - 각 단계는 모델의 엔드포인트로 약 2 kB를 보냅니다. 부품 레퍼런스, 값, 패키지, 최대 6개의 네트 이름, 클러스터 하나의 점수와 후보
   위치, 계획 요약입니다. 실행이 시작될 때 채팅이 이를 알려 주며, *What was sent*에 모든 요청이 해당 단계와 함께 나열됩니다.
 
-<a id="a-step-that-waits-for-you"></a>
-
 <a id="decision-model"></a>
 
 #### 결정 모델로 단계에 답하기
@@ -217,6 +215,8 @@ Perplexity의 pplx-decider 같은 결정 모델은 텍스트를 생성하지 않
 호출해 모델 목록을 가져옵니다.
 `python -m copperlint.chat.asm_eval replay --provider decisions`로 기록된 단계를 대상으로 결정 모델을 평가할 수 있으며,
 `--min-confidence`로 *최소 확신도*와 같은 기준값을 지정할 수 있습니다.
+
+<a id="a-step-that-waits-for-you"></a>
 
 #### 사용자를 기다리는 단계
 

@@ -35,6 +35,7 @@ OPS: Final = (
     "params",
     "review",
     "set_unassigned",
+    "replace_cluster",
 )
 SET_FIELDS: Final = (
     "kind",
@@ -50,6 +51,7 @@ SET_FIELDS: Final = (
     "single_reason",
     "placement",
     "ask_person",
+    "layout_from",
 )
 MAX_OPS: Final = 200
 """Ops in one call, dry run or not: a long edit is checked and written as one sequence (no draft state on
@@ -76,6 +78,7 @@ DIFF_FIELDS: Final = (
     "origin",
     "placement",
     "ask_person",
+    "layout_from",
 )
 _EDIT_VIEW: Final = (
     "parent",
@@ -90,6 +93,7 @@ _EDIT_VIEW: Final = (
     "single",
     "single_reason",
     "placement",
+    "layout_from",
 )
 IC_CLASSES: Final = frozenset({"soic", "ssop_tssop", "qfn_dfn", "qfp", "bga"})
 _IC_REF: Final = re.compile(r"^(U|IC)\d")
@@ -393,6 +397,21 @@ def _set(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
                 c.pop("placement", None)
             else:
                 c["placement"] = value
+        elif name == "layout_from":
+            if origin_of(b.actor) != "person":
+                raise EditError(
+                    "person_only",
+                    "layout_from is chosen by a person in the window; describe it in the group's note",
+                    [c["id"]],
+                )
+            if value is None:
+                c.pop("layout_from", None)
+            else:
+                try:
+                    c["layout_from"] = model.layout_form(value, "layout_from")
+                except model.PlanError as exc:
+                    raise EditError("invalid_plan", f"{exc.path}: {exc.message}", [c["id"]]) from exc
+                o.touched.add(c["layout_from"]["cluster"])
         elif name == "ask_person":
             if origin_of(b.actor) != "person":
                 raise EditError(
@@ -653,6 +672,78 @@ def _params(d: dict[str, Any], op: Mapping[str, Any]) -> None:
         raise EditError("invalid_plan", f"{exc.path}: {exc.message}") from exc
 
 
+def _redo(d: dict[str, Any]) -> dict[str, Any]:
+    prog = d.get("progress")
+    if not isinstance(prog, dict):
+        prog = {}
+        d["progress"] = prog
+    redo = prog.get("redo")
+    if not isinstance(redo, dict):
+        redo = {}
+        prog["redo"] = redo
+    return redo
+
+
+def _has_hand(d: Mapping[str, Any], ids: set[str]) -> bool:
+    """A person places (or placed) ``ids`` or one of the clusters above them: the run does not redo it."""
+    by = {c["id"]: c for c in d["clusters"]}
+    for cid in ids:
+        x: str | None = cid
+        seen = 0
+        while x is not None and x in by and seen <= len(by):
+            if by[x].get("placement") not in (None, "ai"):
+                return True
+            x, seen = by[x].get("parent"), seen + 1
+    return False
+
+
+def _replace_cluster(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
+    """Place a placed cluster again (window only). A root without ``restage``: its body stays, the next
+    floor step searches a new site (``progress.redo`` how ``floor``, the rows outside its subtree frozen). A
+    root with ``restage``, or a cluster inside a root: its subtree is staged again where its parts stand
+    (how ``stage``). No pose changes here: the next steps do the work."""
+    if origin_of(b.actor) != "person":
+        raise EditError(
+            "person_only", "replace_cluster is a person's action in the window; ask in the group's note"
+        )
+    c = _cluster(d, op.get("cluster"))
+    restage = op.get("restage", False)
+    if not isinstance(restage, bool):
+        raise EditError("invalid_plan", "restage must be true or false")
+    cid = c["id"]
+    o.touched.add(cid)
+    if c.get("status", "todo") != "placed":
+        raise EditError("invalid_plan", f"{cid} is not placed: only a placed cluster is placed again", [cid])
+    sub = _subtree(d, cid)
+    if _has_hand(d, sub) or any(
+        x.get("placement") not in (None, "ai") for x in d["clusters"] if x["id"] in sub
+    ):
+        raise EditError(
+            "hand_group",
+            f"{cid} is in a group a person places: a person places it in the Hand placement tab",
+            [cid],
+        )
+    prog = d.get("progress")
+    redo_map = prog.get("redo") if isinstance(prog, dict) else None
+    done = redo_map.get(cid) if isinstance(redo_map, dict) else None
+    n = int(done.get("n", 0)) + 1 if isinstance(done, dict) else 1
+    redo = _redo(d)
+    if c.get("parent") is None and not restage:
+        c["status"] = "staged"
+        redo[cid] = {"how": "floor", "n": n}
+        o.extra["redo"] = "floor"
+        return
+    by = {x["id"]: x for x in d["clusters"]}
+    for x in sub:
+        if by[x].get("status", "todo") != "skipped":
+            by[x]["status"] = "todo"
+        _drop_body(d, x)
+        redo.pop(x, None)
+    redo[cid] = {"how": "stage", "n": n}
+    o.touched |= sub
+    o.extra["redo"] = "stage"
+
+
 def _apply_one(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
     name = op.get("op")
     if name == "set":
@@ -680,10 +771,15 @@ def _apply_one(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> N
         o.touched.add(c["id"])
         c["status"] = "todo"
         _drop_body(d, c["id"])
+        redo = (d.get("progress") or {}).get("redo")
+        if isinstance(redo, dict):
+            redo.pop(c["id"], None)
     elif name == "params":
         _params(d, op)
     elif name == "set_unassigned":
         _set_unassigned(d, op, b, o)
+    elif name == "replace_cluster":
+        _replace_cluster(d, op, b, o)
     elif name == "review":
         if op.get("state") == "reviewed":
             raise EditError(

@@ -21,7 +21,7 @@ from copperlint.copper import CopperModel
 from copperlint.copper.kernels import idist
 from copperlint.copper.values import PadRef
 from copperlint.core.geometry import point_in
-from copperlint.core.model import BoardStatic, Placement, Routing, Track
+from copperlint.core.model import BoardStatic, Placement, Routing, Track, Via
 from copperlint.core.units import div_round, mm_to_nm, nm_to_mm
 from copperlint.rules.base import RuleContext
 from copperlint.rules.builtin import tombstone
@@ -31,7 +31,7 @@ from copperlint.rules.params import part_key, with_overrides
 from copperlint.rules.tokens import resolve_token
 from copperlint.solver.pour import PourZone
 from copperlint.solver.route.commit import NS_ROUTE
-from copperlint.solver.wire import Obstacles, WireRules
+from copperlint.solver.wire import Obstacles, WireRules, _candidates  # pyright: ignore[reportPrivateUsage]
 
 THERMAL: Final = "thermal"
 SOLID: Final = "solid"
@@ -41,6 +41,10 @@ TARGET: Final = Fraction(4, 5)
 WIDEN_EXTRA_NM: Final = 100_000
 STEP_NM: Final = 10_000
 SPOKES: Final = 4
+STARVED: Final = "starved"
+"""``Join.source`` of a pad the refilled pour left with fewer than two spokes: it gets a track join."""
+STARVED_TARGETS: Final = 16
+"""Heuristic: nearest same-net attachment points tried per starved pad."""
 """KiCad draws up to four spokes, so this is an upper bound of the thermal contact."""
 _UNSAFE: Final = frozenset("'\"\\\r\n")
 
@@ -409,3 +413,156 @@ def plan_joins(
         "".join(f"{line}\n" for line in lines),
         tuple(dict.fromkeys(notes)),
     )
+
+
+# --------------------------------------------------------------------------- starved pads
+
+
+def starved_pads(
+    model: CopperModel, report: Mapping[str, Any], origin: tuple[int, int], nets: Collection[str]
+) -> list[PadRef]:
+    """Pads of ``nets`` that the DRC report names in a ``starved_thermal`` finding (by item position)."""
+    found: dict[PadRef, None] = {}
+    ox, oy = origin
+    for raw in _list(report.get("violations")):
+        v = _map(raw)
+        if v.get("type") != "starved_thermal":
+            continue
+        for it in _list(v.get("items")):
+            pos = _map(_map(it).get("pos"))
+            if "x" not in pos or "y" not in pos:
+                continue
+            at = (mm_to_nm(float(pos["x"])) - ox, mm_to_nm(float(pos["y"])) - oy)
+            for net in sorted(nets):
+                for ref in model.net_pads(net):
+                    if point_in(at, model.pad(ref).polygon) >= 0:
+                        found.setdefault(ref)
+    return sorted(found, key=lambda r: (r.fp, r.pad))
+
+
+def starved_tracks(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    rules: WireRules,
+    pads: Sequence[PadRef],
+) -> tuple[list[Track], list[str]]:
+    """A track join for each starved pad: the nearest same-net pad, via or track end that an exact-checked
+    straight or L-shaped track reaches on a layer of the pad. Returns the tracks and, for each pad no
+    track reaches, its name. ``routing`` is the refilled copy's copper; deterministic (ties by position)."""
+    model = CopperModel(static, placement, routing)
+    obs = Obstacles(static, placement, routing, model, rules)
+    tracks: list[Track] = []
+    left: list[str] = []
+    for ref in pads:
+        fp = static.footprints[ref.fp]
+        name = f"{fp.ref}.{fp.pads[ref.pad].number}"
+        net = fp.pads[ref.pad].net
+        if net is None:
+            left.append(name)
+            continue
+        pad = model.pad(ref)
+        start = model.pad_point(ref)[:2]
+        width = max(rules.for_net(net).width, rules.min_width)
+        own = set(model.net_pads(net))
+        done = False
+        for li in sorted(pad.layers):
+            layer = model.layers[li]
+            targets: set[tuple[int, int]] = set()
+            for other in own - {ref}:
+                if li in model.pad(other).layers:
+                    targets.add(model.pad_point(other)[:2])
+            targets.update(t.start for t in routing.tracks if t.net == net and t.layer == layer)
+            targets.update(t.end for t in routing.tracks if t.net == net and t.layer == layer)
+            targets.update(v.at for v in routing.vias if v.net == net and li in model.via_span(v))
+            near = sorted((idist(start, t), t) for t in targets if t != start)[:STARVED_TARGETS]
+            for _, goal in near:
+                for _, pts in _candidates(start, goal):
+                    if obs.blocker(li, pts, width, net, own, own_net_holes=True) is None:
+                        for a, b in zip(pts, pts[1:], strict=False):
+                            t = _new_track(Track(a, b, width, layer, net, None), a, b, width, static.origin)
+                            tracks.append(t)
+                            obs.add_track(t)
+                        done = True
+                        break
+                if done:
+                    break
+            if done:
+                break
+        if not done:
+            left.append(name)
+    return tracks, left
+
+
+VIA_RINGS: Final = tuple(range(300_000, 3_000_001, 150_000))
+"""Heuristic: distances from the pad centre at which a join via is tried, nearest first."""
+_DIRS: Final = ((1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, 1), (-1, -1), (1, -1))
+
+
+def via_joins(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    rules: WireRules,
+    pads: Sequence[PadRef],
+    sizes: Mapping[str, tuple[int, int]],
+) -> tuple[list[Track], list[Via], list[str]]:
+    """For each pad a pour left apart: the nearest through via that the exact check accepts, and a short
+    exact-checked track from the pad to it. The pour on the other layer then picks the via up. Returns the
+    tracks, the vias and the names of pads that no via position serves. ``sizes`` is net to (via, drill)."""
+    model = CopperModel(static, placement, routing)
+    obs = Obstacles(static, placement, routing, model, rules)
+    copper = static.stackup.copper_layers
+    all_layers = tuple(range(len(model.layers)))
+    tracks: list[Track] = []
+    vias: list[Via] = []
+    left: list[str] = []
+    for ref in pads:
+        fp = static.footprints[ref.fp]
+        name = f"{fp.ref}.{fp.pads[ref.pad].number}"
+        net = fp.pads[ref.pad].net
+        if net is None or net not in sizes or not copper:
+            left.append(name)
+            continue
+        size, drill = sizes[net]
+        c = model.pad_point(ref)[:2]
+        width = max(rules.for_net(net).width, rules.min_width)
+        own = set(model.net_pads(net))
+        done = False
+        for li in sorted(model.pad(ref).layers):
+            for r in VIA_RINGS:
+                for ux, uy in _DIRS:
+                    k = r if ux == 0 or uy == 0 else div_round(r * 7071, 10_000)
+                    at = (c[0] + ux * k, c[1] + uy * k)
+                    if obs.via_blocker(at, size, drill, all_layers, net) is not None:
+                        continue
+                    way = next(
+                        (
+                            pts
+                            for _, pts in _candidates(c, at)
+                            if obs.blocker(li, pts, width, net, own, own_net_holes=True) is None
+                        ),
+                        None,
+                    )
+                    if way is None:
+                        continue
+                    ox, oy = static.origin
+                    uid = str(uuid.uuid5(NS_ROUTE, f"via|{net}|{at[0] + ox},{at[1] + oy}|{size}|{drill}"))
+                    via = Via(at, size, drill, (copper[0], copper[-1]), net=net, uuid=uid)
+                    obs.add_via(via)
+                    vias.append(via)
+                    for a, b in zip(way, way[1:], strict=False):
+                        t = _new_track(
+                            Track(a, b, width, model.layers[li], net, None), a, b, width, static.origin
+                        )
+                        obs.add_track(t)
+                        tracks.append(t)
+                    done = True
+                    break
+                if done:
+                    break
+            if done:
+                break
+        if not done:
+            left.append(name)
+    return tracks, vias, left

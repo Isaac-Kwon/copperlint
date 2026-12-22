@@ -12,7 +12,8 @@
 
 Two event kinds record a person's corrections (additive, local only; never sent anywhere):
 ``person_move {via: kicad|hand, actor, ids, refs, hash_before, hash_after, findings, truncated}`` and
-``correction_answer {row, answer: rule_wrong|special|later, by, entries?, refused?}``.
+``correction_answer {row, answer: rule_wrong|special|later, by, entries?, refused?}``; a later
+``correction_undo {row, by, entries, gone?}`` takes the entries of that answer back and reopens the row.
 
 The scoring callback (``HardCounter``) is supplied by the caller; the rule engine lives elsewhere.
 Standard library only, so the layer also runs in KiCad's plugin Python.

@@ -218,3 +218,19 @@ def test_a_pin_of_a_part_off_the_board_is_left_out() -> None:
 def test_full_equals_sum_of_deltas_across_the_outline(seq: list[tuple[int, int]]) -> None:
     static, pl, _ = build([*two_pads(3 * MM, 0), Part("R3", [("1", 0, 0, "A")], at=(0, 4 * MM))])
     check_deltas(RULE, static, pl, [move_of(pl, r, x=x * MM) for r, x in seq])
+
+
+def test_outline_allowed_matches_the_part_key_exactly(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from copperlint.rules.builtin import _soft_common
+
+    static, _, _ = build([Part("R1", [("1", 0, 0, "A")]), Part("R10", [("1", 0, 0, "A")])])
+    keys = {fp.ref: fp.key for fp in static.footprints}
+    row = SimpleNamespace(rule="HARD-OUTLINE", key=f"part:{keys['R1']}")
+    prefix = SimpleNamespace(rule="HARD-OUTLINE", key=f"part:{keys['R10']}X")
+    other = SimpleNamespace(rule="HARD-KEEPOUT", key=f"part:{keys['R10']}")
+    monkeypatch.setattr(
+        _soft_common, "resolve_allowances", lambda *a: SimpleNamespace(rows=(row, prefix, other))
+    )
+    assert _soft_common.outline_allowed(static, {"limits": [1]}) == frozenset({keys["R1"]})
