@@ -21,7 +21,9 @@ Three kinds of finding, each with a cost term of the 08 form:
   net that ends at an isolator listed as a boundary part of the digital partition alone is still foreign to
   the analog partition (since version 2). The connection is the net's tracks and arcs when the net is fully
   routed (frozen: placement moves do not move copper) and else the MST of its pads, the same tree as CROSS.
-  Cost ``1 + length / L0``.
+  Cost ``1 + length / L0``. A connection that passes between two clusters of a region derived from the
+  members is outside every hull and is not measured; on a ``split_at_boundary`` partition PART-CROSS judges
+  such a net on the outline the ground is split along.
 * boundary: for a boundary part, ``d = max(distance from its courtyard to the region outline, gap to the
   regions of the other kind)``; ``d`` is 0 for a part that straddles the outline and touches the other
   side. Fires when ``d > boundary_tol_mm``; cost ``(d - tol) / tol``. The below-tolerance gradient is

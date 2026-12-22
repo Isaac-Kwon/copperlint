@@ -1,5 +1,5 @@
 ---
-translates: 96a148a3aea7
+translates: 8cdfcdebb886
 ---
 
 # Piani di massa: lint, pour e refill
@@ -122,11 +122,20 @@ finestra, e il contorno è quello lungo cui il pour è diviso. `PART-CROSS` segn
 - ogni attraversamento fuori dalle finestre (costo: il numero);
 - più di `max_crossings` (2) attraversamenti di un net nelle finestre, un limite impostabile per net o per partizione;
 - su una partizione analogica, un net di segnale che l'intento non marca come analogico e i cui pin sono tutti su componenti fuori da ogni partizione, quando il suo rame entra nella partizione: ogni attraversamento conta, le finestre non lo scusano (i net di alimentazione di tali componenti non sono giudicati);
-- su un contorno `region_mm` disegnato o su una partizione `split_at_boundary`, un net i cui pin sono tutti sui componenti della partizione (membri o componenti di confine) ma il cui rame esce dal contorno e vi rientra: anche questi attraversamenti devono passare da una finestra.
+- su un contorno `region_mm` disegnato o su una partizione `split_at_boundary`, un net i cui pin sono tutti sui componenti della partizione (membri o componenti di confine) ma il cui rame esce dal contorno e vi rientra: anche questi attraversamenti devono passare da una finestra;
+- su una partizione `split_at_boundary` senza `region_mm`, un net che PART-AD tratta come estraneo alla partizione (un pin sui componenti dell'altro tipo e nessuno su quelli di questa, per esempio un net digitale che passa tra i componenti analogici), quando il suo rame attraversa il contorno lungo cui il pour è diviso: ogni attraversamento conta, le finestre non lo scusano.
 
 Una pista che attraversa e torna indietro entro `min_excursion_mm` (0,5) di rame, come un angolo tagliato, non conta. Dove
 due partizioni condividono un contorno, un attraversamento lì è giudicato una volta sola, rispetto alle finestre di
-entrambe, e segnalato una volta sola con entrambi gli id. I net che PART-AD tratta come estranei alla partizione (un pin sui componenti dell'altro tipo e nessuno su quelli di questa, per esempio un net digitale che passa nella regione analogica) restano a PART-AD, che li segnala solo se corrono per più di `min_net_inside_mm` nella regione.
+entrambe, e segnalato una volta sola con entrambi gli id.
+
+In ogni altro caso un net estraneo alla partizione resta a PART-AD, che lo segnala se corre per più di
+`min_net_inside_mm` nella regione di PART-AD: il poligono `region_mm` o, in sua assenza, l'inviluppo di ciascun gruppo di
+componenti della partizione. Su una partizione divisa senza `region_mm` il pour è diviso lungo un unico inviluppo attorno
+a tutti i componenti, più ampio degli inviluppi dei gruppi. Una pista estranea tra due gruppi si trova quindi dentro il
+contorno di divisione e fuori dalla regione di PART-AD; per questo lì la giudica `PART-CROSS`. Un net estraneo che passa
+anche nell'inviluppo di un gruppo riceve una segnalazione da ciascuna regola: PART-AD per la lunghezza nell'inviluppo,
+`PART-CROSS` per gli attraversamenti del contorno di divisione.
 
 Elencate il convertitore, gli isolatori e i componenti del filtro di alimentazione come `boundary_components` di entrambe le
 partizioni che collegano: ogni linea che deve attraversare ha allora una finestra su ciascun lato, e anche un pour diviso si
@@ -147,8 +156,9 @@ restano come rilievi di lint da correggere. Vedi gli [schemi](../schemas/index.m
   toccata.
 - Le zone esistenti restano come sono. Uno strato con una zona propria a priorità 0 non viene riempito.
 - `PART-CROSS` misura una partizione senza `region_mm` (e senza massa divisa) rispetto alla regione di PART-AD: gli
-  inviluppi dei gruppi dei suoi componenti. Una pista che passa tra due gruppi attraversa anche quel contorno. Disegnate
-  `region_mm` per una partizione i cui attraversamenti contano.
+  inviluppi dei gruppi dei suoi componenti. Una pista che passa tra due gruppi attraversa anche quel contorno, e un net
+  estraneo che passa tra due gruppi senza entrare in un inviluppo è fuori da quella regione: nessuna delle due regole lo
+  segnala. Disegnate `region_mm` per una partizione i cui attraversamenti contano.
 - Soglie, passi di griglia e di recinzione sono valori predefiniti euristici: un punto di partenza da sovrascrivere per
   scheda o per net, non un'approvazione.
 - Riempimento e cucitura richiedono `kicad-cli`: impostate `COPPERLINT_KICAD_CLI`, mettetelo nel `PATH` o lasciate
