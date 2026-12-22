@@ -1,1 +1,0 @@
-- Route results record the hashes of the project rules and the fab profile, and the KiCad version of a refill, so two runs that differ in those inputs no longer look identical; a committed route golden guards the body on every OS.
