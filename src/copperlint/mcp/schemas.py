@@ -730,13 +730,14 @@ TOOLS: tuple[ToolDef, ...] = (
         _in(
             {
                 "ref": ref("ref"),
+                "id": {"type": "string", "minLength": 1, "maxLength": 512},
                 "rot_deg": {"enum": [0, 90, 180, 270]},
                 "pitch_mm": {"enum": [0.25, 0.5, 1, 2], "default": 0.5},
                 "radius_mm": {"type": "integer", "minimum": 1, "maximum": 25, "default": 8},
                 "exact_cells": {"type": "integer", "minimum": 0, "maximum": 16, "default": 8},
                 "best": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5},
             },
-            ["ref"],
+            anyOf=[{"required": ["ref"]}, {"required": ["id"]}],
         ),
         _out(
             {
