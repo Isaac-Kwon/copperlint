@@ -253,7 +253,8 @@ def zones_aux(draw: st.DrawFn, nx: int, ny: int, nl: int, n_nets: int, cross: bo
     """A random ``ZONES`` section: 1-3 zones of random cells on random layers, gate bands and windows,
     partition and body cost words, crossing weight on or off, cost or wall mode, and per net one relation per
     zone (none, walled or priced inside, walled or priced on the gate) with a pad-tree cost. With ``cross``
-    a ``CROSS`` section follows: per zone a fold length and random outline cells outside its interior."""
+    a ``CROSS`` section follows: per zone a fold length and random outline cells (interior cells among
+    them)."""
     from copperlint.solver.route.zones import to_runs
 
     n = nx * ny
@@ -265,7 +266,7 @@ def zones_aux(draw: st.DrawFn, nx: int, ny: int, nl: int, n_nets: int, cross: bo
         body.append(draw(st.integers(1, (1 << nl) - 1)))
         inside = rng.random(n) < draw(st.sampled_from([0.2, 0.5, 0.9]))
         if cross:
-            on = ~inside & (rng.random(n) < draw(st.sampled_from([0.0, 0.2, 0.5])))
+            on = (~inside | (rng.random(n) < 0.2)) & (rng.random(n) < draw(st.sampled_from([0.0, 0.2, 0.5])))
             on_runs = to_runs(on.reshape(ny, nx))
             outline += [draw(st.sampled_from([0, 0, 1, PITCH, 3 * PITCH, 40 * PITCH])), len(on_runs)]
             for start, length in on_runs:
@@ -315,7 +316,7 @@ def test_v2_zones_native_equals_python(args: tuple[Any, ...]) -> None:
     assert want is not None
     assert _native.NATIVE.route_grid2(*args) == want
     words = np.frombuffer(want, dtype=np.int64)
-    assert words[5] == 10
+    assert words[5] == 11
     assert sum(words[6:9]) == words[2]
     assert words[15] >= 0
 
@@ -716,3 +717,169 @@ def test_v2_contested_rows_native_equals_python(seed: int) -> None:
     assert got == want
     gave = gave_way(want)
     assert all(ys is not None and ys[g] >= 1000 and walls[g] for g in gave)
+
+
+def window_case(seed: int, lns: bool) -> tuple[Any, ...]:
+    """1-4 nets on a 6..14 x 6..12 grid of 1-3 layers and 1-2 rule classes, 1-2 rectangular zones in wall
+    mode: the gate band is the rectangle's border, opened at 0-3 cells (a random gate now and then); a zone
+    is on every layer or on some, and a layer off a zone is mostly closed; layer multipliers 0.5, 1 and 3;
+    with a ``CROSS`` section in most cases; nets mostly walled on the gates. So a good share of the walled
+    searches take the window terms of the heuristic, and the guards that drop a zone are met too."""
+    import random
+
+    from copperlint.solver.route.grid import DIRS
+    from copperlint.solver.route.zones import to_runs
+
+    rng = random.Random(seed)
+    nx, ny = rng.randint(6, 14), rng.randint(6, 12)
+    nl = rng.choice([1, 2, 2, 3])
+    nk = rng.choice([1, 1, 2])
+    n = nx * ny
+    n_nets = rng.randint(1, 4)
+    blk = np.zeros((nk, nl, ny, nx), dtype=np.uint32)
+    for k in range(nk):
+        for li in range(nl):
+            density = rng.choice([0.0, 0.05, 0.15])
+            mask = np.array([rng.random() < density for _ in range(n)]).reshape(ny, nx)
+            blk[k, li][mask] = BLOCKED
+    nz = rng.choice([1, 1, 2])
+    layer_masks: list[int] = []
+    zbody: list[int] = []
+    cross: list[int] = []
+
+    def runs_of(mask: list[bool]) -> list[tuple[int, int]]:
+        return list(to_runs(np.array(mask, dtype=np.bool_).reshape(ny, nx)))
+
+    for _ in range(nz):
+        layers = rng.choice([(1 << nl) - 1, (1 << nl) - 1, 1, rng.randint(1, (1 << nl) - 1)])
+        layer_masks.append(layers)
+        ax, bx = sorted((rng.randint(0, nx - 1), rng.randint(0, nx - 1)))
+        ay, by = sorted((rng.randint(0, ny - 1), rng.randint(0, ny - 1)))
+        inside = [ax <= c % nx <= bx and ay <= c // nx <= by for c in range(n)]
+        gate = [False] * n
+        for c in range(n):
+            if inside[c]:
+                y, x = divmod(c, nx)
+                gate[c] = any(
+                    0 <= x + dx < nx and 0 <= y + dy < ny and not inside[(y + dy) * nx + x + dx]
+                    for dx, dy in DIRS
+                )
+        band = [c for c in range(n) if gate[c]]
+        rng.shuffle(band)
+        win = [False] * n
+        for c in band[: rng.choice([0, 1, 1, 2, 3])]:
+            gate[c] = False
+            win[c] = True
+            if rng.random() < 0.5 and c + 1 < n and gate[c + 1]:
+                gate[c + 1] = False
+                win[c + 1] = True
+        if rng.random() < 0.1:
+            gate = [rng.random() < 0.25 for _ in range(n)]
+        ring = [
+            rng.random() < 0.12
+            and any(inside[c] != inside[d] for d in (c - 1, c + 1, c - nx, c + nx) if 0 <= d < n)
+            for c in range(n)
+        ]
+        on_runs = runs_of(ring)
+        cross += [rng.choice([0, 0, 150_000, 250_000, 1_000_000]), len(on_runs)]
+        for start, length in on_runs:
+            cross += [start, length]
+        zbody.append(layers)
+        for mask in (inside, gate, win):
+            runs = runs_of(mask)
+            zbody.append(len(runs))
+            for start, length in runs:
+                zbody += [start, length]
+        zbody += [rng.choice([0, 65536]), rng.choice([65536, 65536, 0]), 0, 1_000_000, 0, 0]
+    for li in range(nl):
+        if any(not layers >> li & 1 for layers in layer_masks) and rng.random() < 0.8:
+            blk[:, li] = BLOCKED
+    access: list[tuple[int, int, int]] = []
+    pin_ptr, net_ptr = [0], [0]
+    meta: list[tuple[int, int, int, int]] = []
+    for net in range(n_nets):
+        k = rng.randrange(nk)
+        for _ in range(rng.randint(2, 4)):
+            for _ in range(rng.choice([1, 1, 2])):
+                li, c = rng.randrange(nl), rng.randrange(n)
+                access.append((li, c, rng.choice([0, 0, 700])))
+                if rng.random() < 0.7:
+                    blk[k, li, c // nx, c % nx] = net + 1 if rng.random() < 0.5 else 0
+            pin_ptr.append(len(access))
+        net_ptr.append(len(pin_ptr) - 1)
+        meta.append((k, net + 1, 0, 0))
+    off: list[int] = []
+    idx = np.zeros((4, nk, nk, 9, 2), dtype=np.int64)
+    for a in range(nk):
+        for b in range(nk):
+            for d, (dx, dy) in enumerate(DIRS):
+                idx[0, a, b, d] = (len(off) // 2, 2)
+                off += [0, 0, dx, dy]
+    full = (1 << nz) - 1
+    nets_body: list[int] = []
+    for _ in range(n_nets):
+        wall_gate = rng.choice([full, full, rng.randint(0, full)])
+        wall_in = rng.choice([0, 0, 0, rng.randint(0, full)])
+        price_in = rng.randint(0, full) & ~wall_in if rng.random() < 0.3 else 0
+        price_gate = rng.randint(0, full) & ~wall_gate if rng.random() < 0.3 else 0
+        nets_body += [wall_in, wall_gate, price_in, price_gate, *([0] * nz)]
+    body = [nz, 2, rng.choice([0, 8000]), 100_000, *zbody, *nets_body]
+    aux = [4, len(body), *body]
+    if rng.random() < 0.7:
+        aux += [7, len(cross), *cross]
+    orth, diag = rng.choice([(1000, 1414), (1000, 1414), (1000, 1000), (1000, 2000), (1000, 2500), (3, 4)])
+    window = rng.choice([0, 0, 1, 2, 4])
+    params = [orth, diag, rng.choice([0, 200]), rng.choice([0, 1000]), rng.choice([8000, 1500, 0]), 500, 1500]
+    params += [200, rng.choice([3, 8]), rng.choice([2_000_000, 2_000_000, 60, 300])]
+    params += [rng.choice([0, 0, 5000, 40_000]) if lns else 0, 0, 1_000_000, 1_000_000, 0]
+    params += [window | rng.choice([0, 1]) << 32]
+    params += [2, 600, 500, 800, 1, rng.randrange(1000)] if lns else [2, 600, 500, 800, 0, 0]
+    params += [4, 64, 65536, 15, 10_000, 0, 0, 0, 0, 0]
+    via_ok = [0 if rng.random() < 0.9 else BLOCKED for _ in range(nk * n)]
+    return (
+        nx,
+        ny,
+        nl,
+        nk,
+        blk,
+        np.array(via_ok, dtype=np.uint32).reshape(nk, ny, nx),
+        np.array([rng.choice([1000, 1000, 1000, 3000, 500]) for _ in range(nl)], dtype=np.int64),
+        np.array(off, dtype=np.int32).reshape(-1, 2),
+        idx,
+        np.array(access, dtype=np.int64).reshape(-1, 3),
+        np.array(pin_ptr, dtype=np.int64),
+        np.array(net_ptr, dtype=np.int64),
+        np.array(meta, dtype=np.int64).reshape(-1, 4),
+        np.array(rng.sample(range(n_nets), n_nets), dtype=np.int64),
+        np.zeros((2, nk, nl + 1, ny, nx), dtype=np.uint16),
+        np.array(params, dtype=np.int64),
+        np.array(aux, dtype=np.int64),
+    )
+
+
+@pytest.mark.parametrize(("lns", "cases"), [(False, 400), (True, 150)])
+def test_v2_window_heuristic_native_equals_python(
+    monkeypatch: pytest.MonkeyPatch, lns: bool, cases: int
+) -> None:
+    """Gate-walled nets whose searches take the window terms of the heuristic (zones on all layers or with
+    the other layers closed, one or two rule classes, LNS off and on): byte-equal, and at least a tenth of
+    the cases take a term in some search."""
+    taken = [0]
+    real = maze._window_terms
+
+    def counted(*a: Any, **k: Any) -> Any:
+        out = real(*a, **k)
+        taken[0] += bool(out)
+        return out
+
+    monkeypatch.setattr(maze, "_window_terms", counted)
+    with_terms = 0
+    for seed in range(cases):
+        args = window_case(seed + (100_000 if lns else 0), lns)
+        before = taken[0]
+        want = route_grid2_py(*args)
+        got = _native.NATIVE.route_grid2(*args)
+        assert (want is None) == (got is None), seed
+        assert want is None or got == want, seed
+        with_terms += taken[0] > before
+    assert with_terms * 10 >= cases, with_terms

@@ -290,6 +290,43 @@ def crossings(segs: Sequence[pa.Seg], rings: Sequence[Ring], min_excursion: int 
     return sorted(out, key=lambda c: (c.points, c.exits))
 
 
+@dataclass(frozen=True, slots=True)
+class Cut:
+    """How one straight piece of copper meets an outline, cut as :func:`crossings` cuts it."""
+
+    sides: tuple[int, ...]
+    """The side of each piece from the first end to the second: 1 inside, 0 on the outline, -1 outside."""
+    points: tuple[Pt, ...]
+    """Every point where it meets the outline (its own ends included), rounded as crossing points are."""
+    exits: tuple[Pt, ...]
+    """The points of ``points`` where a piece outside the region ends."""
+    enters: bool
+    """A piece inside the region ends on the outline."""
+
+
+def cut(a: Pt, b: Pt, rings: Sequence[Ring]) -> Cut:
+    """Segment ``a b`` against the outline of the union of ``rings``, with the breaks, sides and rounding of
+    :func:`crossings` (one definition): what a router needs to know of one move before it is copper. A
+    crossing is outside the windows only when one of its ``exits`` is, and it needs a piece that ``enters``.
+    """
+    ts = _breaks(a, b, rings)
+    nodes = [_point(a, b, t) for t in ts]
+    on = [_state(rings, p[0], p[1]) == 0 for p in nodes]
+    sides: list[int] = []
+    exits: list[Pt] = []
+    enters = False
+    for i, (t0, t1) in enumerate(zip(ts, ts[1:], strict=False)):
+        mx, my = _point(a, b, (t0 + t1) / 2)
+        side = _state(rings, mx, my)
+        sides.append(side)
+        for k in (i, i + 1):
+            if on[k] and side < 0:
+                exits.append(_rounded(nodes[k]))
+            enters = enters or (on[k] and side > 0)
+    points = tuple(dict.fromkeys(_rounded(p) for p, o in zip(nodes, on, strict=True) if o))
+    return Cut(tuple(sides), points, tuple(dict.fromkeys(exits)), enters)
+
+
 def _near(a: Crossing, b: Crossing) -> bool:
     tol2 = SHARED_TOL * SHARED_TOL
     return any((p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 <= tol2 for p in a.points for q in b.points)

@@ -11,8 +11,10 @@ FORCE: nets the exact check refused, ZONES: where each net may not go, NET_YIELD
 fast or medium net pays where its reference plane is missing or split or a layer change needs a return via;
 see ``_parse_aux``) and returns format 2: the header ``[2, iterations_run, expansions_used, overused_final, N,
 B, units_negotiate, units_legal, units_ripup, lns_steps, lns_accepts, lns_lateral, lns_refused, lns_end,
-best_step, zone_relaxed, 6, open, hard_count, hard_magnitude, soft, shape, tie, L, (term, net, mult_q16) *
-(L / 3), Y, net * Y]`` (the length words let later tasks append fields; ``B`` is ``UNIT_WORDS``, the same
+best_step, zone_relaxed, units_kept, 6, open, hard_count, hard_magnitude, soft, shape, tie, L, (term, net,
+mult_q16) *
+(L / 3), Y, net * Y]`` (the length words let later tasks append fields; ``units_kept`` is what the searches
+that selective rip-up skipped spent when they last ran, 0 without zones; ``B`` is ``UNIT_WORDS``, the same
 for every call of a kernel version, and grows only by words every call writes; no term is built yet, so
 ``L`` is 0; the yield block lists the nets that gave way in negotiation, ascending, and every call writes
 its length word ``Y``), then the per-net part above unchanged.
@@ -63,7 +65,8 @@ first in the order and redoes the legal pass (a net keeps its route when nothing
 result with the fewest open connections is the output; the rounds end at the first one that does not
 reduce them. With ``params[20] == 1`` the rounds are replaced by the large-neighbourhood search of ``lns.py``
 (seeded by ``params[21]``). On an unlimited run ``params[29]`` caps that stage at that many thousandths of the
-units the first two stages spent (0: no cap). With WARM stages 1 and 2 are skipped: the given routes are
+units the first two stages spent, plus ``units_kept`` (what they would have spent had every net been searched
+in every iteration; 0: no cap). With WARM stages 1 and 2 are skipped: the given routes are
 stamped in order.
 """
 
@@ -122,6 +125,8 @@ class _Outcome:
     """Routed connections that enter a cell walled for their net; 0 when the call has no zones."""
     yielded: tuple[int, ...] = ()
     """Nets that gave way in negotiation (their walls were prices from then on), ascending."""
+    units_kept: int = 0
+    """Units the searches that selective rip-up skipped spent when they last ran (0 without zones)."""
 
 
 def _v2_ok(p: list[int]) -> bool:
@@ -221,7 +226,7 @@ PAIR_CAP: Final = 1 << 48
 NET_ZONE_CAP: Final = LIM
 """Largest zone part of one net's ``soft``: the key's sum over the nets stays inside int64 for any net count a
 call can hold."""
-UNIT_WORDS: Final = 10
+UNIT_WORDS: Final = 11
 """Words of the unit / LNS block of format 2 at this kernel version."""
 _Warm = list[list[tuple[int, int, tuple[int, ...]]]]
 
@@ -331,8 +336,9 @@ def _parse_zones(body: list[int], n: int, nl: int, n_nets: int) -> _Zones | None
 
 def _parse_cross(body: list[int], n: int, zones: _Zones | None) -> _Zones | None:
     """``[per zone of the ZONES section (fold_nm, n_on, (start, len) * n_on)]``: per zone the length below
-    which a run between two places on the outline folds, and the cells on its outline (never one of its
-    interior cells). Needs the ZONES section. None: malformed."""
+    which a run between two places on the outline folds, and the cells the count reads as on its outline
+    (a cell of the interior among them counts as on the outline, not inside). Needs the ZONES section. None:
+    malformed."""
     if zones is None:
         return None
     zon = [0] * n
@@ -352,8 +358,6 @@ def _parse_cross(body: list[int], n: int, zones: _Zones | None) -> _Zones | None
             if start < end or length < 1 or start + length > n:
                 return None
             for c in range(start, start + length):
-                if zones.cells.zin[c] >> zi & 1:
-                    return None
                 zon[c] |= 1 << zi
             end = start + length
         fold.append(f)
@@ -584,6 +588,7 @@ def _encode(o: _Outcome, v2: bool) -> bytearray:
             o.lns.end,
             o.lns.best_step,
             o.zone_relaxed,
+            o.units_kept,
             6,
             *o.key,
             0,  # the term-state block: no term is built yet
@@ -667,7 +672,8 @@ def _route(
     orth, diag, bend45, bend90, via, pres0, growth, hist_add = (int(v) for v in params[:8])
     if zones is not None:
         walled = [(int(net_meta[i, 0]), nzs.wall_gate) for i, nzs in enumerate(zones.nets)]
-        cells = window_maps(zones.cells, len(zones.zone), walled, blk, nk, nx, ny, orth, diag)
+        mults = [int(v) for v in layer_mult]
+        cells = window_maps(zones.cells, len(zones.zone), walled, blk, nk, nx, ny, orth, diag, mults)
         zones = replace(zones, cells=cells)
     iterations, exp_search, exp_total, mode, hist_cap, pres_cap, drop_limit = (int(v) for v in params[8:15])
     window, rounds = int(params[15]) & 0xFFFFFFFF, int(params[15]) >> 32
@@ -894,6 +900,9 @@ def _route(
 
     iterations_run = 0
     overused = 0
+    units_kept = 0
+    """What the searches selective rip-up skipped spent when they last ran: the LNS cap counts them, so the
+    cap is the one a full rip-up would give."""
     if warm is not None:
         # the routes of an earlier round: stamped in order, stages 1 and 2 skipped
         for net, wconns in enumerate(warm):
@@ -918,12 +927,14 @@ def _route(
 
         def keeps(net: int) -> bool:
             """The net keeps its route without a search (the kernel's ``Router::keeps``): searched before,
-            every connection routed, not given way since, no cell of its centre lines under another net's
-            halo now, and no later search freed a cell inside the union of its connections' search boxes."""
+            every connection routed and none by a relaxed retry that the walled search's cap set off (that
+            search may fit its cap once costs elsewhere have risen), not given way since, no cell of its
+            centre lines under another net's halo now, and no later search freed a cell inside the union of
+            its connections' search boxes."""
             mine = prints[net]
             if mine is None or not searched_at[net] or (net in lifted) != lifted_at[net]:
                 return False
-            if any(found.status != ROUTED for _pin, found in results[net]):
+            if any(found.status != ROUTED or found.capped for _pin, found in results[net]):
                 return False
             boxes = [found.bounds for _pin, found in results[net]]
             if boxes:
@@ -950,6 +961,7 @@ def _route(
                     stopped = True
                     break
                 if selective and keeps(net):
+                    units_kept += sum(found.used for _pin, found in results[net])
                     continue
                 old = prints[net]
                 if old is not None:
@@ -1033,8 +1045,9 @@ def _route(
         legal_pass(order_now, set())
     units_legal = stage.used
     next_stage(share_ripup)
-    # an unlimited run still bounds the LNS: params[29] / 1000 of what stages 1 and 2 spent
-    base = units_negotiate + units_legal
+    # an unlimited run still bounds the LNS: params[29] / 1000 of what stages 1 and 2 spent, the searches that
+    # selective rip-up skipped counted as if they had run
+    base = min(units_negotiate + units_kept + units_legal, I64_MAX)
     if mode == 0 and lns_on and warm is None and int(params[29]) > 0 and base > 0 and stage.cap < 0:
         stage.cap = min(base * int(params[29]) // 1000, I64_MAX)
     open_count = sum(found.status != ROUTED for net in range(n_nets) for _pin, found in results[net])
@@ -1102,6 +1115,7 @@ def _route(
         lns,
         relaxed,
         tuple(sorted(lifted)),
+        min(units_kept, I64_MAX),
     )
 
 
@@ -1209,93 +1223,167 @@ def _ref_soft(refs: _Refs, net: int, conns: list[_Conn], nx: int, n: int, orth: 
     return min(total, LIM)
 
 
-def _crossings(zones: _Zones, zi: int, path: Sequence[int], nx: int, n: int, orth: int, diag: int) -> int:
-    """F14's count of one path on zone ``zi``: the places where the path crosses the zone's outline outside
-    its windows, as the crossing rule reads copper. Each cell is inside (the zone's interior), on the outline
-    (``CROSS``) or outside. A run is a stretch of moves on one side; a place is where two runs meet: a move
-    from inside to outside, or the cells on the outline between them. A run between two places whose length
-    (its moves, in nm) is below the zone's fold length is no excursion: its two places are one. A place is a
-    crossing when the runs on its two sides lie on different sides, and it is not counted when a cell of it,
-    of a folded run in it, or next to it lies in the zone's window cells, or when the run on one of its sides
-    is the first or last run of the stretch and shorter than the fold length (that run may go on in another
-    path of the net, or past a via, as copper the crossing rule joins and folds). Vias leave the cell; a move
-    on a layer without the zone starts the path anew after it."""
+def _crossings(
+    zones: _Zones, zi: int, paths: Sequence[Sequence[int]], nx: int, n: int, orth: int, diag: int
+) -> int:
+    """F14's count of one net's routed ``paths`` on zone ``zi``: the places where its copper crosses the
+    zone's outline outside its windows, as the crossing rule reads copper (all paths as one).
+
+    Each cell is on the outline (``CROSS``), inside (the zone's interior) or outside. A *run* is the net's
+    copper on one side that hangs together: states (layer and cell) joined by its track moves between two
+    cells of that side and by its vias. A *place* is where runs meet: the cells on the outline joined by its
+    moves between two such cells (whatever the layer: the rule drops the layer), or one move from an inside
+    cell to an outside cell (the same two cells on another layer are the same place). A run touches a place
+    once per move that leads into it. A run shorter than the zone's fold length (its moves between the pairs
+    of cells it joins, each pair once, in nm) is no excursion: with two touches or more its places are one,
+    and it marks none (a short run with one touch is a path end, which may go on as a pad stub the rule
+    reads with it). Every other run marks the places it touches with its side. A place is counted when it is
+    marked from both sides and no cell of it, of a run folded into it, or at the other end of a move into it
+    lies in the zone's uncounted cells, no short run that touches it shares a cell with another short run
+    (two layers of one cell without a via: the rule reads the two as one run when both have a track end
+    there), and the net does not cross the outline on both diagonals of one block of cells there (the two may
+    meet it at one point). Moves on a layer without the zone are left out.
+
+    Never above the rule's count on the same copper: a run here is part of one run of the rule, at most as
+    long and with at least as many touches, so what the rule folds is folded here or not counted; a run that
+    marks here marks in the rule; and two places the count joins are joined by the rule or lie on one run
+    that marks both there, so a place counted here holds a place the rule marks from both sides."""
     z = zones.cells
     bit = 1 << zi
     fold = zones.fold[zi] if zones.fold else 0
     zon = zones.zon
-    count = 0
-    tokens: list[list[int]] = []
-    """``[is_run, side, length, windowed]``; a place has side 0."""
-    last = -1
 
     def cls(c: int) -> int:
-        if z.zin[c] & bit:
-            return 1
-        return 0 if zon and zon[c] & bit else -1
+        if zon and zon[c] & bit:
+            return 0
+        return 1 if z.zin[c] & bit else -1
 
-    def win(c: int) -> int:
-        return 1 if z.zwin[c] & bit else 0
+    parent: dict[int, int] = {}
+    """Union-find over the elements: a cell on the outline ``c``, a state off it ``n + s``, and from
+    ``base`` on the moves from an inside to an outside cell."""
 
-    def short(length: int) -> bool:
-        x = f10([length], z.pitch)
+    def find(k: int) -> int:
+        root = parent.setdefault(k, k)
+        while root != parent[root]:
+            root = parent[root]
+        while parent[k] != root:
+            parent[k], k = root, parent[k]
+        return root
+
+    def join(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+
+    def node(s: int) -> int:
+        c = s % n
+        return c if cls(c) == 0 else n + s
+
+    states = len(z.lmask) * n
+    base = n + states
+    moves: set[tuple[int, int]] = set()
+    for path in paths:
+        for a, b in zip(path, path[1:], strict=False):
+            if not z.lmask[a // n] & bit or not z.lmask[b // n] & bit:
+                continue
+            if a // n != b // n:
+                join(node(a), node(b))  # a via: one cell, one side
+            else:
+                moves.add((a, b) if a < b else (b, a))
+    steps: set[tuple[int, int, int]] = set()
+    """(a state of the run, cell, cell) per move inside a run; the run's root replaces the state below."""
+    touch: list[tuple[int, int]] = []
+    """(a state of the run, place) per move from a run into a place."""
+    wins: dict[int, int] = {}
+    """Per element, whether a cell that counts for it is an uncounted cell (joined below)."""
+
+    def win(k: int, c: int) -> None:
+        find(k)
+        if z.zwin[c] & bit:
+            wins[k] = 1
+
+    blocks: dict[int, int] = {}
+    """Per block of four cells (its lowest cell), the first place of a diagonal move across the outline."""
+
+    for a, b in sorted(moves):
+        ca, cb = a % n, b % n
+        ka, kb = cls(ca), cls(cb)
+        if ka == kb:
+            join(node(a), node(b))
+            if ka:
+                steps.add((n + a, min(ca, cb), max(ca, cb)))
+        elif ka == 0 or kb == 0:
+            run, place = (n + b, ca) if ka == 0 else (n + a, cb)
+            touch.append((run, place))
+            win(place, ca)
+            win(place, cb)
+            find(run)
+        else:
+            place = base + min(ca, cb) * n + max(ca, cb)
+            touch += [(n + a, place), (n + b, place)]
+            win(place, ca)
+            win(place, cb)
+            find(n + a)
+            find(n + b)
+            if ca % nx != cb % nx and ca // nx != cb // nx:
+                # the two diagonals of one block of cells may cross the outline at one point (the block's
+                # centre), which the rule reads as one place: a net that crosses on both is not counted there
+                block = min(ca % nx, cb % nx) + nx * min(ca // nx, cb // nx)
+                other = blocks.setdefault(block, place)
+                if other != place:
+                    wins[other] = wins[place] = 1
+    for k in list(parent):
+        if k < base:
+            win(k, k if k < n else (k - n) % n)
+    length: dict[int, int] = {}
+    for run, ca, cb in sorted({(find(run), ca, cb) for run, ca, cb in steps}):
+        length[run] = length.get(run, 0) + (diag if ca % nx != cb % nx and ca // nx != cb // nx else orth)
+    won: dict[int, int] = {}
+    for k, v in sorted(wins.items()):
+        won[find(k)] = v
+    places: dict[int, list[int]] = {}
+    for run, place in touch:
+        places.setdefault(find(run), []).append(place)
+
+    def short(run: int) -> bool:
+        x = f10([length.get(run, 0)], z.pitch)
         return x is not None and x < fold
 
-    def close() -> int:
-        found = 0
-        g_open, g_from, g_win, side, from_short = False, 0, 0, 0, False
-        m = len(tokens)
-        for k, (is_run, t_side, length, t_win) in enumerate(tokens):
-            if is_run:
-                end = k == 0 or k == m - 1
-                if not end and short(length):
-                    g_win |= t_win
-                    continue
-                end_short = end and short(length)
-                if g_open:
-                    if g_from and g_from != t_side and not g_win and not from_short and not end_short:
-                        found += 1
-                    g_open = False
-                side, from_short = t_side, end_short
-            elif g_open:
-                g_win |= t_win
-            else:
-                g_open, g_from, g_win = True, side, t_win
-        tokens.clear()
-        return found
-
-    for a, b in zip(path, path[1:], strict=False):
-        if a // n != b // n:
+    # two short runs over one cell (on two layers, no via): the rule reads them as one run when both have a
+    # track end there, which the count does not know, so the places they touch are not counted
+    over: dict[int, int] = {}
+    for k in sorted(parent):
+        if n <= k < base and find(k) in places and short(find(k)):
+            other = over.setdefault((k - n) % n, find(k))
+            if other != find(k):
+                for run in (other, find(k)):
+                    wins[places[run][0]] = 1
+                    for place in places[run][1:]:
+                        wins[place] = 1
+    marks: list[tuple[int, int]] = []
+    for run, held in sorted(places.items()):
+        if short(run):
+            if len(held) > 1:
+                for place in held[1:]:
+                    join(held[0], place)
+                if won.get(run):
+                    wins[held[0]] = 1
             continue
-        ca, cb = a % n, b % n
-        if not z.lmask[a // n] & bit:
-            continue
-        if ca != last:
-            count += close()
-            k0 = cls(ca)
-            tokens.append([1 if k0 else 0, k0, 0, win(ca)])
-        ka, kb = cls(ca), cls(cb)
-        cur = tokens[-1]
-        if ka == kb:
-            if ka:
-                cur[2] += diag if ca % nx != cb % nx and ca // nx != cb // nx else orth
-            cur[3] |= win(cb)
-        elif ka and not kb:
-            tokens.append([0, 0, 0, win(ca) | win(cb)])
-        elif not ka:
-            cur[3] |= win(cb)
-            tokens.append([1, kb, 0, win(cb)])
-        else:
-            tokens.append([0, 0, 0, win(ca) | win(cb)])
-            tokens.append([1, kb, 0, win(cb)])
-        last = cb
-    return count + close()
+        side = 1 if cls((run - n) % n) > 0 else 2
+        marks += [(place, side) for place in held]
+    seen: dict[int, int] = {}
+    for place, side in marks:
+        root = find(place)
+        seen[root] = seen.get(root, 0) | side
+    closed = {find(k) for k, v in wins.items() if v and (k < n or k >= base)}
+    return sum(1 for root, m in seen.items() if m == 3 and root not in closed)
 
 
 def _zone_soft(zones: _Zones, net: int, conns: list[_Conn], nx: int, n: int, orth: int, diag: int) -> int:
     """The zone part of a net's ``soft``: per zone the net is foreign to, F13 (a body zone F3) on its routed
     moves into the zone's interior, or its pad-tree cost while a connection is open; per zone it crosses, F14
-    on its moves across the outline outside the windows (nothing while open). Each pair is capped at
+    on the places where its routed paths, read as one copper, cross the outline outside the windows (nothing
+    while open). Each pair is capped at
     ``PAIR_CAP``, the net's sum at ``NET_ZONE_CAP``."""
     m = zones.nets[net]
     foreign, crossing = m.wall_in | m.price_in, m.wall_gate | m.price_gate
@@ -1314,8 +1402,8 @@ def _zone_soft(zones: _Zones, net: int, conns: list[_Conn], nx: int, n: int, ort
             step = diag if ca % nx != cb % nx and ca // nx != cb // nx else orth
             for zi in _bits(z.zin[cb] & foreign & lm):
                 inside[zi] += step
-        for zi in _bits(crossing):
-            cross[zi] += _crossings(zones, zi, found.path, nx, n, orth, diag)
+    for zi in _bits(crossing):
+        cross[zi] = _crossings(zones, zi, [found.path for _pin, found in conns], nx, n, orth, diag)
     soft = 0
     for zi in _bits(foreign):
         c = zones.zone[zi]

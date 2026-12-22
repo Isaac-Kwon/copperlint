@@ -331,6 +331,33 @@ def test_a_walled_net_left_open_is_routed_once_more_without_its_zones(
     assert not any("never gives way" in n for n in r.notes), "S1 may give way: no note"
 
 
+def test_a_walled_net_the_first_call_left_open_is_searched_again_alone_with_its_zones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every call on all nets returns S1 open (as a walled search that ended on its cap in the negotiation):
+    one call for S1 alone, with its zones, routes it (the walls first, then the priced retry), with the yield
+    step on or off, and no reroute without zones follows."""
+    original = commit_module.Session.run
+    calls: list[tuple[int, bool]] = []
+
+    def run(self: Any, indices: Any, mode: int, stage: Any = None, **kw: Any) -> Any:
+        out = original(self, indices, mode, stage, **kw)
+        calls.append((mode, kw.get("zoned", True)))
+        if mode == 0:
+            for i, (_pins, conns) in zip(indices, out, strict=True):
+                if self.nets[i].plan.name == "S1":
+                    conns[:] = [replace(c, status=maze.NO_PATH, path=()) for c in conns]
+        return out
+
+    monkeypatch.setattr(commit_module.Session, "run", run)
+    for order in ("off", "analog_first"):
+        calls.clear()
+        r = _route_gap(order)
+        assert r.key.open == 0, order
+        assert (1, True) in calls and (1, False) not in calls, (order, calls)
+        assert [(net, cause) for net, _, cause in r.relaxed] == [("S1", "walled_out")], order
+
+
 def test_a_net_that_never_gives_way_routed_through_its_wall_gets_a_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

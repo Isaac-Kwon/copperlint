@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from lns_helpers import lns_args, run, v2_params, words
+from lns_helpers import key_at, lns_args, run, v2_params, words
 
 
 @st.composite
@@ -26,10 +26,11 @@ def test_open_never_rises_and_counters_add_up(
     args = lns_args(nx, ny, nl, nets)
     off = words(run(args, v2_params(args[-1], lns=0)))
     on = words(run(args, v2_params(args[-1], seed=seed, k=k, stall=8, max_steps=40)))
-    assert on[15] == 0  # no zones: nothing relaxed
-    assert on[17] <= off[17]
-    assert on[18] == on[19] == 0  # no HARD terms: nothing is ever over-used
-    assert on[20] == on[21] == on[23] == 0  # no soft or shape terms, no term state
+    assert on[15] == on[16] == 0  # no zones: nothing relaxed, no search skipped
+    k = key_at(on)
+    assert on[k] <= off[key_at(off)]
+    assert on[k + 1] == on[k + 2] == 0  # no HARD terms: nothing is ever over-used
+    assert on[k + 3] == on[k + 4] == on[k + 6] == 0  # no soft or shape terms, no term state
     assert on[9] == on[10] + on[11] + on[12]
     assert sum(on[6:9]) == on[2]
 

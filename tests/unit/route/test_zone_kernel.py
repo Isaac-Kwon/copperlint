@@ -163,7 +163,7 @@ def test_a_wall_keeps_a_foreign_net_out_and_costs_nothing(kernel: Kernel) -> Non
     w = call(kernel, board(7, 5, 1, ROW), zone_section(2, OPEN_COLUMN, [], PART, [[1, 0, 0, 0, 0]]))
     assert w is not None
     block, key, _ = key_of(w)
-    assert (block, w[15], key[3]) == (10, 0, 0)
+    assert (block, w[15], key[3]) == (11, 0, 0)
     ((status, path),) = conns(w)
     assert status == ROUTED
     assert all(c % 7 != 3 or c // 7 == 4 for c in path), path
@@ -210,12 +210,14 @@ def test_a_body_zone_charges_past_its_allowance(kernel: Kernel) -> None:
 
 
 @pytest.mark.parametrize("kernel", KERNELS)
-def test_the_unit_block_has_ten_words_and_a_section_without_pairs_changes_nothing(kernel: Kernel) -> None:
+def test_the_unit_block_has_eleven_words_and_a_section_without_pairs_changes_nothing(kernel: Kernel) -> None:
     args = board(6, 5, 2, [(0, 16), (5, 23)])
     plain = call(kernel, args, [])
     zoned = call(kernel, args, zone_section(2, [(7, 3)], [], PART, [[0] * 5, [0] * 5]))
     assert plain is not None and zoned is not None
-    assert (plain[5], plain[15]) == (10, 0), "ten words with or without zones, nothing relaxed without"
+    assert (plain[5], plain[15], plain[16]) == (11, 0, 0), (
+        "eleven words with or without zones, both 0 without"
+    )
     assert zoned == plain
 
 
@@ -620,7 +622,7 @@ def test_a_cross_section_is_read_or_declined(kernel: Kernel) -> None:
     assert call(kernel, args, [*zones, *cross_section([(0, [(17, 1)])])]) is not None
     assert call(kernel, args, cross_section([(0, [(17, 1)])])) is None, "no zones before it"
     assert call(kernel, args, [*cross_section([(0, [])]), *zones]) is None, "tags ascend"
-    assert call(kernel, args, [*zones, *cross_section([(0, [(16, 1)])])]) is None, "an interior cell"
+    assert call(kernel, args, [*zones, *cross_section([(0, [(16, 1)])])]) is not None, "an interior cell"
     assert call(kernel, args, [*zones, *cross_section([(-1, [])])]) is None, "fold below 0"
     assert call(kernel, args, [*zones, *cross_section([(0, [(17, 1), (17, 1)])])]) is None, "runs overlap"
     assert call(kernel, args, [*zones, *cross_section([(0, [(17, 0)])])]) is None, "empty run"
@@ -660,6 +662,19 @@ def test_a_run_shorter_than_the_fold_between_two_places_is_no_excursion(kernel: 
     assert short is not None and long is not None
     assert key_of(short)[1][3] == 0, "every run folds: the copper only touched the outline"
     assert key_of(long)[1][3] == 2 * 65536, "a run as long as the fold length is an excursion"
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_an_interior_cell_may_read_as_on_the_outline(kernel: Kernel) -> None:
+    # the 9 x 5 row above with columns 3 and 4 on the outline (column 3 is an interior cell): the two are one
+    # place between a run inside (column 2) and a run inside (columns 5 and 6), so it is no crossing
+    args = row_only(9)
+    args[9][:, 1] = [18, 26]
+    split = [(20, 2), (23, 2)]
+    zones = zone_section(2, split, split, CROSSED, [[0, 0, 0, 1, 0]])
+    w = call(kernel, args, [*zones, *cross_section([(0, [(21, 2)])])])
+    assert w is not None
+    assert key_of(w)[1][3] == 2 * 65536, "in at x = 2 and out at x = 7 only"
 
 
 @pytest.mark.parametrize("kernel", KERNELS)

@@ -126,6 +126,7 @@ def window_maps(
     ny: int,
     orth: int,
     diag: int,
+    layer_mult: Sequence[int],
 ) -> ZoneCells:
     """The window maps of the kernel's ``window_maps``. ``walled``: per net ``(class, wall_gate mask)``. Per
     zone some net is walled on at its gate: its portal cells (interior cells with an 8-neighbour in the grid
@@ -133,7 +134,8 @@ def window_maps(
     from the portals over the interior cells outside the gate band and over the cells outside the interior
     (``portal_distance``), through the cells some layer of the class does not close to every net (``BLOCKED``
     of ``obstacles``, ``0xFFFF_FFFF``); per class and layer whether the layer is closed (``blk`` of shape
-    ``(nk, nl, ny, nx)``). Only when ``orth <= diag <= 2 * orth`` and the zone has a portal."""
+    ``(nk, nl, ny, nx)``). Only when ``orth <= diag <= 2 * orth``, the zone has a portal, and no layer of the
+    zone has a multiplier below 1000 (``layer_mult``): the terms need every move to cost at least its step."""
     if not 0 <= orth <= diag <= 2 * orth:
         return cells
     n = nx * ny
@@ -148,6 +150,8 @@ def window_maps(
     for zi in range(nz):
         bit = 1 << zi
         if not mask >> zi & 1:
+            continue
+        if any(cells.lmask[li] & bit and m < 1000 for li, m in enumerate(layer_mult)):
             continue
         found: list[int] = []
         for c in range(n):
@@ -321,6 +325,9 @@ class Found:
     """States from a source to ``nearest`` when not routed, else empty."""
     bounds: tuple[int, int, int, int] = (0, 0, 0, 0)
     """The cells ``(x0, x1, y0, y1)`` the search that gave this result was kept in."""
+    capped: bool = False
+    """The result is the relaxed retry's, run because the walled search ended on its cap (not because the
+    walls leave no path): a later walled search may fit the cap."""
 
 
 def search(
@@ -352,6 +359,7 @@ def search(
         return _windows(sp, k, owner, sources, targets, pour_mask, via_block, legal, budget, zone, refs)
     cap = sp.exp_search
     used = 0
+    capped = False
     if reach:
         found = _windows(
             sp, k, owner, sources, targets, pour_mask, via_block, legal, budget, zone, refs, max(cap, 0) // 2
@@ -366,7 +374,7 @@ def search(
     again = _search(
         sp, k, owner, sources, targets, pour_mask, via_block, legal, left, full, relaxed, refs, cap - used
     )
-    return replace(again, used=again.used + used)
+    return replace(again, used=again.used + used, capped=capped)
 
 
 class Reach:
@@ -456,9 +464,15 @@ def _windows(
             sp, k, owner, sources, targets, pour_mask, via_block, legal, budget, full, zone, refs, shared
         )
     cells = [s % n for s in (*sources, *targets)]
-    if zone is not None:  # a connection that crosses only at a portal searches windows that hold the portals
+    if zone is not None:
+        # a connection that has to cross at a portal (no source on the targets' side of the zone) searches
+        # windows that hold the zone's portals; one that need not cross keeps its own box
+        zin = zone.cells.zin
+        first = next(iter(targets)) % n
         for zi in _forced_zones(zone, k, owner, sources, targets, n, sp.nl):
-            cells += zone.cells.portal[zi]
+            side = zin[first] >> zi & 1
+            if all(zin[s % n] >> zi & 1 != side for s in sources):
+                cells += zone.cells.portal[zi]
     bx0, bx1 = min(c % nx for c in cells), max(c % nx for c in cells)
     by0, by1 = min(c // nx for c in cells), max(c // nx for c in cells)
     margin = sp.window

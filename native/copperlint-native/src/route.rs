@@ -255,7 +255,7 @@ struct Zones {
     lmask: Vec<u16>,
     zone: Vec<ZoneCost>,
     nets: Vec<NetZones>,
-    /// Per cell the zones whose outline holds its centre (`CROSS`); all 0 without the section.
+    /// Per cell the zones whose count reads it as on the outline (`CROSS`); all 0 without the section.
     zon: Vec<u16>,
     /// Per zone the fold length in nm (`CROSS`); all 0 without the section (nothing folds).
     fold: Vec<i64>,
@@ -378,8 +378,8 @@ fn parse_zones(i: &Input<'_>, body: &[i64]) -> Option<Zones> {
 }
 
 /// `[per zone of the ZONES section (fold_nm, n_on, (start, len) * n_on)]`: per zone the length below which a
-/// run between two places on the outline folds, and the cells on its outline (never one of its interior
-/// cells). Needs the ZONES section. `None`: malformed.
+/// run between two places on the outline folds, and the cells the count reads as on its outline (a cell of
+/// the interior among them counts as on the outline, not inside). Needs the ZONES section. `None`: malformed.
 fn parse_cross(i: &Input<'_>, z: &mut Zones, body: &[i64]) -> Option<()> {
     let n = i.nx * i.ny;
     let mut at = 0;
@@ -398,12 +398,7 @@ fn parse_cross(i: &Input<'_>, z: &mut Zones, body: &[i64]) -> Option<()> {
             if start < end || len == 0 || stop > n {
                 return None;
             }
-            for c in start..stop {
-                if z.zin[c] & bit != 0 {
-                    return None;
-                }
-                z.zon[c] |= bit;
-            }
+            z.zon[start..stop].iter_mut().for_each(|c| *c |= bit);
             end = stop;
         }
         z.fold[zi] = fold;
@@ -417,7 +412,8 @@ fn parse_cross(i: &Input<'_>, z: &mut Zones, body: &[i64]) -> Option<()> {
 /// per class of a net walled on it, two maps of the distance from the portals: over the interior cells outside the
 /// gate band, and over the cells outside the interior, each through the cells some layer of the class does not
 /// close to every net (`u32::MAX`). Per class and layer whether the layer is closed. Built once per call, only
-/// when `orth <= diag <= 2 * orth` (the metric of the search's own box distance) and the zone has a portal.
+/// when `orth <= diag <= 2 * orth` (the metric of the search's own box distance), the zone has a portal, and no
+/// layer of the zone has a multiplier below 1000 (the terms need every move to cost at least its step).
 fn window_maps(z: &mut Zones, i: &Input<'_>, orth: i64, diag: i64) {
     let (nx, ny, nl, nk) = (i.nx, i.ny, i.nl, i.nk);
     let n = nx * ny;
@@ -428,6 +424,9 @@ fn window_maps(z: &mut Zones, i: &Input<'_>, orth: i64, diag: i64) {
     let mut open: Vec<Option<Vec<bool>>> = vec![None; nk];
     for zi in bits(walled) {
         let bit = 1u16 << zi;
+        if (0..nl).any(|l| z.lmask[l] & bit != 0 && i.layer_mult[l] < 1000) {
+            continue;
+        }
         let mut portal = Vec::new();
         for c in 0..n {
             if z.zin[c] & bit == 0 || z.zgate[c] & bit != 0 {
@@ -518,97 +517,217 @@ fn portal_distance(
     d
 }
 
-/// One stretch of a path for F14's count: a run on one side of a zone's outline (side 1 inside, -1 outside,
-/// its length in move steps) or a place where runs meet (side 0); `win` when a cell of it lies in a window.
-struct Piece {
-    side: i8,
-    len: i64,
-    win: bool,
-}
-
-/// F14's count of one path on zone `zi`: the places where the path crosses the zone's outline outside its
-/// windows, as the crossing rule reads copper. Each cell is inside (the zone's interior), on the outline
-/// (`CROSS`) or outside. A run is a stretch of moves on one side; a place is where two runs meet: a move
-/// from inside to outside, or the cells on the outline between them. A run between two places whose length
-/// (its moves, in nm) is below the zone's fold length is no excursion: its two places are one. A place is a
-/// crossing when the runs on its two sides lie on different sides, and it is not counted when a cell of it,
-/// of a folded run in it, or next to it lies in the zone's window cells, or when the run on one of its sides
-/// is the first or last run of the stretch and shorter than the fold length (that run may go on in another
-/// path of the net, or past a via, as copper the crossing rule joins and folds). Vias leave the cell; a move
-/// on a layer without the zone starts the path anew after it.
-fn crossings(z: &Zones, zi: usize, path: &[u32], nx: usize, n: usize, orth: i64, diag: i64) -> i64 {
+/// F14's count of one net's routed `paths` on zone `zi`: the places where its copper crosses the zone's
+/// outline outside its windows, as the crossing rule reads copper (all paths as one).
+///
+/// Each cell is on the outline (`CROSS`), inside (the zone's interior) or outside. A run is the net's copper on
+/// one side that hangs together: states joined by its track moves between two cells of that side and by its
+/// vias. A place is where runs meet: the cells on the outline joined by its moves between two such cells
+/// (whatever the layer: the rule drops the layer), or one move from an inside cell to an outside cell (the same
+/// two cells on another layer are the same place). A run touches a place once per move that leads into it. A
+/// run shorter than the zone's fold length (its moves between the pairs of cells it joins, each pair once, in
+/// nm) is no excursion: with two touches or more its places are one, and it marks none (a short run with one
+/// touch is a path end, which may go on as a pad stub the rule reads with it). Every other run marks the
+/// places it touches with its side. A place is counted when it is marked from both sides and no cell of it, of
+/// a run folded into it, or at the other end of a move into it lies in the zone's uncounted cells, no short
+/// run that touches it shares a cell with another short run (two layers of one cell without a via: the rule
+/// reads the two as one run when both have a track end there), and the net does not cross the outline on both
+/// diagonals of one block of cells there (the two may meet it at one point). Moves on a layer without the zone
+/// are left out.
+///
+/// Never above the rule's count on the same copper: a run here is part of one run of the rule, at most as long
+/// and with at least as many touches, so what the rule folds is folded here or not counted; a run that marks
+/// here marks in the rule; and two places the count joins are joined by the rule or lie on one run that marks
+/// both there, so a place counted here holds a place the rule marks from both sides.
+fn crossings(z: &Zones, zi: usize, paths: &[&[u32]], nx: usize, n: usize, orth: i64, diag: i64) -> i64 {
     let bit = 1u16 << zi;
     let fold = z.fold[zi];
     let cls = |c: usize| -> i8 {
-        if z.zin[c] & bit != 0 {
-            1
-        } else if z.zon[c] & bit != 0 {
+        if z.zon[c] & bit != 0 {
             0
+        } else if z.zin[c] & bit != 0 {
+            1
         } else {
             -1
         }
     };
     let win = |c: usize| z.zwin[c] & bit != 0;
-    let short = |t: &Piece| f10([t.len], z.pitch).is_some_and(|x| x < fold);
-    let close = |pieces: &mut Vec<Piece>| -> i64 {
-        let (mut found, mut open, mut from, mut g_win, mut side, mut from_short) = (0, false, 0i8, false, 0i8, false);
-        let m = pieces.len();
-        for (k, t) in pieces.iter().enumerate() {
-            if t.side != 0 {
-                let end = k == 0 || k + 1 == m;
-                if !end && short(t) {
-                    g_win |= t.win;
-                    continue;
-                }
-                let end_short = end && short(t);
-                if open {
-                    if from != 0 && from != t.side && !g_win && !from_short && !end_short {
-                        found += 1;
-                    }
-                    open = false;
-                }
-                (side, from_short) = (t.side, end_short);
-            } else if open {
-                g_win |= t.win;
+    // elements: a cell on the outline `c`, a state off it `n + s`, and from `base` on the moves from an inside
+    // to an outside cell
+    let base = (n + z.lmask.len() * n) as u64;
+    let node = |s: usize| -> u64 { if cls(s % n) == 0 { (s % n) as u64 } else { (n + s) as u64 } };
+    let mut moves: Vec<(u32, u32)> = Vec::new();
+    let mut joins: Vec<(u64, u64)> = Vec::new();
+    for path in paths {
+        for w in path.windows(2) {
+            let (a, b) = (w[0] as usize, w[1] as usize);
+            if z.lmask[a / n] & bit == 0 || z.lmask[b / n] & bit == 0 {
+                continue;
+            }
+            if a / n != b / n {
+                joins.push((node(a), node(b))); // a via: one cell, one side
             } else {
-                (open, from, g_win) = (true, side, t.win);
+                moves.push((w[0].min(w[1]), w[0].max(w[1])));
             }
         }
-        pieces.clear();
-        found
-    };
-    let mut count = 0;
-    let mut pieces: Vec<Piece> = Vec::new();
-    let mut last = usize::MAX;
-    for w in path.windows(2) {
-        let (a, b) = (w[0] as usize, w[1] as usize);
-        if a / n != b / n || z.lmask[a / n] & bit == 0 {
+    }
+    moves.sort_unstable();
+    moves.dedup();
+    // (a state of the run, cell, cell) per move inside a run; (a state of the run, place) per move from a run
+    // into a place; the places with an uncounted cell
+    let mut steps: Vec<(u64, usize, usize)> = Vec::new();
+    let mut touch: Vec<(u64, u64)> = Vec::new();
+    let mut wins: Vec<u64> = Vec::new();
+    // (block of four cells by its lowest cell, place) per diagonal move from an inside to an outside cell
+    let mut blocks: Vec<(usize, u64)> = Vec::new();
+    for &(a, b) in &moves {
+        let (a, b) = (a as usize, b as usize);
+        let (ca, cb) = (a % n, b % n);
+        let (ka, kb) = (cls(ca), cls(cb));
+        if ka == kb {
+            joins.push((node(a), node(b)));
+            if ka != 0 {
+                steps.push(((n + a) as u64, ca.min(cb), ca.max(cb)));
+            }
             continue;
         }
-        let (ca, cb) = (a % n, b % n);
-        if ca != last {
-            count += close(&mut pieces);
-            pieces.push(Piece { side: cls(ca), len: 0, win: win(ca) });
-        }
-        let (ka, kb) = (cls(ca), cls(cb));
-        let cur = pieces.last_mut().expect("a piece is open");
-        if ka == kb {
-            if ka != 0 {
-                cur.len += if ca % nx != cb % nx && ca / nx != cb / nx { diag } else { orth };
-            }
-            cur.win |= win(cb);
-        } else if ka != 0 && kb == 0 {
-            pieces.push(Piece { side: 0, len: 0, win: win(ca) || win(cb) });
-        } else if ka == 0 {
-            cur.win |= win(cb);
-            pieces.push(Piece { side: kb, len: 0, win: win(cb) });
+        let place = if ka == 0 {
+            ca as u64
+        } else if kb == 0 {
+            cb as u64
         } else {
-            pieces.push(Piece { side: 0, len: 0, win: win(ca) || win(cb) });
-            pieces.push(Piece { side: kb, len: 0, win: win(cb) });
+            let place = base + ca.min(cb) as u64 * n as u64 + ca.max(cb) as u64;
+            if ca % nx != cb % nx && ca / nx != cb / nx {
+                blocks.push(((ca % nx).min(cb % nx) + nx * (ca / nx).min(cb / nx), place));
+            }
+            place
+        };
+        if ka != 0 {
+            touch.push(((n + a) as u64, place));
         }
-        last = cb;
+        if kb != 0 {
+            touch.push(((n + b) as u64, place));
+        }
+        if win(ca) || win(cb) {
+            wins.push(place);
+        }
     }
-    count + close(&mut pieces)
+    // the two diagonals of one block of cells may cross the outline at one point (the block's centre), which
+    // the rule reads as one place: a net that crosses on both is not counted there
+    blocks.sort_unstable();
+    blocks.dedup();
+    for group in blocks.chunk_by(|a, b| a.0 == b.0).filter(|g| g.len() > 1) {
+        wins.extend(group.iter().map(|&(_, place)| place));
+    }
+    let mut ids: Vec<u64> = joins.iter().chain(touch.iter()).flat_map(|&(a, b)| [a, b]).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let at = |id: u64| ids.binary_search(&id).unwrap_or(0);
+    let mut parent: Vec<usize> = (0..ids.len()).collect();
+    fn find(parent: &mut [usize], mut k: usize) -> usize {
+        while parent[k] != k {
+            parent[k] = parent[parent[k]];
+            k = parent[k];
+        }
+        k
+    }
+    fn join(parent: &mut [usize], a: usize, b: usize) {
+        let (ra, rb) = (find(parent, a), find(parent, b));
+        if ra != rb {
+            parent[ra.max(rb)] = ra.min(rb);
+        }
+    }
+    for &(a, b) in &joins {
+        join(&mut parent, at(a), at(b));
+    }
+    // per run (its root): its length, and whether a cell of it is uncounted
+    let mut inside: Vec<(usize, usize, usize)> =
+        steps.iter().map(|&(run, ca, cb)| (find(&mut parent, at(run)), ca, cb)).collect();
+    inside.sort_unstable();
+    inside.dedup();
+    let mut length = vec![0i64; ids.len()];
+    for &(run, ca, cb) in &inside {
+        length[run] += if ca % nx != cb % nx && ca / nx != cb / nx { diag } else { orth };
+    }
+    // per element: a place with an uncounted cell (its own, or at the other end of a move into it)
+    let mut closed = vec![false; ids.len()];
+    for &place in &wins {
+        closed[at(place)] = true;
+    }
+    let mut won = vec![false; ids.len()];
+    for (k, &id) in ids.iter().enumerate() {
+        if id < base {
+            let c = if id < n as u64 { id as usize } else { (id as usize - n) % n };
+            if win(c) {
+                if id < n as u64 {
+                    closed[k] = true;
+                } else {
+                    let root = find(&mut parent, k);
+                    won[root] = true;
+                }
+            }
+        }
+    }
+    let mut held: Vec<(usize, usize)> =
+        touch.iter().map(|&(run, place)| (find(&mut parent, at(run)), at(place))).collect();
+    held.sort_by_key(|&(run, _)| run);
+    let short = |run: usize| f10([length[run]], z.pitch).is_some_and(|x| x < fold);
+    // two short runs over one cell (on two layers, no via): the rule reads them as one run when both have a
+    // track end there, which the count does not know, so the places they touch are not counted
+    let mut touches = vec![false; ids.len()];
+    for &(run, _) in &held {
+        touches[run] = true;
+    }
+    let mut over: Vec<(usize, usize)> = Vec::new();
+    for (k, &id) in ids.iter().enumerate() {
+        if id >= n as u64 && id < base {
+            let root = find(&mut parent, k);
+            if touches[root] && short(root) {
+                over.push(((id as usize - n) % n, root));
+            }
+        }
+    }
+    over.sort_unstable();
+    over.dedup();
+    let mut shared = vec![false; ids.len()];
+    for group in over.chunk_by(|a, b| a.0 == b.0).filter(|g| g.len() > 1) {
+        for &(_, run) in group {
+            shared[run] = true;
+        }
+    }
+    for &(run, place) in &held {
+        if shared[run] {
+            closed[place] = true;
+        }
+    }
+    let mut marks: Vec<(usize, u8)> = Vec::new();
+    for group in held.chunk_by(|a, b| a.0 == b.0) {
+        let run = group[0].0;
+        if short(run) {
+            if group.len() > 1 {
+                for &(_, place) in &group[1..] {
+                    join(&mut parent, group[0].1, place);
+                }
+                if won[run] {
+                    closed[group[0].1] = true;
+                }
+            }
+            continue;
+        }
+        let side = if cls((ids[run] as usize - n) % n) > 0 { 1 } else { 2 };
+        marks.extend(group.iter().map(|&(_, place)| (place, side)));
+    }
+    let mut seen = vec![0u8; ids.len()];
+    for &(place, side) in &marks {
+        let root = find(&mut parent, place);
+        seen[root] |= side;
+    }
+    let mut shut = vec![false; ids.len()];
+    for k in (0..ids.len()).filter(|&k| closed[k]) {
+        let root = find(&mut parent, k);
+        shut[root] = true;
+    }
+    (0..ids.len()).filter(|&k| seen[k] == 3 && !shut[k]).count() as i64
 }
 
 /// What one search needs of the zones: the net's masks and its own access states, which are never walled
@@ -1054,6 +1173,9 @@ struct Found {
     near_path: Vec<u32>,
     /// The cells `(x0, x1, y0, y1)` the search that gave this result was kept in.
     bounds: (usize, usize, usize, usize),
+    /// The result is the relaxed retry's, run because the walled search ended on its cap (not because the
+    /// walls leave no path): a later walled search may fit the cap.
+    capped: bool,
 }
 
 struct Query<'q> {
@@ -1241,7 +1363,15 @@ fn search_once(
     while let Some(Reverse((f, h, s, d))) = queue.pop() {
         if s >= states {
             let path = path_to(memory, u64::from(s - states) * 9 + u64::from(d));
-            return Ok(Found { status: ROUTED, path, nearest: None, used, near_path: Vec::new(), bounds: q.bounds });
+            return Ok(Found {
+                status: ROUTED,
+                path,
+                nearest: None,
+                used,
+                near_path: Vec::new(),
+                bounds: q.bounds,
+                capped: false,
+            });
         }
         let g = f - h;
         let key = u64::from(s) * 9 + u64::from(d);
@@ -1257,6 +1387,7 @@ fn search_once(
                 used,
                 near_path: near_path(near, memory),
                 bounds: q.bounds,
+                capped: false,
             });
         }
         used += 1;
@@ -1275,6 +1406,7 @@ fn search_once(
                     used,
                     near_path: Vec::new(),
                     bounds: q.bounds,
+                    capped: false,
                 });
             }
         } else if let Some(&g0) = q.targets.get(&s) {
@@ -1390,6 +1522,7 @@ fn search_once(
         used,
         near_path: near_path(near, memory),
         bounds: q.bounds,
+        capped: false,
     })
 }
 
@@ -1418,12 +1551,13 @@ fn search(
     };
     let cap = q.cap;
     let mut used = 0;
+    let mut capped = false;
     if reach {
         q.cap = cap.max(0) / 2;
         let found = search_windows(grid, p, pres, occ, hist, q, memory, queue, true)?;
         q.cap = cap;
         // the cap, not the stage, ended it
-        let capped = found.status == BUDGET && (budget < 0 || found.used < budget);
+        capped = found.status == BUDGET && (budget < 0 || found.used < budget);
         if found.status != NO_PATH && !capped {
             return Ok(found);
         }
@@ -1435,6 +1569,7 @@ fn search(
     q.cap = cap - used;
     let mut again = search_once(grid, p, pres, occ, hist, q, memory, queue)?;
     again.used += used;
+    again.capped = capped;
     (q.zone, q.budget, q.cap) = (Some(walled), budget, cap);
     Ok(again)
 }
@@ -1639,9 +1774,16 @@ fn search_windows(
         return search_once(grid, p, pres, occ, hist, q, memory, queue);
     }
     let (mut bx0, mut bx1, mut by0, mut by1) = (usize::MAX, 0, usize::MAX, 0);
-    // a connection that crosses only at a portal searches windows that hold the portals
+    // a connection that has to cross at a portal (no source on the targets' side of the zone) searches windows
+    // that hold the zone's portals; one that need not cross keeps its own box
     let portals = q.zone.map_or(Vec::new(), |zq| {
-        forced_zones(q, n, grid.nl).into_iter().flat_map(|zi| zq.z.portal[zi].iter().copied()).collect()
+        let side = |s: &u32, zi: usize| zq.z.zin[*s as usize % n] >> zi & 1;
+        let first = q.targets.keys().next();
+        forced_zones(q, n, grid.nl)
+            .into_iter()
+            .filter(|&zi| first.is_some_and(|t| q.sources.keys().all(|s| side(s, zi) != side(t, zi))))
+            .flat_map(|zi| zq.z.portal[zi].iter().copied())
+            .collect()
     });
     for &s in q.sources.keys().chain(q.targets.keys()).chain(portals.iter()) {
         let c = s as usize % n;
@@ -2049,6 +2191,7 @@ impl<'a> Router<'a> {
 
     /// Selective rip-up (spec: zone routing section 29; calls with ZONES only): in a negotiation iteration a
     /// net keeps its route without a search when it has been searched before, every connection is routed, it
+    /// (none by a relaxed retry that the walled search's cap set off: a later walled search may fit the cap), it
     /// has not given way since, no cell of its centre lines is covered by another net's halo now, and no search
     /// since its own freed a cell (a cell of an old halo that the new one does not cover) inside the union of
     /// the boxes its connections were searched in. Costs only rise elsewhere (history, present cost, others'
@@ -2063,7 +2206,7 @@ impl<'a> Router<'a> {
         freed: &[(u64, Area)],
     ) -> bool {
         let Some(print) = print else { return false };
-        if at == 0 || self.lifted[net] != lifted_at || conns.iter().any(|(_, f)| f.status != ROUTED) {
+        if at == 0 || self.lifted[net] != lifted_at || conns.iter().any(|(_, f)| f.status != ROUTED || f.capped) {
             return false;
         }
         let mut area: Option<Area> = None;
@@ -2301,8 +2444,9 @@ impl<'a> Router<'a> {
 
     /// The zone part of a net's `soft` (spec: zone routing F13, F14): per zone the net is foreign to, the
     /// inside cost of its routed moves into the zone's interior (F13; a body zone F3), or, while a connection
-    /// is open, the cost of its pad tree; per zone it crosses, F14 on its moves across the outline outside the
-    /// windows (nothing while open). Each pair is capped at `PAIR_CAP`, the net's sum at `NET_ZONE_CAP`.
+    /// is open, the cost of its pad tree; per zone it crosses, F14 on the places where its routed paths, read as
+    /// one copper, cross the outline outside the windows (nothing while open). Each pair is capped at
+    /// `PAIR_CAP`, the net's sum at `NET_ZONE_CAP`.
     fn zone_soft(&self, net: usize, conns: &Conns) -> i64 {
         let Some(z) = self.zones else { return 0 };
         let m = &z.nets[net];
@@ -2329,9 +2473,10 @@ impl<'a> Router<'a> {
                     inside[zi] += step;
                 }
             }
-            for zi in bits(crossing) {
-                cross[zi] += crossings(z, zi, &found.path, nx, n, self.p.orth, self.p.diag);
-            }
+        }
+        let paths: Vec<&[u32]> = conns.iter().map(|(_, f)| f.path.as_slice()).collect();
+        for zi in bits(crossing) {
+            cross[zi] = crossings(z, zi, &paths, nx, n, self.p.orth, self.p.diag);
         }
         let mut soft = 0i64;
         for zi in bits(foreign) {
@@ -2611,6 +2756,8 @@ impl<'a> Router<'a> {
         let mut budget = Budget::new(if self.p.exp_total == 0 { -1 } else { self.p.exp_total.max(0) });
         self.stage = budget.split(self.p.share_negotiate);
         let order: Vec<usize> = input.order.iter().map(|&v| v as usize).collect();
+        // what the searches selective rip-up skipped spent when they last ran
+        let mut units_kept = 0i64;
         if let Some(warm) = &aux.warm {
             // the routes of an earlier round: stamped in order, stages 1 and 2 skipped
             for (net, conns) in warm.iter().enumerate() {
@@ -2624,6 +2771,7 @@ impl<'a> Router<'a> {
                             used: 0,
                             near_path: Vec::new(),
                             bounds: (0, 0, 0, 0),
+                            capped: false,
                         })
                     })
                     .collect();
@@ -2649,6 +2797,8 @@ impl<'a> Router<'a> {
                     if selective
                         && self.keeps(net, &results[net], &prints[net], searched_at[net], lifted_at[net], &freed)
                     {
+                        let spent: i64 = results[net].iter().map(|(_, f)| f.used).sum();
+                        units_kept = units_kept.saturating_add(spent);
                         continue;
                     }
                     let old = prints[net].take();
@@ -2727,8 +2877,9 @@ impl<'a> Router<'a> {
         units[1] = self.stage.used();
 
         self.next_stage(&mut budget, self.p.share_ripup);
-        // an unlimited run still bounds the LNS: r / 1000 of what stages 1 and 2 spent (warm rounds spent none)
-        let base = units[0] + units[1];
+        // an unlimited run still bounds the LNS: r / 1000 of what stages 1 and 2 spent (warm rounds spent none),
+        // counted with the searches selective rip-up skipped, so the cap does not shrink with the units it saves
+        let base = units[0].saturating_add(units_kept).saturating_add(units[1]);
         if self.p.mode == 0 && self.p.lns && aux.warm.is_none() && self.p.lns_cap > 0 && base > 0 {
             self.stage.cap_unlimited(i128::from(base) * i128::from(self.p.lns_cap) / 1000);
         }
@@ -2787,6 +2938,7 @@ impl<'a> Router<'a> {
             units,
             lns,
             zone_relaxed,
+            units_kept,
             key,
             term_state: Vec::new(),
             yielded,
@@ -2796,7 +2948,7 @@ impl<'a> Router<'a> {
 }
 
 /// Words of the unit / LNS block of format 2 at this kernel version: it grows only by words every call writes.
-const UNIT_WORDS: i64 = 10;
+const UNIT_WORDS: i64 = 11;
 
 /// What a run gives back; `encode` writes it as format 1 (the v1 entry) or format 2.
 struct Outcome {
@@ -2808,6 +2960,9 @@ struct Outcome {
     lns: LnsStats,
     /// Connections a relaxed search routed through a wall; 0 when the call has no zones.
     zone_relaxed: i64,
+    /// Units of the negotiation searches selective rip-up skipped (each what the net's last search spent); 0
+    /// without zones.
+    units_kept: i64,
     key: Key,
     /// `(term, net, mult_q16)` per G2 multiplier, ascending; empty until terms exist.
     term_state: Vec<[i64; 3]>,
@@ -2823,11 +2978,12 @@ impl Outcome {
         if v2 {
             out = vec![2, self.iterations_run, self.used_total, self.overused, n_nets, UNIT_WORDS];
             // units per stage, then the LNS words (steps, accepts, lateral, refused, end, best step), then the
-            // relaxed zone connections (0 without zones)
+            // relaxed zone connections and the units of the searches selective rip-up skipped (0 without zones)
             out.extend(self.units);
             let l = &self.lns;
             out.extend([l.steps, l.accepts, l.lateral, l.refused, l.end, l.best_step]);
             out.push(self.zone_relaxed);
+            out.push(self.units_kept);
             out.push(6);
             out.extend(self.key.words());
             // the term-state block: `(term, net, mult_q16)` triples; no term is built yet
@@ -3198,11 +3354,12 @@ mod tests {
 
     #[test]
     fn crossings_follow_the_outline_cells_and_the_fold_of_the_cross_section() {
-        // the zone holds row 2 of 7 x 5 but column 3; the net runs straight along row 2 (no search price)
-        let b = board(7, 5, 1, &[(14, 20)]);
+        // the zone holds row 2 of 9 x 5 from column 2 to column 6 but column 4; the net runs straight along
+        // row 2 (no search price): two cells outside, two inside, column 4, two inside, two outside
+        let b = board(9, 5, 1, &[(18, 26)]);
         let p = v2_params(&b);
         let crossed = [65536, 65536, 0, 1_000_000, 0, 0];
-        let mut zones = zone_section(2, &[(15, 2), (18, 2)], &[(15, 2), (18, 2)], crossed, &[[0, 0, 0, 1, 0]]);
+        let mut zones = zone_section(2, &[(20, 2), (23, 2)], &[(20, 2), (23, 2)], crossed, &[[0, 0, 0, 1, 0]]);
         zones[4] = 0;
         let run_with = |cross: &[i64]| {
             let mut aux = zones.clone();
@@ -3211,19 +3368,21 @@ mod tests {
         };
         let soft = |cross: &[i64]| {
             let out = run_with(cross).unwrap();
-            assert_eq!(cells(&out)[0].1, (14..21).collect::<Vec<i64>>());
+            assert_eq!(cells(&out)[0].1, (18..27).collect::<Vec<i64>>());
             key_of(&out).1[3]
         };
-        assert_eq!(soft(&[]), 4 * 65536, "out, in, out, in, out: four moves across the outline");
+        assert_eq!(soft(&[]), 4 * 65536, "out, in, out, in, out: four places");
         assert_eq!(soft(&[TAG_CROSS, 2, 0, 0]), 4 * 65536, "no fold, no outline cell: as without");
-        assert_eq!(soft(&[TAG_CROSS, 4, 0, 1, 17, 1]), 2 * 65536, "column 3 on the outline: in and out once");
-        assert_eq!(soft(&[TAG_CROSS, 4, 100_001, 1, 17, 1]), 0, "both inside runs shorter than the fold");
-        assert_eq!(soft(&[TAG_CROSS, 4, 100_000, 1, 17, 1]), 2 * 65536, "a run as long as the fold counts");
-        assert!(run_with(&[TAG_CROSS, 4, 0, 1, 16, 1]).is_none(), "an interior cell on the outline");
-        assert!(run_with(&[TAG_CROSS, 4, -1, 1, 17, 1]).is_none(), "fold below 0");
-        assert!(run_with(&[TAG_CROSS, 4, 0, 1, 17, 0]).is_none(), "empty run");
-        assert!(run_with(&[TAG_CROSS, 4, 0, 1, 34, 2]).is_none(), "run past the grid");
-        assert!(run_with(&[TAG_CROSS, 3, 0, 1, 17]).is_none(), "a word short");
+        assert_eq!(soft(&[TAG_CROSS, 4, 0, 1, 22, 1]), 2 * 65536, "column 4 on the outline: in and out once");
+        assert_eq!(soft(&[TAG_CROSS, 4, 100_001, 1, 22, 1]), 0, "every run is shorter than the fold");
+        assert_eq!(soft(&[TAG_CROSS, 4, 100_000, 1, 22, 1]), 2 * 65536, "a run as long as the fold counts");
+        // an interior cell may read as on the outline: columns 3 and 4 are one place then, between two runs
+        // inside (column 2; columns 5 and 6)
+        assert_eq!(soft(&[TAG_CROSS, 4, 0, 1, 21, 2]), 2 * 65536, "an interior cell on the outline");
+        assert!(run_with(&[TAG_CROSS, 4, -1, 1, 22, 1]).is_none(), "fold below 0");
+        assert!(run_with(&[TAG_CROSS, 4, 0, 1, 22, 0]).is_none(), "empty run");
+        assert!(run_with(&[TAG_CROSS, 4, 0, 1, 44, 2]).is_none(), "run past the grid");
+        assert!(run_with(&[TAG_CROSS, 3, 0, 1, 22]).is_none(), "a word short");
         assert!(run_with(&[TAG_CROSS, 4, 0, 0, 0, 0]).is_none(), "a zone too many");
         assert!(run2(&b, &p, &[TAG_CROSS, 2, 0, 0]).is_none(), "no zones before it");
     }

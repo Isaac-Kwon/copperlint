@@ -24,7 +24,9 @@ LNS_CAP: Final = 5000
 """Heuristic (no source): on an unlimited run the LNS stage may spend this many thousandths of the units the
 negotiate and legal stages spent (kernel params word 29; 0 = no cap). Bounded runs keep the share rule.
 The bound holds for both LNS pools: the units of the first call (ripup) and the units of the exact-check
-rounds that follow it (retry) are each at most ``LNS_CAP * (negotiate + legal) // 1000``.
+rounds that follow it (retry) are each at most ``LNS_CAP * (negotiate + legal) // 1000``. With zones the
+negotiate units count with the units of the searches selective rip-up skipped (what each skipped net's last
+search spent), so the cap does not shrink with the units that rip-up saves.
 5000 is a runaway guard, not a tuned value: with the exact-check rounds capped too, the 20-part board
 needs about 4800 to keep its last connection (4000 loses it), the 43-part one about 2150 in its first call.
 The value is to be chosen from 1000, 2000 and 4000 measured on seeds 0..4 on a quiet machine, as the smallest
