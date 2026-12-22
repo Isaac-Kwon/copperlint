@@ -40,7 +40,8 @@ Toggles for the pictures:
 - **Differences (D)**: the parts that moved compared with the board.
 
 **Route fully (R)** routes the chosen candidate on a copy so that its picture shows real tracks. Routing is only a
-preview: the tracks are never applied to your board, and the copy is not kept beside it.
+preview: the tracks are never applied to your board, and the copy is not kept beside it. The copy is made from the
+board as it is now in your session, so unsaved moves and tracks count.
 
 ## Keys
 

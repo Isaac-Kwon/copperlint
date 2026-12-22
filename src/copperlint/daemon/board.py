@@ -2748,6 +2748,20 @@ class BoardSession:
 
         return self._call(run, HUMAN_PRIORITY)
 
+    def scratch_copy_text(self) -> str:
+        """The board as the session holds it now (poses, tracks, vias, zones), as text.
+
+        It is the same read the session makes for its own model (``board_text``): nothing is saved, no file is
+        written, and an open KiCad dialog does not block it. The user's board file is not touched."""
+
+        def run() -> str:
+            self._require_board()
+            assert self._bridge is not None
+            with self._errors():
+                return self._bridge.board_text()
+
+        return self._call(run, AGENT_PRIORITY)
+
     def run_drc(self) -> str:
         def run() -> str:
             self._require_board()
