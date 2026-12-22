@@ -184,13 +184,17 @@ class Session:
         nk, nl = len(self.raster.classes), len(self.raster.layers)
         params = list(self.costs)
         params[11] = mode
-        own = stage is None
-        share = self.budget.split(1000) if stage is None else stage
+        own = staged and stage is None
+        share = self.budget.split(1000) if own else (stage or Stage(-1))
         if not staged:
             if params[10]:  # the run's expansion budget, less what is spent
                 params[10] = max(params[10] - self.expansions, 1)
         else:
-            params[10] = max(share.left(), 1) if share.cap >= 0 else 0
+            if share.exhausted():  # 0 left must not reach the kernel, where 0 means unlimited
+                if own:
+                    self.budget.give_back(share)
+                return self._starved(indices, pins, mode)
+            params[10] = share.left() if share.cap >= 0 else 0
             # mode 1 is the retry stage alone: it takes its units whole
             cuts = (
                 (1000, 1000, 1000) if mode else tuple(self.shares[k] for k in ("negotiate", "legal", "ripup"))
@@ -251,7 +255,7 @@ class Session:
                     self.lns_stats["end"] = end_code
             at = end + 1 + data[end]
         if staged:
-            share.spend(min(used, share.cap) if share.cap >= 0 else used)  # the kernel may add one unit to 0
+            share.spend(used)
             if own:
                 self.budget.give_back(share)
         if mode == 0:
@@ -312,6 +316,21 @@ class Session:
             base += len(new.groups)
         return [1, len(body), *body]
 
+    def _starved(
+        self, indices: Sequence[int], pins: list[_Pins], mode: int
+    ) -> list[tuple[_Pins, list[_Conn]]]:
+        """The answer of a stage with no units left: every connection is BUDGET, nothing was spent."""
+        out: list[tuple[_Pins, list[_Conn]]] = []
+        total = 0
+        for i, entry in zip(indices, pins, strict=True):
+            first = 0 if self.nets[i].pour_mask else 1
+            conns = [_Conn(j, maze.BUDGET, (), (-1, -1)) for j in range(first, len(entry.groups))]
+            total += len(conns)
+            out.append((entry, conns))
+        if not mode:
+            self.key = Key(total)
+        return out
+
     # ------------------------------------------------------------------ commit
 
     def reserve(self) -> int:
@@ -367,15 +386,11 @@ class Session:
             first = self._rounds()
         else:
             first = self.run(range(len(self.nets)), 0) if self.nets else []
-        kernel_open = self.key.open
-        refused_first = 0
         retry = self.budget.split(self.shares["retry"])
         out: list[NetDone] = []
         for index, work in enumerate(self.nets):
             pins, conns = first[index]
-            before = self.refused
             done, rejected = self._check(work, pins, conns)
-            refused_first += self.refused - before
             for _ in range(MAX_RETRIES):
                 if not rejected or retry.exhausted():
                     break
@@ -385,8 +400,10 @@ class Session:
             self._add(work, done)
             out.append(done)
         self.budget.give_back(retry)
-        # a connection the exact check refused is an open one
-        self.key = self.key._replace(open=kernel_open + refused_first)
+        # open connections of the committed copper (the kernel's after the exact check and the retries);
+        # a pin without an access is not a kernel connection and is left out
+        opened = sum(not u.reason.startswith("no access:") for d in out for u in d.unrouted)
+        self.key = self.key._replace(open=opened)
         return out
 
     def _rounds(self) -> list[tuple[_Pins, list[_Conn]]]:

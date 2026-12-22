@@ -124,3 +124,24 @@ def test_session_units_add_up() -> None:
     assert set(res.units) == set(SHARES)
     assert sum(res.units.values()) == res.expansions_used
     assert res.key.open == 0
+
+
+def test_v2_stops_negotiating_when_its_share_is_spent() -> None:
+    """A spent negotiate share ends the stage; each net enters the legal pass with a whole route or none."""
+    args = _kernel_args(60)
+    v2_params = np.array([*args[-1], 2, 100, 1000, 800, *V2_DEFAULTS[4:]], dtype=np.int64)  # type: ignore[misc]
+    two = _words(route_grid2_py(*args[:-1], v2_params, np.zeros(0, dtype=np.int64)))  # type: ignore[arg-type,call-arg]
+    assert two[6] <= 6  # 100 permille of 60
+    assert sum(two[6:9]) == two[2]
+
+
+def test_route_options_validate_the_shares() -> None:
+    import pytest
+
+    from copperlint.solver.route.plan import RouteOptions
+
+    with pytest.raises(ValueError, match="share"):
+        RouteOptions(shares={"negotiate": 1001})
+    with pytest.raises(ValueError, match="share"):
+        RouteOptions(shares={"nope": 5})
+    assert RouteOptions(shares={"legal": 0}).shares == {"legal": 0}
