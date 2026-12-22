@@ -26,7 +26,7 @@ vias; the 3W factor does not follow the dielectric height (3H) or the stack-up.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from math import isqrt
@@ -167,13 +167,27 @@ def _offset(p: pp.Piece, q: pp.Piece, t: Fraction) -> int:
     return int(cross / norm) if norm else 0
 
 
+def _centre_limit(factor: Fraction, w: int) -> int:
+    limit = (factor.numerator * w) // factor.denominator
+    if (factor.numerator * w) % factor.denominator == 0:
+        limit -= 1  # closer than, not at: a spacing of exactly three widths passes
+    return limit
+
+
+def band_nm(ctx: RuleContext, keys: Sequence[InstanceKey], w_a: int, w_b: int) -> int:
+    """Centre-to-centre distance below which (strict) two pieces of widths ``w_a`` and ``w_b`` count as
+    coupled, nm."""
+    factor = pp.frac(float(ctx.limit_for("spacing_w", PARAMS, keys).value))
+    return _centre_limit(factor, max(w_a, w_b))
+
+
 def _measure(
     a_pieces: list[pp.Piece],
     v_pieces: list[pp.Piece],
-    factor: Fraction,
+    band: Callable[[int, int], int],
     sin: int,
 ) -> _Hit | None:
-    """Parallel length of the aggressor pieces that lies closer than ``factor`` times the wider width to a
+    """Parallel length of the aggressor pieces that lies closer than ``band`` (the spacing_w band) to a
     victim piece, with the smallest centre spacing there. Overlaps of one aggressor piece with several
     victim pieces are merged, so no length counts twice."""
     total = Fraction(0)
@@ -184,10 +198,7 @@ def _measure(
     for p in a_pieces:
         spans: list[tuple[Fraction, Fraction]] = []
         for q in v_pieces:
-            w = max(p.width, q.width)
-            limit = (factor.numerator * w) // factor.denominator
-            if (factor.numerator * w) % factor.denominator == 0:
-                limit -= 1  # closer than, not at: a spacing of exactly three widths passes
+            limit = band(p.width, q.width)
             gap_max = limit - (p.width + q.width) // 2
             if gap_max < 0:
                 continue
@@ -270,9 +281,18 @@ class Noise3W(sw.RoutedRule):
                 l_ref = ctx.limit_for("max_parallel_mm", PARAMS, keys)
                 limit = mm_to_nm(float(l_ref.value))
                 factor = pp.frac(float(w_ref.value))
+                memo: dict[tuple[int, int], int] = {}
+
+                def pair_band(
+                    wa: int, wb: int, keys: list[InstanceKey] = keys, memo: dict[tuple[int, int], int] = memo
+                ) -> int:
+                    if (wa, wb) not in memo:
+                        memo[(wa, wb)] = band_nm(ctx, keys, wa, wb)
+                    return memo[(wa, wb)]
+
                 for layer in sorted(set(a_layers) & set(v_layers)):
                     checked += 1
-                    hit = _measure(a_layers[layer], v_layers[layer], factor, sin)
+                    hit = _measure(a_layers[layer], v_layers[layer], pair_band, sin)
                     if hit is None or hit.length <= limit:
                         continue
                     found.append(_violation(model, agg, vic, layer, hit, limit, factor, l_ref, w_ref))
