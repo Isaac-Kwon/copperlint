@@ -407,7 +407,11 @@ def run_one(
         moves = {k: v for k, v in moves.items() if k in keys}
     bodies, statuses = plan_delta(start.doc, mem.doc)
     if sub is not None:
-        bodies = {k: v for k, v in bodies.items() if k in sub}
+        # a cluster inside a root is staged in place and the assembler rebases the root's body to the
+        # committed poses: that body is kept too (any changed body holding a moved part), or the next load
+        # would take the pick's own moves for a person's and hold those parts
+        moved = set(moves)
+        bodies = {k: v for k, v in bodies.items() if k in sub or moved & set(v.get("rel") or {})}
         statuses = {k: v for k, v in statuses.items() if k in sub}
     return RunResult(
         run,
@@ -1017,7 +1021,7 @@ class VariantService:
             out["status"] = "ready"
         if variant is not None:
             return self._show(idx, variant, out, cur)
-        rows = [_table_row(r, self._route_of(idx["set"], r["id"])) for r in idx["variants"]]
+        rows = [_table_row(r) for r in idx["variants"]]
         out["rows"] = rows[:ROWS_PER_PAGE]
         out["page"] = {"total": len(rows), "returned": len(out["rows"]), "next_cursor": None}
         return out
@@ -1041,7 +1045,7 @@ class VariantService:
             **out["body"],
             "variant": row["id"],
             "label": row["label"],
-            "row": _table_row(row, route),
+            "row": _table_row(row),
         }
         if v is not None:
             body["strategy"] = v["strategy"]["kind"]
@@ -1081,7 +1085,9 @@ class VariantService:
 
     def board_svg(self, scope: str, vid: str, opts: Mapping[str, Any]) -> str:
         """The board with one variant's poses (``GET variants/<id>/board.svg``). ``tracks`` and ``congestion``
-        draw the routing preview, ``ratsnest`` the airwires, ``diff`` marks the moved parts."""
+        draw the routing preview, ``diff`` marks the moved parts. ``ratsnest`` draws the open links: after a
+        full route the links the routed copy left open, before one the airwires of every connection (nothing
+        of the candidate is routed yet)."""
         from copperlint.render.svg import GhostRoute, HeatGrid, RenderOptions, VariantMarks, render_svg
 
         idx = self._index(scope)
@@ -1115,21 +1121,27 @@ class VariantService:
             )
         if route is not None and opts.get("congestion"):
             heat = HeatGrid.from_rudy(route["rudy"])
-        if opts.get("diff"):
-            opens = ()
-            if route is not None and route["full"] is not None:
-                opens = tuple(
-                    (mm_to_nm(o[1]), mm_to_nm(o[2]), mm_to_nm(o[3]), mm_to_nm(o[4]))
-                    for o in route["full"]["open"]
-                )
-            marks = VariantMarks(opens=opens, moved=tuple(p[0] for p in poses))
+        full = None if route is None else route["full"]
+        routed = full is not None
+        opens: tuple[tuple[int, int, int, int], ...] = ()
+        if opts.get("ratsnest") and full is not None:
+            opens = tuple(
+                (mm_to_nm(o[1]), mm_to_nm(o[2]), mm_to_nm(o[3]), mm_to_nm(o[4])) for o in full["open"]
+            )
+        moved = tuple(p[0] for p in poses) if opts.get("diff") else ()
+        if opens or opts.get("diff"):
+            marks = VariantMarks(opens=opens, moved=moved)
         return render_svg(
             snap.static,
             snap.placement,
             snap.routing,
             (),
             RenderOptions(
-                poses=poses, ghost_tracks=ghost, heat=heat, marks=marks, ratsnest=bool(opts.get("ratsnest"))
+                poses=poses,
+                ghost_tracks=ghost,
+                heat=heat,
+                marks=marks,
+                ratsnest=bool(opts.get("ratsnest")) and not routed,
             ),
         )
 
@@ -1180,10 +1192,28 @@ class VariantService:
                 self._folder(idx["set"]) / f"{vid}.route.json",
                 route_doc(idx["set"], vid, idx["base"], cp, full.doc),
             )
+            self._record_route(idx["set"], vid, full.metrics)
             return "done", {"id": vid, "completion": full.metrics["completion"], "open": full.metrics["open"]}
 
         job = self.asm._launch(actor, 0.0, body, variants=True)  # pyright: ignore[reportPrivateUsage]
         return {"kind": "variants_route", "id": vid, "job": job.id, "applied": False}
+
+    def _record_route(self, set_id: str, vid: str, metrics: Mapping[str, Any]) -> None:
+        """A full route's numbers go into the variant's row of the set and its own file, so the table, its
+        sort and a reader show them (the rank stays the one the set was made with). With the assembly lock
+        held, as a pick writes the index."""
+        folder = self._folder(set_id)
+        idx = _read(folder / "index.json")
+        if idx is not None:
+            for row in idx["variants"]:
+                if row["id"] == vid:
+                    row["metrics"]["route"] = dict(metrics)
+                    _write(folder / "index.json", idx)
+                    break
+        v = _read(folder / f"{vid}.json")
+        if v is not None:
+            v["metrics"]["route"] = dict(metrics)
+            _write(folder / f"{vid}.json", v)
 
     # -- preview and pick (a person's)
 
@@ -1386,8 +1416,9 @@ def _failed_info(r: RunResult) -> JsonDict:
     }  # fmt: skip
 
 
-def _table_row(row: Mapping[str, Any], route: Mapping[str, Any] | None) -> JsonDict:
-    """A rank-table row for a reader: rank quantities, no detail."""
+def _table_row(row: Mapping[str, Any]) -> JsonDict:
+    """A rank-table row for a reader: rank quantities, no detail (a full route made after the set is in the
+    row's ``metrics.route``, written by the route job)."""
     sc, m = row["score"], row["metrics"]
     out: JsonDict = {
         "id": row["id"], "rank": row["rank"], "label": row["label"], "strategy": row["strategy"],

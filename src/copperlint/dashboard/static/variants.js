@@ -82,11 +82,15 @@ export async function loadVariants(quiet = false) {
   try {
     const doc = await d.api().variants(sid, { scope: V.scope });
     const before = V.doc?.body?.set;
+    const wasRunning = V.doc?.status === "running";
     V.doc = doc;
     if (before !== doc?.body?.set) {
       V.moves = {};
       V.routes = {};
       V.preview = null;
+    } else if (wasRunning && doc?.status !== "running") {
+      // a job just ended (a full route among them): a route document read while it ran is the one before it
+      V.routes = {};
     }
     const rows = rowsSorted();
     if (!rows.some((r) => r.id === V.a)) V.a = rows[0]?.id ?? "";
@@ -448,6 +452,7 @@ function slot(letter, id) {
   if (!row) return box;
   box.append(picture(row));
   const route = V.routes[id] ?? null;
+  if (V.noSvg && V.show.ratsnest && !route?.full) box.append(el("p", { class: "muted var-open-note", text: t("var.open.after-route", "Open links show here after a full route.") }));
   const line = varRouteLine(row, route);
   const text = line.kind === "full"
     ? t("var.route.full", "Routed {pct}, {vias} vias, {open} open", { pct: varPercent(line.completion) || "?", vias: line.vias ?? "?", open: line.open ?? "?" })
@@ -485,9 +490,13 @@ function slot(letter, id) {
 function picture(row) {
   const d = V.deps;
   if (!V.noSvg) {
-    // the daemon draws the picture; if that route is missing (404) the client-side drawing below takes over
-    const other = V.a === row.id ? V.b : V.a;
-    const url = d.api().variantSvgUrl(d.sid(), row.id, { scope: V.scope, tracks: V.show.tracks, congestion: V.show.heat, ratsnest: V.show.ratsnest, diff: V.show.diff && other && other !== row.id, v: stateHash().slice(0, 12) });
+    // the daemon draws the picture; if a picture request fails the client-side drawing below takes over.
+    // Open links (N): the links a full route left open, or before one the airwires; Differences (D): the parts
+    // moved from the board, whatever slot B holds. The browser drawing marks the same moved parts, but it has
+    // no airwires: before a full route it draws no open links and the slot says so.
+    // the version names the board and the route document, so a picture taken before a full route is not reused
+    const routeTag = (V.routes[row.id]?.full?.route_hash ?? "").slice(7, 19);
+    const url = d.api().variantSvgUrl(d.sid(), row.id, { scope: V.scope, tracks: V.show.tracks, congestion: V.show.heat, ratsnest: V.show.ratsnest, diff: V.show.diff, v: `${stateHash().slice(0, 12)}${routeTag}` });
     const img = el("img", { class: "var-svg", src: url, alt: t("var.pic-aria", "Candidate {label}", { label: row.label }) });
     img.addEventListener("error", () => {
       V.noSvg = true;
@@ -497,16 +506,14 @@ function picture(row) {
   }
   const meta = d.meta?.();
   const boxes = varBoxes(meta?.footprints ?? [], V.moves[row.id] ?? []);
-  const other = V.a === row.id ? V.b : V.a;
-  const ob = V.show.diff && other && other !== row.id ? varBoxes(meta?.footprints ?? [], V.moves[other] ?? []) : [];
   const vb = varViewBox(boxes, d.info()?.board?.outline_bbox_mm);
   const svg = svgEl("svg", { class: "var-svg", viewBox: vb.join(" "), role: "img", "aria-label": t("var.pic-aria", "Candidate {label}", { label: row.label }), preserveAspectRatio: "xMidYMid meet" });
   const route = V.routes[row.id] ?? null;
   const g = svgEl("g");
   if (V.show.heat) for (const h of varHeatTiles(route)) g.append(svgEl("rect", { x: h.x, y: h.y, width: h.w, height: h.w, class: `var-heat h${h.level}` }));
-  const oMoved = new Map(ob.filter((b) => b.moved).map((b) => [b.id, b]));
   for (const b of boxes) {
-    const differs = V.show.diff && (b.moved !== !!oMoved.get(b.id) || (b.moved && oMoved.get(b.id) && b.box.some((v, i) => Math.abs(v - oMoved.get(b.id).box[i]) > 1e-6)));
+    // Differences (D): the parts moved from the board, as the daemon picture marks them
+    const differs = V.show.diff && b.moved;
     g.append(svgEl("rect", { x: b.box[0], y: b.box[1], width: b.box[2] - b.box[0], height: b.box[3] - b.box[1], class: `var-part${b.moved ? " moved" : ""}${b.locked ? " locked" : ""}${differs ? " differs" : ""}` }));
   }
   if (V.show.tracks) for (const s of varGhostTracks(route)) g.append(svgEl("line", { x1: s.x0, y1: s.y0, x2: s.x1, y2: s.y1, class: "var-track", "stroke-width": Math.max(0.05, s.w) }));

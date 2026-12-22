@@ -488,6 +488,98 @@ def test_route_with_a_running_job_takes_no_copy(svc: dv.VariantService) -> None:
     assert err.code == "assembly_busy" and not calls
 
 
+def test_a_full_route_fills_the_table_row_and_the_variant(
+    svc: dv.VariantService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """After "Route fully" the row of the table (and so its sort and an MCP read) and the variant's own file
+    carry the routed numbers; the rank stays the set's."""
+    from copperlint.variants_route import FullRoute
+
+    svc.s.scratch_copy_text = lambda: "(kicad_pcb)"  # type: ignore[attr-defined]
+    svc.s._board_path = tmp_path / "b.kicad_pcb"  # type: ignore[attr-defined]
+    svc.asm._running = lambda: False  # type: ignore[attr-defined]
+    plain = svc.s.assembly_snapshot
+    svc.s.assembly_snapshot = lambda: SimpleNamespace(**vars(plain()), routing=None, facts=None)  # type: ignore[method-assign]
+    ran: list[Any] = []
+
+    def launch(actor: str, wait_s: float, body: Any, **meta: Any) -> Any:
+        ran.append(body(None))
+        return SimpleNamespace(id="j1")
+
+    svc.asm._launch = launch  # type: ignore[attr-defined]
+    full = {
+        "completion": 0.75, "vias": [[1.0, 1.0, 0.6]], "open": [["N1", 0.0, 0.0, 1.0, 1.0]], "length_mm": 3.0,
+        "route_hash": "sha256:" + "d" * 64, "layers": ["F.Cu", "B.Cu"], "tracks": [], "force_closed": [],
+        "needs_sim": [],
+    }  # fmt: skip
+    metrics = {
+        "force_closed": 0, "completion": 0.75, "vias": 1, "open": 1, "length_mm": 3.0, "route_open": 1,
+        "routed_key": [0, 0.0, 1.5],
+    }  # fmt: skip
+    monkeypatch.setattr(dv, "full_preview", lambda *a, **k: FullRoute(full, metrics))
+    cp = SimpleNamespace(
+        rudy={"tile_mm": 1.0, "grid": [1, 1], "origin_mm": [0.0, 0.0], "peak_utilisation": 0.1,
+              "util_permille": [1]},
+        open=2, connections=4, expansions=1, pitch_nm=1_000_000, budget=10,
+    )  # fmt: skip
+    monkeypatch.setattr(dv, "coarse_preview", lambda *a, **k: cp)
+    before = svc.read("board", None, None, compact=True)
+    assert "route" not in before["rows"][0]
+    out = svc.route({"scope": "board", "id": OK}, "human:ui")
+    assert out["job"] == "j1" and ran and ran[0][0] == "done"
+    table = svc.read("board", None, None, compact=True)
+    row = next(r for r in table["rows"] if r["id"] == OK)
+    assert row["route"] == {"completion": 0.75, "vias": 1, "open": 1, "force_closed": 0}
+    assert row["rank"] == 1 and row["basis"] == "coarse"
+    one = svc.read("board", OK, None, compact=True)
+    assert one["body"]["row"]["route"] == row["route"]
+    assert one["body"]["route"]["full"]["completion"] == 0.75
+    folder = tmp_path / "variants" / SET
+    v = vm.loads((folder / f"{OK}.json").read_text(encoding="utf-8"))
+    assert v["metrics"]["route"] == metrics
+
+
+def test_open_links_are_the_routed_copys_and_differences_need_no_slot_b(
+    svc: dv.VariantService, tmp_path: Path
+) -> None:
+    """Open links (N) draws the links a full route left open (before one, the airwires); Differences (D)
+    marks moved parts only, never the open links."""
+    from route_cli_support import board_text
+
+    from copperlint.io.kicad_file.reader import parse_board
+    from copperlint.variants_route import route_doc
+
+    read = parse_board(board_text())
+    svc.s.assembly_snapshot = lambda: SimpleNamespace(  # type: ignore[method-assign]
+        static=read.static, placement=read.placement, routing=read.routing
+    )
+    cp = SimpleNamespace(
+        rudy={"tile_mm": 1.0, "grid": [1, 1], "origin_mm": [0.0, 0.0], "peak_utilisation": 0.1,
+              "util_permille": [1]},
+        open=2, connections=3, expansions=1, pitch_nm=1_000_000, budget=10,
+    )  # fmt: skip
+    folder = tmp_path / "variants" / SET
+
+    def full(opens: list[list[Any]]) -> dict[str, Any]:
+        return {
+            "completion": 0.5, "vias": [], "open": opens, "length_mm": 1.0,
+            "route_hash": "sha256:" + "e" * 64, "layers": ["F.Cu", "B.Cu"], "tracks": [], "force_closed": [],
+            "needs_sim": [],
+        }  # fmt: skip
+
+    def pic(**opts: bool) -> str:
+        return svc.board_svg("board", OK, opts)
+
+    assert 'class="rat"' in pic(ratsnest=True)  # coarse only: the airwires
+    dv._write(folder / f"{OK}.route.json", route_doc(SET, OK, BASE, cp, full([["SIG", 5.0, 5.0, 12.0, 5.0]])))  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage]
+    routed = pic(ratsnest=True)
+    assert routed.count('class="op"') == 1 and 'class="rat"' not in routed
+    assert 'class="op"' not in pic(diff=True) and 'class="op"' not in pic()
+    dv._write(folder / f"{OK}.route.json", route_doc(SET, OK, BASE, cp, full([])))  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage]
+    done = pic(ratsnest=True)
+    assert 'class="op"' not in done and 'class="rat"' not in done  # routed with nothing left open
+
+
 def test_a_route_failure_keeps_the_reason_without_paths() -> None:
     from copperlint.pipeline import PipelineError
 

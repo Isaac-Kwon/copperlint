@@ -1636,6 +1636,7 @@ export default {
   "var.n-aria": "후보 개수 (2~8)",
   "var.needs-session": "배치 후보는 보드 세션이 필요합니다. KiCad에서 라이브로, 또는 오프라인으로 보드를 여세요.",
   "var.none": "이 범위에는 아직 후보가 없습니다. 후보를 실행해 여기서 비교하세요.",
+  "var.open.after-route": "미연결선은 전체 배선 뒤에 여기에 그려집니다.",
   "var.pic-aria": "후보 {label}",
   "var.preview": "{label} 미리보기 (Enter)",
   "var.pv.line": "{label}: HARD {before} -> {after}{raises}",

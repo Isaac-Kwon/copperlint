@@ -1,5 +1,5 @@
 ---
-translates: 57cdc7b808b2
+translates: 1ecc896ae7c4
 ---
 
 # Platzierungsvarianten
@@ -51,11 +51,13 @@ Schalter für die Bilder:
 
 - **Ghost tracks (T)**: die Leiterbahnen einer gerouteten Kopie, blass gezeichnet.
 - **Heat tiles (C)**: wo die Verdrahtung eng würde.
-- **Open links (N)**: die noch nicht gerouteten Verbindungen.
+- **Open links (N)**: die noch nicht gerouteten Verbindungen. Nach einem vollen Routing sind es die Verbindungen, die
+  die geroutete Kopie offen ließ; davor wird jede Verbindung des Kandidaten als Luftlinie gezeichnet.
 - **Differences (D)**: die gegenüber der Platine verschobenen Bauteile.
 
 **Route fully (R)** routet den gewählten Kandidaten auf einer Kopie, damit sein Bild echte Leiterbahnen zeigt. Routing ist
-nur eine Vorschau: Die Bahnen werden nie auf Ihre Platine angewendet, und die Kopie bleibt nicht neben ihr liegen. Die Kopie wird von der Platine so erstellt, wie sie jetzt in Ihrer Sitzung vorliegt, daher zählen nicht gespeicherte Verschiebungen und Bahnen mit.
+nur eine Vorschau: Die Bahnen werden nie auf Ihre Platine angewendet, und die Kopie bleibt nicht neben ihr liegen. Die Kopie wird von der Platine so erstellt, wie sie jetzt in Ihrer Sitzung vorliegt, daher zählen nicht gespeicherte Verschiebungen und Bahnen mit. Geroutet wird mit den Netzklassen und Via-Regeln der
+KiCad-Projektdatei neben Ihrer Platine (`.kicad_pro`), wie bei `copperlint route`.
 
 Hat der Router eine Verbindung geschlossen, obwohl eine HARD-Regel verletzt wird, sagt das eine Warnung unter dem Bild
 und nennt die ersten fünf. Das Routing-Dokument eines Kandidaten listet unter `needs_sim` außerdem die gekoppelten Strecken, die `MS-DIG-AWAY`, `MS-CLK-ADC` und `NOISE-3W` durchlassen, aber nicht beurteilen (dieselben Einträge wie in der Ergebnisdatei von route; die ersten 50, der Rest wird in `needs_sim_more` gezählt). Prüfen Sie sie in einer Schaltungssimulation. Das Fenster zeigt die Anzahl unter dem Bild, mit den ersten Einträgen.

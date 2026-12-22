@@ -1,5 +1,5 @@
 ---
-translates: 57cdc7b808b2
+translates: 1ecc896ae7c4
 ---
 
 # Varianti di piazzamento
@@ -52,11 +52,13 @@ Interruttori per le immagini:
 
 - **Ghost tracks (T)**: le piste di una copia instradata, in tratto tenue.
 - **Heat tiles (C)**: dove il cablaggio sarebbe affollato.
-- **Open links (N)**: i collegamenti ancora non instradati.
+- **Open links (N)**: i collegamenti ancora non instradati. Dopo un instradamento completo sono quelli che la copia
+  instradata ha lasciato aperti; prima, ogni collegamento del candidato è disegnato come linea di collegamento (ratsnest).
 - **Differences (D)**: le parti spostate rispetto alla scheda.
 
 **Route fully (R)** instrada il candidato scelto su una copia, così la sua immagine mostra piste vere. L'instradamento è
-solo un'anteprima: le piste non vengono mai applicate alla tua scheda e la copia non resta accanto ad essa. La copia è fatta dalla scheda così com'è ora nella tua sessione, quindi contano gli spostamenti e le piste non salvati.
+solo un'anteprima: le piste non vengono mai applicate alla tua scheda e la copia non resta accanto ad essa. La copia è fatta dalla scheda così com'è ora nella tua sessione, quindi contano gli spostamenti e le piste non salvati. L'instradamento usa le classi di net e le regole delle via del
+file di progetto KiCad accanto alla tua scheda (`.kicad_pro`), come `copperlint route`.
 
 Se il router ha chiuso una connessione benché una regola HARD sia violata, un avviso sotto l'immagine lo segnala ed
 elenca le prime cinque. Il documento di routing di un candidato elenca anche, sotto `needs_sim`, i tratti accoppiati che `MS-DIG-AWAY`, `MS-CLK-ADC` e `NOISE-3W` lasciano passare senza giudicarli (le stesse voci del file dei risultati di route; le prime 50, il resto è contato in `needs_sim_more`). Verificali in una simulazione di circuito. La finestra mostra il conteggio sotto l'immagine, con le prime voci.
