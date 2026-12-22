@@ -1,5 +1,5 @@
 ---
-translates: 8cdfcdebb886
+translates: 5c81d978eb30
 ---
 
 # Plans de masse : lint, pour et refill
@@ -128,15 +128,23 @@ eux seuls ouvrent une fenêtre, et le contour est celui le long duquel le rempli
 
 Une piste qui traverse et revient en moins de `min_excursion_mm` (0,5) de cuivre, comme un coin rogné, ne compte pas. Quand
 deux partitions partagent un contour, une traversée à cet endroit est jugée une seule fois, par rapport aux fenêtres des
-deux, et signalée une seule fois sous les deux identifiants.
+deux, et signalée une seule fois sous les deux identifiants. Quand le net est étranger à l'une des deux (le dernier cas
+ci-dessus), la traversée est signalée une seule fois comme cette traversée étrangère, sous le seul identifiant de la
+partition coupée : aucune fenêtre de l'autre partition ne l'excuse.
 
 Partout ailleurs, un net étranger à la partition est laissé à PART-AD, qui le signale s'il court sur plus de
 `min_net_inside_mm` dans la région de PART-AD : le polygone `region_mm` ou, sans lui, l'enveloppe de chaque groupe de
 composants de la partition. Sur une partition coupée sans `region_mm`, le remplissage est coupé le long d'une seule
 enveloppe autour de tous les composants, plus large que les enveloppes des groupes. Une piste étrangère entre deux
 groupes se trouve donc à l'intérieur du contour de coupe et hors de la région de PART-AD ; c'est pourquoi `PART-CROSS`
-la juge à cet endroit. Un net étranger qui passe en plus dans l'enveloppe d'un groupe reçoit un signalement de chaque
-règle : PART-AD pour la longueur dans l'enveloppe, `PART-CROSS` pour les traversées du contour de coupe.
+y compte les traversées du contour de coupe. Un net étranger qui passe en plus dans l'enveloppe d'un groupe reçoit un
+signalement de chaque règle : PART-AD pour la longueur dans l'enveloppe, `PART-CROSS` pour les traversées du contour de
+coupe.
+
+Un net étranger qui se termine sur un composant placé à l'intérieur du contour de coupe (un composant numérique entre
+les composants analogiques) ne peut pas le contourner. Le signalement nomme alors le composant, et la correction est de
+déplacer le composant hors du contour ou d'en faire un composant de la partition ; un nouveau routage seul ne le
+supprime pas. Un composant verrouillé est indiqué comme verrouillé, et c'est à vous de le déplacer.
 
 Listez le convertisseur, les isolateurs et les composants du filtre d'alimentation comme `boundary_components` des deux
 partitions qu'ils relient : chaque ligne qui doit traverser a alors une fenêtre de chaque côté, et un remplissage coupé s'y
@@ -160,6 +168,12 @@ qui gêne un via de couture, restent des constats de lint à corriger. Voir les 
   enveloppes des groupes de ses composants. Une piste qui passe entre deux groupes traverse aussi ce contour, et un net
   étranger qui passe entre deux groupes sans entrer dans une enveloppe est hors de cette région : aucune des deux règles
   ne le signale. Dessinez `region_mm` pour une partition dont les traversées comptent.
+- Sur une partition `split_at_boundary` sans `region_mm`, `PART-CROSS` ne signale un net étranger que là où son cuivre
+  traverse le contour de coupe. Le cuivre de l'autre type qui se trouve entièrement à l'intérieur de ce contour et hors
+  de toute enveloppe de groupe (les deux extrémités sur des composants placés entre les groupes) ne traverse rien, et
+  PART-AD ne signale pas un composant de l'autre type placé là : aucune des deux règles ne les signale. Dessinez
+  `region_mm` pour une telle partition : PART-AD mesure alors le cuivre et les composants étrangers par rapport au
+  contour dessiné.
 - Les seuils et les pas de grille et de clôture sont des valeurs heuristiques par défaut. C'est un point de départ à remplacer
   par carte ou par net, pas une validation.
 - Le remplissage et la couture demandent `kicad-cli` : définissez `COPPERLINT_KICAD_CLI`, mettez-le dans le `PATH`

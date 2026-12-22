@@ -1,5 +1,5 @@
 ---
-translates: 8cdfcdebb886
+translates: 5c81d978eb30
 ---
 
 # Piani di massa: lint, pour e refill
@@ -127,15 +127,22 @@ finestra, e il contorno è quello lungo cui il pour è diviso. `PART-CROSS` segn
 
 Una pista che attraversa e torna indietro entro `min_excursion_mm` (0,5) di rame, come un angolo tagliato, non conta. Dove
 due partizioni condividono un contorno, un attraversamento lì è giudicato una volta sola, rispetto alle finestre di
-entrambe, e segnalato una volta sola con entrambi gli id.
+entrambe, e segnalato una volta sola con entrambi gli id. Quando il net è estraneo a una delle due (l'ultimo caso qui
+sopra), l'attraversamento è segnalato una volta sola come attraversamento estraneo, con il solo id della partizione
+divisa: nessuna finestra dell'altra partizione lo scusa.
 
 In ogni altro caso un net estraneo alla partizione resta a PART-AD, che lo segnala se corre per più di
 `min_net_inside_mm` nella regione di PART-AD: il poligono `region_mm` o, in sua assenza, l'inviluppo di ciascun gruppo di
 componenti della partizione. Su una partizione divisa senza `region_mm` il pour è diviso lungo un unico inviluppo attorno
 a tutti i componenti, più ampio degli inviluppi dei gruppi. Una pista estranea tra due gruppi si trova quindi dentro il
-contorno di divisione e fuori dalla regione di PART-AD; per questo lì la giudica `PART-CROSS`. Un net estraneo che passa
-anche nell'inviluppo di un gruppo riceve una segnalazione da ciascuna regola: PART-AD per la lunghezza nell'inviluppo,
-`PART-CROSS` per gli attraversamenti del contorno di divisione.
+contorno di divisione e fuori dalla regione di PART-AD; per questo lì `PART-CROSS` conta gli attraversamenti del
+contorno di divisione. Un net estraneo che passa anche nell'inviluppo di un gruppo riceve una segnalazione da ciascuna
+regola: PART-AD per la lunghezza nell'inviluppo, `PART-CROSS` per gli attraversamenti del contorno di divisione.
+
+Un net estraneo che termina su un componente posto dentro il contorno di divisione (un componente digitale tra i
+componenti analogici) non può aggirarlo. La segnalazione indica allora il componente, e il rimedio è spostare il
+componente fuori dal contorno o farne un componente della partizione; un nuovo routing da solo non la elimina. Un
+componente bloccato è indicato come bloccato, e spetta a voi spostarlo.
 
 Elencate il convertitore, gli isolatori e i componenti del filtro di alimentazione come `boundary_components` di entrambe le
 partizioni che collegano: ogni linea che deve attraversare ha allora una finestra su ciascun lato, e anche un pour diviso si
@@ -159,6 +166,11 @@ restano come rilievi di lint da correggere. Vedi gli [schemi](../schemas/index.m
   inviluppi dei gruppi dei suoi componenti. Una pista che passa tra due gruppi attraversa anche quel contorno, e un net
   estraneo che passa tra due gruppi senza entrare in un inviluppo è fuori da quella regione: nessuna delle due regole lo
   segnala. Disegnate `region_mm` per una partizione i cui attraversamenti contano.
+- Su una partizione `split_at_boundary` senza `region_mm`, `PART-CROSS` segnala un net estraneo solo dove il suo rame
+  attraversa il contorno di divisione. Il rame dell'altro tipo che si trova interamente dentro quel contorno e fuori da
+  ogni inviluppo di gruppo (entrambi gli estremi su componenti posti tra i gruppi) non attraversa nulla, e PART-AD non
+  segnala un componente dell'altro tipo posto lì: nessuna delle due regole li segnala. Disegnate `region_mm` per una
+  tale partizione: PART-AD misura allora il rame e i componenti estranei rispetto al contorno disegnato.
 - Soglie, passi di griglia e di recinzione sono valori predefiniti euristici: un punto di partenza da sovrascrivere per
   scheda o per net, non un'approvazione.
 - Riempimento e cucitura richiedono `kicad-cli`: impostate `COPPERLINT_KICAD_CLI`, mettetelo nel `PATH` o lasciate
