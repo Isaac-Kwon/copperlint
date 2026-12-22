@@ -1,5 +1,5 @@
 ---
-translates: 83eb917b6c79
+translates: 9c64964b8f68
 ---
 
 # Router une copie
@@ -104,10 +104,17 @@ les liste avec la raison sous `partition_zones.cost_only`, et le résumé les af
 ne reçoivent ni mur ni prix, et les zones ne couvrent que les couches de pistes. Une carte sans partitions ne construit
 aucune zone : son résultat est le même qu'avec `--zones off`. Quand une carte a des partitions mais qu'aucune zone
 n'est construite (par exemple `PART-AD` est désactivée), une note du
-résultat dit pourquoi. Tant que `PART-CROSS` s'exécute, un net de signal qui doit
-traverser une frontière de partition est aussi tenu hors de la bande de frontière en dehors des fenêtres de traversée.
-Pas sur une partition à masse séparée sans `region_mm`, car `PART-CROSS` y mesure les traversées sur le contour de la
-zone de cuivre.
+résultat dit pourquoi.
+
+Tant que `PART-CROSS` s'exécute, les nets que la règle juge sont aussi tenus hors de la bande de frontière en dehors
+des fenêtres de traversée : les nets qui doivent traverser une frontière de partition (pistes de signal,
+d'alimentation et de masse ; les nets coulés en sont exclus), les nets qui restent sur une partition au contour
+`region_mm` dessiné ou à masse séparée, et, sur une partition analogique, les nets de signal des composants hors de
+toute partition, qui n'y ont aucune fenêtre. Sur une partition à masse séparée sans `region_mm`, la bande suit le
+contour de la zone de cuivre, là où la règle mesure. Là où deux partitions partagent un contour, la bande s'ouvre aux
+fenêtres de l'une ou de l'autre et une traversée y compte une fois. La recherche compte les traversées comme la règle
+(une courte excursion de moins de `min_excursion_mm` ne compte pas) et jamais plus que la règle n'en signalerait pour
+la même piste. Les traversées dans les fenêtres au-delà de `max_crossings` n'ont pas de prix.
 
 ### Qui cède le passage
 

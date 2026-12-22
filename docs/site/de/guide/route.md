@@ -1,5 +1,5 @@
 ---
-translates: 83eb917b6c79
+translates: 9c64964b8f68
 ---
 
 # Eine Kopie routen
@@ -103,9 +103,17 @@ Manche Paare erhalten auch im Modus `wall` nur einen Preis, zum Beispiel ein Net
 Ergebnis listet sie mit dem Grund unter `partition_zones.cost_only`, und die Zusammenfassung gibt sie aus. Gepourte
 Netze erhalten weder Wand noch Preis, und die Zonen liegen nur auf den Leiterbahnlagen. Ein Board ohne Partitionen baut
 keine Zone, sein Ergebnis ist also dasselbe wie mit `--zones off`. Hat ein Board Partitionen, aber es entsteht keine
-Zone (zum Beispiel ist `PART-AD` aus), sagt eine Notiz im Ergebnis, warum. Solange `PART-CROSS` läuft, wird ein Signalnetz, das eine
-Partitionsgrenze queren muss, auch vom Grenzband außerhalb der Querungsfenster ferngehalten. Auf einer Partition mit
-geteilter Masse ohne `region_mm` nicht, weil `PART-CROSS` diese Querungen an der Kontur der Fläche misst.
+Zone (zum Beispiel ist `PART-AD` aus), sagt eine Notiz im Ergebnis, warum.
+
+Solange `PART-CROSS` läuft, werden die Netze, die die Regel beurteilt, auch vom Grenzband außerhalb der
+Querungsfenster ferngehalten: Netze, die eine Partitionsgrenze queren müssen (Signal-, Versorgungs- und
+Masseleiterbahnen; gegossene Netze bleiben außen vor), die Netze, die auf einer Partition mit gezeichneter
+`region_mm`-Kontur oder geteilter Masse bleiben, und auf einer analogen Partition die Signalnetze von Bauteilen
+außerhalb jeder Partition, die dort kein Fenster bekommen. Auf einer Partition mit geteilter Masse ohne `region_mm`
+folgt das Band der Kontur der Fläche, an der die Regel misst. Wo zwei Partitionen eine Kontur teilen, öffnet sich das
+Band an den Fenstern beider, und eine Querung dort zählt einmal. Die Suche zählt Querungen wie die Regel (ein kurzer
+Ausflug innerhalb von `min_excursion_mm` zählt nicht) und nie mehr, als die Regel für dieselbe Leiterbahn melden
+würde. Querungen in den Fenstern über `max_crossings` hinaus werden nicht bepreist.
 
 ### Wer ausweicht
 

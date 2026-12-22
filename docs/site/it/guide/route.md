@@ -1,5 +1,5 @@
 ---
-translates: 83eb917b6c79
+translates: 9c64964b8f68
 ---
 
 # Routing di una copia
@@ -100,10 +100,17 @@ risultato le elenca con il motivo sotto `partition_zones.cost_only`, e il riepil
 ricevono né muro né prezzo, e le zone stanno solo sugli strati delle piste. Una scheda senza partizioni non costruisce
 alcuna zona, quindi il suo risultato è lo stesso che con `--zones off`. Quando una scheda ha partizioni ma non viene
 costruita alcuna zona (per esempio `PART-AD` è disattivata), una nota nel
-risultato dice perché. Mentre `PART-CROSS` è attiva, un net di segnale che deve
-attraversare un confine di partizione è tenuto anche fuori dalla fascia di confine all'esterno delle finestre di
-attraversamento. Non su una partizione con massa divisa senza `region_mm`, perché lì `PART-CROSS` misura gli
-attraversamenti sul contorno della zona di rame.
+risultato dice perché.
+
+Mentre `PART-CROSS` è attiva, i net che la regola giudica sono tenuti anche fuori dalla fascia di confine all'esterno
+delle finestre di attraversamento: i net che devono attraversare un confine di partizione (piste di segnale, di
+alimentazione e di massa; i net colati ne restano fuori), i net che restano su una partizione con un contorno
+`region_mm` disegnato o con massa divisa e, su una partizione analogica, i net di segnale di componenti fuori da ogni
+partizione, che lì non hanno finestra. Su una partizione con massa divisa senza `region_mm` la fascia segue il
+contorno della zona di rame, dove la regola misura. Dove due partizioni condividono un contorno, la fascia si apre alle
+finestre dell'una o dell'altra e un attraversamento lì conta una volta. La ricerca conta gli attraversamenti come la
+regola (una breve escursione entro `min_excursion_mm` non conta) e mai più di quanti la regola ne segnalerebbe per la
+stessa pista. Gli attraversamenti nelle finestre oltre `max_crossings` non hanno prezzo.
 
 ### Chi cede il passo
 
