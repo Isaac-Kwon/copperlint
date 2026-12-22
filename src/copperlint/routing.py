@@ -78,7 +78,7 @@ FANOUT: Final = "fanout"
 """``joins[].source`` of a pad that reaches its plane by a fanout via."""
 NO_RULES: Final = "(version 1)\n"
 
-__all__ = ["ROUTE_SCHEMA", "RouteOutcome", "route_file", "summary_text"]
+__all__ = ["ROUTE_SCHEMA", "RouteOutcome", "route_file", "sim_rows_nm", "summary_text"]
 
 
 @dataclass(slots=True)
