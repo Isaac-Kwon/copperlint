@@ -1,5 +1,5 @@
 ---
-translates: 3c33b1de39f2
+translates: 96a148a3aea7
 ---
 
 # Ground-Planes: Lint, Pour und Refill
@@ -11,7 +11,7 @@ der [Regelreferenz](../rules/index.md).
 
 ## Was die Regeln prüfen
 
-Sie laufen im normalen [Lint](lint.md)-Lauf, sobald das Board Kupfer (Zonen) hat. Platzierungsänderungen verschieben kein
+Sie laufen im normalen [Lint](lint.md)-Lauf, sobald das Board Kupfer hat: Zonen für die Ground-Plane-Regeln, Leiterbahnen für `PART-CROSS`. Ohne sie meldet die Regel „nicht anwendbar“. Platzierungsänderungen verschieben kein
 Kupfer, deshalb beurteilen die Regeln nur geroutete Boards. Eine Zone, die schraffiert ist oder keine Füllung hat, wird als
 unbekannt gemeldet („Zonen in KiCad neu füllen“), nie als sauber: Die Regeln füllen selbst nichts neu.
 
@@ -22,7 +22,7 @@ unbekannt gemeldet („Zonen in KiCad neu füllen“), nie als sauber: Die Regel
 | `STITCH` | Ground-Pours auf zwei Kupferlagen, die sich überlappen, aber nicht durch genug Vias verbunden sind. Gemeldet werden der von einem verbindenden Via oder Through-Hole-Pin am weitesten entfernte Punkt und die Fläche jenseits des Limits. |
 | `EMC-EDGE-STITCH` | Ein fehlender Via-Zaun am Boardrand, wo Ground-Pours auf zwei Lagen den Rand erreichen. |
 | `GND-POLICY` | Eine Ground-Plane, die der `ground_policy` einer freigegebenen Partition nicht folgt (siehe unten). |
-| `PART-CROSS` | Eine Leiterbahn, die die Grenze einer freigegebenen analogen oder digitalen Partition außerhalb ihrer Kreuzungsfenster kreuzt (siehe unten). Signal-, Versorgungs- und Masseleiterbahnen werden beurteilt; den Pour selbst prüft `GND-POLICY`. |
+| `PART-CROSS` | Eine Leiterbahn, die die Grenze einer freigegebenen analogen oder digitalen Partition außerhalb ihrer Kreuzungsfenster kreuzt (siehe unten). Signal-, Versorgungs- und Massenetze werden beurteilt, außer Netzen, die die Fakten als Plane-Netze markieren (ein Ground-Plane-Netz überlässt die Regel `GND-POLICY`), und Netzen ohne Kupfer. |
 
 `EMC-EDGE-STITCH` läuft nur, wenn das Board `max_freq_mhz` (der Abstand ist dann ein Zwanzigstel der Wellenlänge auf FR-4,
 `er` 4,2) oder `pitch_mm` angibt; ohne beides meldet die Regel „nicht anwendbar“. `GND-POLICY` braucht eine freigegebene
@@ -122,14 +122,12 @@ Grenzbauteilen: Nur sie öffnen ein Fenster, und die Grenze ist die, entlang der
 - jede Kreuzung außerhalb der Fenster (Kosten: die Anzahl);
 - mehr als `max_crossings` (2) Kreuzungen eines Netzes in den Fenstern, eine Grenze, die sich pro Netz oder pro Partition
   setzen lässt;
-- in einer analogen Partition ein Signalnetz von Bauteilen außerhalb jeder Partition, dessen Kupfer in sie hineinführt;
-- bei einer gezeichneten `region_mm`-Grenze oder einer geteilten Partition ein Netz, das bei den Bauteilen der Partition
-  bleibt, aber die Grenze verlässt und zurückkehrt.
+- in einer analogen Partition ein Signalnetz, das der Intent nicht als analog markiert und dessen Pins alle an Bauteilen außerhalb jeder Partition liegen, wenn sein Kupfer in die Partition führt: Jede Kreuzung zählt, Fenster entschuldigen sie nicht (Versorgungsnetze solcher Bauteile werden nicht beurteilt);
+- bei einer gezeichneten `region_mm`-Grenze oder einer `split_at_boundary`-Partition ein Netz, dessen Pins alle an Bauteilen der Partition (Mitglieder oder Grenzbauteile) liegen, dessen Kupfer aber die Grenze verlässt und zurückkehrt: Auch diese Kreuzungen müssen durch ein Fenster gehen.
 
 Eine Leiterbahn, die kreuzt und innerhalb von `min_excursion_mm` (0,5) Kupfer zurückkehrt, etwa an einer angeschnittenen
 Ecke, zählt nicht. Teilen sich zwei Partitionen eine Grenze, wird eine Kreuzung dort einmal beurteilt, gegen die Fenster
-beider, und einmal unter beiden IDs gemeldet. Netze, die PART-AD meldet (ein digitales Netz quer durch die analoge Region),
-bleiben PART-AD überlassen.
+beider, und einmal unter beiden IDs gemeldet. Netze, die PART-AD als fremd für die Partition behandelt (ein Pin an Bauteilen der anderen Art und keiner an denen dieser Partition, etwa ein digitales Netz quer durch die analoge Region), bleiben PART-AD überlassen, das sie nur meldet, wenn sie mehr als `min_net_inside_mm` in der Region verlaufen.
 
 Tragen Sie den Wandler, die Isolatoren und die Bauteile des Versorgungsfilters als `boundary_components` beider Partitionen
 ein, die sie verbinden: Jede Leitung, die kreuzen muss, hat dann auf jeder Seite ein Fenster, und ein geteilter Pour öffnet

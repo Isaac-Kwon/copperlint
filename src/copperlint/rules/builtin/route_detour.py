@@ -10,8 +10,8 @@ converter pin, or a fast net name). Slow and quiet nets are not judged. A net wh
 already owns is left out so no defect is judged twice: the nets of a differential pair, a matched group with
 a length, skew or delay limit, a clock that is matched or limited, a net class with a length, delay or skew
 field, and a CON-NET-LEN entry (its ``net``, or the net of its ``from`` and ``to`` pins). MEANDER-UNMATCHED
-follows the same set. Nets with more than 64 pads are skipped and noted as unknown. Class overrides of the
-ratios are written per net.
+uses the same set, except that it also treats the nets of a matched group with no stated limit as owned. Nets
+with more than 64 pads are skipped and noted as unknown. Class overrides of the ratios are written per net.
 
 Measure: planar copper only. Via and through-hole barrels are not counted (ROUTE-VIA judges vias); pad
 traversals are, and zone traversals are in a two-pad hop. A net with two pads is judged for that one hop:

@@ -33,7 +33,7 @@
         "value": 0.5
       },
       "scope": {
-        "source": "provisional default: classified = nets of kind high-speed, clock or sensitive, differential pair candidates and nets with a clock / SPI / serial-converter name; all_signals adds every signal net",
+        "source": "provisional default: classified = nets of an approved class of kind high_speed or clock, nets with a fast-signal name (clock, SPI, converter, USB, Ethernet, MIPI, SD/QSPI, LVDS, HDMI, PCIe, SATA), and differential pair candidates where one net has a fast name or class (the same scope as RET-VIA); nets the intent marks as slow analog are skipped unless a class opts them in; all_signals adds every signal net",
         "value": "classified"
       }
     },

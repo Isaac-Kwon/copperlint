@@ -1,6 +1,8 @@
 """PART-AD: analog and digital parts kept apart (placement; routed nets are measured as they are).
 
-Input: the intent's approved ``partitions`` of kind ``analog`` or ``digital``. A partition's *region* is its
+Input: the intent's approved ``partitions`` of kind ``analog`` or ``digital``. The rule applies only when at
+least one analog partition is approved; with digital partitions alone it is not applicable. A partition's
+*region* is its
 ``region_mm`` polygon (KiCad board coordinates, converted with the board origin) or, when that is absent,
 the convex hulls of the clusters of its members' courtyards (courtyards of both sides projected onto the
 board; clusters by single linkage with courtyard gap <= ``link_gap_mm``). Boundary parts are members of no

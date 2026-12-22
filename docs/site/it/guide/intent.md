@@ -1,5 +1,5 @@
 ---
-translates: 41f5c09ec00b
+translates: ced4f74ffe3e
 ---
 
 # Design intent
@@ -75,7 +75,7 @@ Vincoli e limiti possono riportare `citations` (hash del documento, pagina, cita
 
 `net_signals` contiene fatti di velocità e di rumore per net, così che i controlli successivi e il router sappiano
 quanto è veloce una net e quanto rumore tollera. Ogni record indica `nets` (nomi o glob) e fornisce alcuni dei
-seguenti campi, tutti interi:
+seguenti campi, tutti interi. Se un net compare in più record approvati, ogni campo prende il valore prudente (il più piccolo `edge_rise_ps` e `noise_tolerance_uv`, il più grande `swing_mv`, `toggle_khz` e `bandwidth_khz`); ruoli diversi diventano `both`. Il rapporto di lint annota la sovrapposizione, e anche un modello che non corrisponde ad alcun net:
 
 | Campo | Unità | Significato |
 | --- | --- | --- |
@@ -89,11 +89,11 @@ seguenti campi, tutti interi:
 Un campo omesso è sconosciuto, mai zero. Ogni numero richiede una `basis` (`datasheet`, `intent` o `heuristic`), e
 `datasheet` e `intent` richiedono anche una `cite`: il datasheet con pagina o tabella, oppure l'id della voce di
 intento da cui viene il numero. `bandwidth_khz` e `noise_tolerance_uv` di una vittima vengono solo da un datasheet e non
-sono mai stimati; una vittima che non li ha è considerata intollerante. Il pianificatore propone record con valori
+sono mai stimati; una vittima che non li ha è considerata intollerante. Il controllo dell'intento segnala come errori una `basis` mancante, una `basis` senza valore, una citazione mancante e una `basis` diversa da `datasheet` su un campo di vittima. Le regole trattano un campo senza `basis` valida come euristico, ignorano un campo di vittima la cui `basis` non è `datasheet` (segnalato come sconosciuto di contesto) e ignorano ogni valore che non è un intero o è sotto il suo minimo (`edge_rise_ps`, `swing_mv` e `noise_tolerance_uv` almeno 1; `toggle_khz` e `bandwidth_khz` almeno 0). Il pianificatore propone record con valori
 predefiniti approssimativi per categoria, marcati `heuristic`; una persona li approva come ogni altra voce, e solo i
-record approvati vengono letti. Un record che contraddice una classe di net (una vittima su una net `clock`, un
-aggressore veloce su una net `analog`) è un avviso del controllo dell'intento. Nessuna regola legge ancora i record:
-cambiano l'hash dell'intento e nient'altro nel rapporto di lint.
+record approvati vengono letti. Un record che contraddice una classe di net è un avviso del controllo dell'intento (`signal-class-conflict`): una vittima su un net `clock` o `high_speed`, oppure un aggressore con un fronte di 10 ns (10000 ps) o più veloce su un net `analog` o `sensitive`.
+
+I record approvati sono letti dalle regole di lint. Un record con un fronte pari o inferiore al limite di ambito (`scope_max_rise_ps`, 10 ns di default) porta il suo net nell'ambito delle regole ad alta velocità e di percorso di ritorno (`HS-BEND`, `RET-PATH`, `RET-VIA`, `STACK-REF`). Un record di vittima intollerante, o sensibile, decide quali esecuzioni di `MS-CLK-ADC`, `MS-DIG-AWAY` e `NOISE-3W` sono elencate come bisognose di simulazione. I record fissano anche l'ordine di velocità dei net usato da `ROUTE-DETOUR`. Approvare un record può quindi cambiare il rapporto di lint, non solo l'hash dell'intento.
 
 ## Altre sezioni
 

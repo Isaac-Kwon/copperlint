@@ -7,7 +7,7 @@ writes a separate copy. There is no command that applies the routing to a board 
 copperlint route BOARD.kicad_pcb -o build/routed.kicad_pcb --lint --verify-drc
 ```
 
-Existing tracks, vias and zones are kept as they are; the router only adds items. The same board, options and
+Existing tracks, vias and zones are kept; the router only adds items. The fill of a zone that serves as an inner plane is recalculated when the copy is refilled. Pour zones from an earlier copperlint run are reused, not added twice. The same board, options and
 intent give the same items with the same ids.
 
 ## What it writes
@@ -30,7 +30,11 @@ Only nets with at least two pads are routed. The scope is, in this order:
 2. else the nets named by the approved `routing` entries of the [design intent](intent.md);
 3. else, when there is no such entry, every net.
 
-A net is either joined by **tracks** or **poured**. Ground nets are poured, and `--pour` names further nets. A
+A net is either joined by **tracks** or **poured**. Ground nets are poured, and `--pour` names further nets. On a
+board with four or more copper layers the router first looks for inner planes: an approved `routing.planes` entry, the
+board's own large inner-layer zones, or the default signal/ground/power/signal stack. Ground and power nets with a plane
+ride that plane, each pad gets a fanout via, and the result file lists them under `planes`. Where there is no plane for a
+ground net, it is routed with tracks unless `--pour` or `--pour-layers` names it. A
 routing entry can set the method of a net (`trace`, `pour` or `auto`). With `auto`, a power net is also poured on a
 board with four or more copper layers when the entry assigns it layers. One copper layer holds the pour of one net;
 a net that finds no free pour layer is routed with tracks, and a note says so. The default pour layer is the last
@@ -108,7 +112,7 @@ exit code of 0 does not mean that every net is routed**: check the summary or th
 | `--nets all\|NET[,NET...]` | nets to route; may be repeated |
 | `--pour NET[,NET...]` | also pour these nets |
 | `--pour-layers LAYER[,...]` | pour layers (default: the last copper layer) |
-| `--layers LAYER[,...]` | track layers (default: the routing entries' layers, else all) |
+| `--layers LAYER[,...]` | track layers (default: the routing entries' layers, else all copper layers except inner plane layers, unless the stack-up marks a layer `mixed`) |
 | `--include-proposed` | use proposed routing entries too |
 | `--refill`, `--no-refill` | refill the copy's zones with `kicad-cli` (default: on when it is found) |
 | `--verify-drc` | compare the DRC of input and copy |

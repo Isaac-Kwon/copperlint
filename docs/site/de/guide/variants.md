@@ -1,5 +1,5 @@
 ---
-translates: f5c2d10c88ff
+translates: 57cdc7b808b2
 ---
 
 # Platzierungsvarianten
@@ -14,7 +14,7 @@ Nur eine Person wendet einen Kandidaten an, im Fenster. Ein Agent kann einen Sat
 ## Einen Satz erzeugen
 
 Öffnen Sie den Tab **Variants**. Tragen Sie oben den **Scope** (`board` oder die ID einer Gruppe) und die Zahl der
-**Candidates** (2 bis 8) ein und drücken Sie **Run candidates**. Die Platine ändert sich dabei nicht. Ein Agent kann
+**Candidates** (2 bis 8, die Höchstzahl, die Sie anfordern; copperlint versucht bis zu dreimal so viele Läufe und verwirft Läufe, die mit denselben Verschiebungen enden, ein Satz kann also weniger Zeilen haben als angefordert) ein und drücken Sie **Run candidates**. Die Platine ändert sich dabei nicht. Ein Agent kann
 dasselbe mit `run_placer` und dem Argument `variants` anstoßen und das Ergebnis mit `get_assembly` (`kind: variants`)
 lesen; der Satz erscheint dann auch in diesem Tab.
 
@@ -35,16 +35,15 @@ Ein Satz, der nicht erzeugt werden kann, sagt sofort warum, und es entsteht kein
 ## Die Tabelle lesen
 
 Jede Zeile ist ein Kandidat: **Rank**, **Name**, **Strategy**, HARD, SOFT, **Moved** (Bauteile), **Open (coarse)** und
-bei gerouteten Kandidaten **Routed** (Fertigstellung), **Vias** und **Open**. Ein Klick auf eine Spalte sortiert danach. Die erste Zeile, kursiv, ist die Referenz: das Board, wie es jetzt ist, auf dieselbe Weise bewertet. Es ist der Standardlauf, mit dem jeder Kandidat verglichen wird; es hat keinen Rang und kann nicht gewählt werden. Über der Tabelle steht, welche Gruppen fest blieben (nicht neu platziert, mit dem Grund); jede andere Gruppe des Bereichs wurde variiert.
+bei gerouteten Kandidaten **Routed** (Fertigstellung), **Vias** und **Open**. Beim Erzeugen eines Satzes routet copperlint standardmäßig die besten zwei Kandidaten auf einer Kopie und ordnet sie nach dem Ergebnis neu ein. Die übrigen zeigen nur die grobe Zahl, bis Sie **Route fully (R)** drücken. Ein Klick auf eine Spalte sortiert danach. Die erste Zeile, kursiv, ist die Referenz: das Board, wie es jetzt ist, auf dieselbe Weise bewertet. Es ist der Standardlauf, mit dem jeder Kandidat verglichen wird; es hat keinen Rang und kann nicht gewählt werden. Über der Tabelle steht, welche Gruppen fest blieben (nicht neu platziert, mit dem Grund); jede andere Gruppe des Bereichs wurde variiert.
 
 Die Rangfolge setzt zuerst weniger HARD-Befunde, dann deren Größe, dann die grobe Zahl offener Verbindungen, dann SOFT.
 Die grobe Zahl ist eine Schätzung. Ein auf einer Kopie gerouteter Kandidat wird unter den gerouteten nach dem Lint dieser
-Kopie neu eingeordnet. Andere Spalten, etwa die Streuung, dienen nur zum Lesen. Ein Kandidat, der nicht fertig wurde,
-zeigt **failed** und lässt sich nicht wählen.
+Kopie neu eingeordnet. Andere Spalten, etwa die Streuung, dienen nur zum Lesen. Ein Kandidat, der nicht fertig wurde, zeigt **failed**. Einer, der sein Zeitlimit erreichte (capped), zeigt eine Rangnummer, steht aber hinter allen fertigen. Keinen von beiden können Sie wählen (das Fenster sagt „This candidate did not finish, so it cannot be picked“), und keinen können Sie vollständig routen.
 
 ## Zwei vergleichen
 
-Zwei Bilder, **A** und **B**, liegen nebeneinander mit gleichem Zoom und verschieben sich gemeinsam. Wählen Sie eine
+Zwei Bilder, **A** und **B**, liegen nebeneinander. Es sind feste Bilder: Es gibt kein Zoomen und kein Verschieben. Wählen Sie eine
 Zeile für A und drücken Sie **Space**, um eine andere Zeile nach B zu setzen. **X** tauscht beide. Unter jedem Bild
 stehen seine Zahlen: Fertigstellung, Vias und offene Verbindungen, oder "Coarse only".
 
@@ -69,11 +68,11 @@ Panel den Fokus hat; jede Taste hat auch eine Schaltfläche.
 
 ## Vorschau, dann Apply
 
-**Enter** (oder die Schaltfläche **Preview**) zeigt den Kandidaten als Geister und die HARD-Zahl vorher und nachher.
+**Enter** (oder die Schaltfläche **Preview**) fragt den Daemon, was die Wahl bewirken würde, und zeigt die HARD-Zahl vorher und nachher sowie eine Warnung, falls sie steigen würde. Ein weiteres Enter setzt den Fokus auf **Apply**; eine Taste wendet nie von selbst an.
 Danach:
 
 - **Apply** überträgt alle Verschiebungen als einen Schritt auf die Platine. In KiCad macht **Strg+Z** den ganzen Schritt
-  rückgängig. Es geht nur auf der Platine, für die der Kandidat erzeugt wurde.
+  rückgängig. Es geht nur auf der Platine, für die der Kandidat erzeugt wurde. Eine Wahl kann auch „waiting for KiCad“ melden (nichts ist endgültig, bis KiCad antwortet) oder „rolled back by the check“ (nichts hat sich geändert). Eine erfolgreiche Wahl hält außerdem die neuen Positionen der Gruppen im Assembly-Plan fest.
 - **Discard** verwirft die Vorschau.
 
 copperlint lehnt die Wahl ab und ändert nichts, wenn:

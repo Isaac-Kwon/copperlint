@@ -1,5 +1,5 @@
 ---
-translates: 41f5c09ec00b
+translates: ced4f74ffe3e
 ---
 
 # 설계 의도 (Design intent)
@@ -48,7 +48,7 @@ limits:
 ```
 
 우선순위(높은 순): 승인된 인스턴스별 `limits` 항목, 보드 수준 `rules.<RULE-ID>.params`, 명령줄 `--param`,
-fab 프로파일, 룰의 기본값. 각 지적 사항은 한계값의 출처(`limit_source`)를 밝히고, 리포트는 사용된 모든 override를
+fab 프로파일, 룰의 기본값. 각 지적 사항에는 한계값의 출처(`limit_source`)가 표시되고, 리포트는 사용된 모든 override를
 나열합니다. 부품을 지정하는 항목은 `bound` 해시를 갖고 있어, 부품이 바뀌면 무효(stale) 항목이 되어 적용되지 않습니다.
 
 어떤 파라미터가 인스턴스별 값을 받는지, "더 엄격함"이 어느 방향인지는 각
@@ -74,7 +74,7 @@ SOFT 룰입니다.
 ## 넷 신호 (Net signals)
 
 `net_signals`는 넷별 속도와 노이즈 정보를 담아, 이후의 검사와 라우터가 넷이 얼마나 빠른지, 얼마나 많은 노이즈를
-견디는지 알 수 있게 합니다. 각 레코드는 `nets`(이름 또는 글롭)를 지정하고 아래 필드 중 일부를 정수로 적습니다.
+견디는지 알 수 있게 합니다. 각 레코드는 `nets`(이름 또는 글롭)를 지정하고 아래 필드 중 일부를 정수로 적습니다. 한 넷이 승인된 레코드 여러 개에 들어 있으면 필드마다 보수적인 값을 씁니다(`edge_rise_ps`와 `noise_tolerance_uv`는 가장 작은 값, `swing_mv`, `toggle_khz`, `bandwidth_khz`는 가장 큰 값). 역할이 서로 다르면 `both`가 됩니다. 린트 리포트는 겹침과, 어떤 넷에도 맞지 않는 패턴도 알려 줍니다.
 
 | 필드 | 단위 | 의미 |
 | --- | --- | --- |
@@ -85,13 +85,14 @@ SOFT 룰입니다.
 | `swing_mv` | mV | aggressor: 엣지의 전압 변화폭 |
 | `noise_tolerance_uv` | uV | victim: 넷이 견디는 최대 결합 노이즈. 컨버터 입력이면 0.5 LSB |
 
-적지 않은 필드는 0이 아니라 알 수 없음으로 취급합니다. 모든 숫자에는 `basis`(`datasheet`, `intent`, `heuristic`)가
+생략한 필드는 0이 아니라 알 수 없음으로 취급합니다. 모든 숫자에는 `basis`(`datasheet`, `intent`, `heuristic`)가
 필요하고, `datasheet`와 `intent`에는 `cite`도 필요합니다. 데이터시트의 페이지나 표, 또는 숫자의 출처인 설계 의도
 항목의 id입니다. victim의 `bandwidth_khz`와 `noise_tolerance_uv`는 데이터시트에서만 가져오며 추정하지 않습니다.
-이 값이 없는 victim은 노이즈를 견디지 못하는 것으로 봅니다. 플래너는 카테고리별 대략의 기본값을 `heuristic`으로
+이 값이 없는 victim은 노이즈를 견디지 못하는 것으로 봅니다. 설계 의도 검사는 basis 누락, 값 없는 basis, cite 누락, victim 필드의 데이터시트가 아닌 basis를 오류로 보고합니다. 룰은 유효한 basis가 없는 필드를 heuristic으로 취급하고, basis가 데이터시트가 아닌 victim 필드는 무시하며(컨텍스트 unknown으로 보고), 정수가 아니거나 최솟값보다 작은 값도 무시합니다(`edge_rise_ps`, `swing_mv`, `noise_tolerance_uv`는 1 이상, `toggle_khz`와 `bandwidth_khz`는 0 이상). 플래너는 카테고리별 대략의 기본값을 `heuristic`으로
 표시해 레코드를 제안하고, 사람이 다른 항목과 똑같이 승인하며, 승인된 레코드만 읽힙니다. 넷 클래스와 모순되는
-레코드(`clock` 넷의 victim, `analog` 넷의 빠른 aggressor)는 설계 의도 검사에서 경고가 됩니다. 아직 이 레코드를 읽는
-룰은 없으므로, 레코드는 설계 의도 해시만 바꾸고 린트 리포트는 바꾸지 않습니다.
+레코드는 설계 의도 검사에서 경고(`signal-class-conflict`)로 보고됩니다. `clock`이나 `high_speed` 넷의 victim, 또는 `analog`이나 `sensitive` 넷에서 엣지가 10 ns(10000 ps) 이하인 aggressor입니다.
+
+승인된 레코드는 린트 룰이 읽습니다. 엣지가 범위 한계(`scope_max_rise_ps`, 기본 10 ns) 이하인 레코드는 그 넷을 고속·리턴 경로 룰(`HS-BEND`, `RET-PATH`, `RET-VIA`, `STACK-REF`)의 범위에 넣습니다. 노이즈를 견디지 못하는 victim 레코드나 민감한 레코드는 어떤 `MS-CLK-ADC`, `MS-DIG-AWAY`, `NOISE-3W` 구간을 시뮬레이션이 필요한 것으로 나열할지 정합니다. 레코드는 `ROUTE-DETOUR`가 쓰는 넷 속도 순서도 정합니다. 따라서 레코드를 승인하면 설계 의도 해시뿐 아니라 린트 리포트도 바뀔 수 있습니다.
 
 ## 그 밖의 섹션
 

@@ -396,7 +396,7 @@ routing:                         # what `copperlint route` does with the nets
     provenance: {by: human}
     status: approved
 
-net_signals:                     # per-net speed and noise facts; no rule reads them yet (illustrative values)
+net_signals:                     # per-net speed and noise facts, read by approved records (illustrative values)
   - id: SIG_SPI
     nets: [SPI_SCK, SPI_MOSI, SPI_MISO]
     role: aggressor

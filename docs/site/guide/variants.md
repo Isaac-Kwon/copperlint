@@ -10,7 +10,7 @@ applies a candidate, in the window. An agent can start a set and read it, but it
 ## Make a set
 
 Open the **Variants** tab. At the top, write the **Scope** (`board`, or the id of a group) and the number of
-**Candidates** (2 to 8), then press **Run candidates**. The board does not change while they are made. An agent can ask
+**Candidates** (2 to 8, the most you ask for; copperlint tries up to three times as many runs and drops runs that end with the same moves, so a set can have fewer rows than you asked for), then press **Run candidates**. The board does not change while they are made. An agent can ask
 for the same with `run_placer` and its `variants` argument and read the result with `get_assembly` (`kind: variants`);
 the set then shows up in this tab.
 
@@ -30,19 +30,18 @@ A set that cannot be made says why at once, and no candidate is made:
 ## Read the table
 
 Each row is one candidate: **Rank**, **Name**, **Strategy**, HARD, SOFT, **Moved** (parts), **Open (coarse)** and, for
-candidates that were routed, **Routed** (completion), **Vias** and **Open**. Click a column to sort by it.
+candidates that were routed, **Routed** (completion), **Vias** and **Open**. When a set is made, copperlint by default routes the best two candidates on a copy and ranks those again by the result. The others show only the coarse count until you press **Route fully (R)**. Click a column to sort by it.
 The first row, in italics, is the reference: the board as it is now, scored the same way. It is the default run each
 candidate is compared against; it has no rank and cannot be picked. Above the table the tab lists which groups were
 kept fixed (not placed again, with the reason); every other group of the scope was varied.
 
 The rank puts fewer HARD findings first, then the size of them, then the coarse count of open links, then SOFT. The
 coarse count is an estimate. A candidate that was routed on a copy is ranked again among the routed ones by the lint
-of that copy. Other columns, such as spread, are only for reading. A candidate that did not finish says **failed**, and
-you cannot pick it.
+of that copy. Other columns, such as spread, are only for reading. A candidate that did not finish says **failed**. One that hit its time limit (capped) shows a rank number but ranks after all finished ones. You cannot pick either of them (the window says "This candidate did not finish, so it cannot be picked"), and you cannot route either fully.
 
 ## Compare two
 
-Two pictures, **A** and **B**, sit side by side, with the same zoom and panning together. Select a row for A and press
+Two pictures, **A** and **B**, sit side by side. They are static pictures: there is no zoom or panning. Select a row for A and press
 **Space** to put another row in B. **X** swaps them. Under each picture are its numbers: routed completion, vias and
 open links, or "Coarse only".
 
@@ -71,10 +70,12 @@ button.
 
 ## Preview, then Apply
 
-**Enter** (or the **Preview** button) shows the candidate as ghosts and the HARD count before and after. Then:
+**Enter** (or the **Preview** button) asks the daemon what the pick would do and shows the HARD count before and after, and a warning if it would raise it. Enter again moves focus to **Apply**; a key never applies by itself. Then:
 
 - **Apply** puts every move on the board as one step. In KiCad, **Ctrl+Z** takes the whole step back. It works
-  only on the board that the candidate was made for.
+  only on the board that the candidate was made for. A pick can also report "waiting for KiCad" (nothing is final until
+  KiCad answers) or "rolled back by the check" (nothing changed). A successful pick also records the groups' new
+  positions in the assembly plan.
 - **Discard** drops the preview.
 
 copperlint refuses the pick, and changes nothing, when:
