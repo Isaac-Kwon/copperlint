@@ -1290,6 +1290,134 @@ def _kicad_selection(s: BoardSessionService) -> JsonDict:
     return s.kicad_selection()
 
 
+_MAP_CELLS_MCP: Final = 1_681
+"""41 x 41 cells: the rows of a map take about 1.8 kB of the result budget."""
+_MAP_GLYPH_PRED: Final = "012345678"
+_MAP_GLYPH_EXACT: Final = "abcdefghi"
+
+
+def _map_rows(body: JsonDict) -> list[str]:
+    """One char per cell: 0-8 predicted colour, a-i exact colour, x / X HARD up (predicted / exact), + HARD
+    down, '.' not computed, ' ' off the board."""
+    nx, ny = int(body["nx"]), int(body["ny"])
+    down = set(body["hard_down"])
+    chars: list[str] = []
+    for k in range(nx * ny):
+        st = body["state"][k]
+        c = body["colour"][k]
+        if st == 0:
+            chars.append(".")
+        elif st == 1:
+            chars.append(" ")
+        elif c < 0:
+            chars.append("X" if st == 3 else "x")
+        elif k in down:
+            chars.append("+")
+        else:
+            chars.append((_MAP_GLYPH_EXACT if st == 3 else _MAP_GLYPH_PRED)[c])
+    return ["".join(chars[j * nx : (j + 1) * nx]) for j in range(ny)]
+
+
+def _map_best(body: JsonDict, n: int) -> list[JsonDict]:
+    """The first ``n`` cells in the engine's order (exact first, then the predicted key, then distance to the
+    part, y, x), HARD-up cells left out."""
+    from copperlint.core.units import nm_to_mm
+
+    nx, p = int(body["nx"]), int(body["pitch_nm"])
+    pose, origin = body["pose"], body["origin"]
+    cx, cy = origin[0] + pose["x"], origin[1] + pose["y"]
+    ci, cj = (2 * cx + p) // (2 * p), (2 * cy + p) // (2 * p)
+    why = {int(e["cell"]): e["why"] for e in body["exact"]}
+    ranked: list[tuple[Any, ...]] = []
+    for k, st in enumerate(body["state"]):
+        if st < 2 or body["colour"][k] < 0:
+            continue
+        i, j = k % nx, k // nx
+        d2 = (body["i0"] + i - ci) ** 2 + (body["j0"] + j - cj) ** 2
+        key = (st != 3, body["dc"][k], body["dm"][k], body["ds"][k], body["dh"][k], d2, j, i)
+        ranked.append((key, k))
+    ranked.sort()
+    out: list[JsonDict] = []
+    for _key, k in ranked[:n]:
+        i, j = k % nx, k // nx
+        row: JsonDict = {
+            "x_mm": nm_to_mm((body["i0"] + i) * p),
+            "y_mm": nm_to_mm((body["j0"] + j) * p),
+            "d_hard": body["dc"][k],
+            "d_hard_mm": nm_to_mm(body["dm"][k]),
+            "d_soft": round(body["ds"][k] / 1_000_000, 6),
+            "exact": body["state"][k] == 3,
+        }
+        if k in why and why[k]:
+            row["why"] = [[r, round(v / 1_000_000, 6)] for r, v in why[k]]
+        out.append(row)
+    return out
+
+
+def t_get_placement_map(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    from copperlint.core.units import mdeg_to_deg, nm_to_mm
+
+    s = _session(env, ms, args)
+    req: JsonDict = {
+        "ref": args["ref"],
+        "pitch_nm": round(float(args.get("pitch_mm", 0.5)) * 1_000_000),
+        "radius_nm": int(args.get("radius_mm", 8)) * 1_000_000,
+        "exact_cells": int(args.get("exact_cells", 8)),
+        "max_cells": _MAP_CELLS_MCP,
+    }
+    if args.get("rot_deg") is not None:
+        req["rot_mdeg"] = int(args["rot_deg"]) * 1000
+    body = s.placement_map(req, ms.actor)
+    p, ox, oy = int(body["pitch_nm"]), body["origin"][0], body["origin"][1]
+    pose = body["pose"]
+    nx = int(body["nx"])
+    state = body["state"]
+    hard = sum(1 for k, st in enumerate(state) if st >= 2 and body["colour"][k] < 0)
+    out: JsonDict = {
+        "session": s.sid,
+        "state_hash": body["state_hash"],
+        "ref": body["ref"],
+        "pose": {
+            "x_mm": nm_to_mm(pose["x"] + ox),
+            "y_mm": nm_to_mm(pose["y"] + oy),
+            "rot_deg": mdeg_to_deg(pose["rot"]),
+            "side": "bottom" if pose["side"] else "top",
+        },
+        "pitch_mm": nm_to_mm(p),
+        "first_mm": [nm_to_mm(body["i0"] * p), nm_to_mm(body["j0"] * p)],
+        "nx": nx,
+        "ny": int(body["ny"]),
+        "here": None if body["here"] is None else [body["here"] % nx, body["here"] // nx],
+        "rows": _map_rows(body),
+        "clip_soft": round(body["clip"] / 1_000_000, 6),
+        "counts": {
+            "exact": state.count(3),
+            "predicted": state.count(2),
+            "hard": hard,
+            "none": state.count(0),
+            "off": state.count(1),
+        },
+        "not_repriced": body["not_repriced"],
+    }
+    if body["pitch_raised_from"] is not None:
+        out["pitch_raised_from_mm"] = nm_to_mm(body["pitch_raised_from"])
+    if body.get("held"):
+        out["held"] = True
+    out["best"] = _map_best(body, int(args.get("best", 5)))
+    # over budget: drop the reasons, then the last best cells; never the rows
+    trimmed: list[str] = []
+    if size(out) > BUDGET:
+        for b in out["best"]:
+            b.pop("why", None)
+        trimmed.append("why")
+        out["trimmed"] = trimmed
+    while size(out) > BUDGET and len(out["best"]) > 1:
+        out["best"].pop()
+        if "best" not in trimmed:
+            trimmed.append("best")
+    return out
+
+
 def t_get_pins(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     ref_arg, net_arg = args.get("ref"), args.get("net")
@@ -2666,6 +2794,7 @@ HANDLERS: dict[str, Handler] = {  # by operation (``schemas.operation``): a merg
     "propose_intent": t_propose_intent,
     "get_assembly": t_get_assembly,
     "get_pins": t_get_pins,
+    "get_placement_map": t_get_placement_map,
     "get_board_digest": t_get_board_digest,
     "get_project_docs": t_get_project_docs,
     "get_netgraph": t_get_netgraph,

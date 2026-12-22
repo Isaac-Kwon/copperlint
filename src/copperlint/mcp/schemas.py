@@ -724,6 +724,33 @@ TOOLS: tuple[ToolDef, ...] = (
         ),
     ),
     ToolDef(
+        "get_placement_map",
+        "Read only: how the lint key changes if one part's origin moves to each grid point near it. rows: "
+        "one char per cell. Pick a cell, then apply_actions (preview first). Locked parts: no map.",
+        _in(
+            {
+                "ref": ref("ref"),
+                "rot_deg": {"enum": [0, 90, 180, 270]},
+                "pitch_mm": {"enum": [0.25, 0.5, 1, 2], "default": 0.5},
+                "radius_mm": {"type": "integer", "minimum": 1, "maximum": 25, "default": 8},
+                "exact_cells": {"type": "integer", "minimum": 0, "maximum": 16, "default": 8},
+                "best": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5},
+            },
+            ["ref"],
+        ),
+        _out(
+            {
+                "state_hash": ref("hash"),
+                "ref": _S,
+                "rows": arr(_S),
+                "best": arr({"type": "object"}),
+                "counts": {"type": "object"},
+            },
+            ["state_hash", "ref", "rows", "best", "counts"],
+        ),
+        idempotent=True,
+    ),
+    ToolDef(
         "get_facts",
         "Derived facts, paged, compact rows (refs). kinds: components, nets, sheets (name, file, id), "
         "decap_candidates, decap_serves (by the current placement; on an unplaced board use get_assembly "
@@ -1588,6 +1615,7 @@ STAGE_PROFILES: Final[dict[str, tuple[str, ...]]] = {
         "get_components",
         "get_pins",
         "get_facts",
+        "get_placement_map",
         "apply_actions",
         "apply_fix",
         "transaction",

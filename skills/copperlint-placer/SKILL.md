@@ -43,6 +43,8 @@ invent requirements: you move parts until the report is better, in small undoabl
 4. **Preview.** Pass a fix entry (or a `group_fixes` entry) unchanged to `apply_actions {actions, dry_run: true}`;
    a dry run changes nothing. Fix entries marked `executable: false` are not actions. Read `delta`, `improves`, `would_raise_hard`, `legalise_failed_refs`
    and the `violations.new` list: a step that fixes one finding and creates three is not progress.
+   Before a manual move, `get_placement_map {ref}` shows how the key changes for each grid point near that part (read only;
+   a cell is only an input: preview it as a move; copper is not re-priced, see `not_repriced`; locked parts have no map).
 5. **Apply.** `apply_actions {actions, expected_state_hash}` with the hash from your last read. On
    `stale_state` re-read; do not retry with the new hash blindly. `applied: false` means nothing changed.
    Parts that belong together (a crystal and its load caps, one IC's decaps) go in one call.
