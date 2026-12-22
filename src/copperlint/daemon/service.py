@@ -262,7 +262,8 @@ class BoardSessionService(Protocol):
     ) -> JsonDict: ...
     def placement_map(self, args: Mapping[str, Any], actor: str) -> JsonDict:
         """The colour map of one part (read only); keys: ref | id, rot_mdeg, pitch_nm, radius_nm, centre_nm,
-        exact_cells, max_cells, cluster + actions (a hand draft), expected_state_hash."""
+        exact_cells, predict_cells, max_cells, cluster + actions (a hand draft), expected_state_hash. A window
+        request for more than the default cell count answers {job, status}: poll ``job`` for the map."""
         ...
 
     def variants_run(self, args: Mapping[str, Any], actor: str) -> JsonDict: ...

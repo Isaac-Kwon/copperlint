@@ -24,7 +24,13 @@ const M = {
   note: "",
   svg: null,
   bar: null,
+  job: "", // the running large-map job id
+  progress: "",
 };
+
+const FULL_CELLS = 4225; // the whole 65 x 65 grid: the daemon runs a request this big as a job
+const POLL_MS = 1000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const svgEl = (tag, attrs = {}) => {
   const n = document.createElementNS(NS, tag);
@@ -48,9 +54,26 @@ export function clearMap() {
 export const mapShown = () => !!M.view;
 
 /** One request: {view} on success, {unavailable: true} for a daemon without the route (404, 501), else {error, text}. */
-export async function fetchMap(api, sid, body) {
+export async function fetchMap(api, sid, body, { onJob = null, onProgress = null, stop = null } = {}) {
   try {
-    const doc = await api.placementMap(sid, body);
+    let doc = await api.placementMap(sid, body);
+    if (doc && typeof doc.job === "string" && !mapValid(doc)) {
+      // a large map: the daemon runs it as a job; poll it until it ends
+      const id = doc.job;
+      onJob?.(id);
+      for (;;) {
+        await sleep(POLL_MS);
+        if (stop?.()) return { cancelled: true, text: "" };
+        const j = await api.job(sid, id);
+        if (j.status === "done") {
+          doc = j.result;
+          break;
+        }
+        if (j.status === "cancelled") return { cancelled: true, text: "" };
+        if (j.status === "failed") throw Object.assign(new Error("map job failed"), { code: j.error?.code, status: 500 });
+        onProgress?.(j.progress ?? null);
+      }
+    }
     if (!mapValid(doc)) throw Object.assign(new Error("bad map"), { status: 502 });
     return { view: doc };
   } catch (e) {
@@ -66,15 +89,45 @@ export async function requestMap(ref, body = {}) {
   if (!d || !sid || !ref || M.busy) return;
   M.busy = true;
   M.note = "";
+  M.progress = "";
   d.redraw();
-  const r = await fetchMap(d.api(), sid, { ref, ...body });
-  M.view = r.view ?? null;
-  M.ref = r.view ? ref : "";
-  M.unavailable = !!r.unavailable;
-  M.note = r.text ?? "";
-  if (r.error) d.toast?.(M.note, true);
+  const mine = {};
+  const r = await fetchMap(d.api(), sid, { ref, ...body }, {
+    onJob: (id) => {
+      M.job = id;
+      mine.id = id;
+    },
+    onProgress: (p) => {
+      M.progress = p ? t("map.progress", "Working out {cells} cells, {s} s so far", { cells: p.cells ?? "", s: p.elapsed_s ?? 0 }) : "";
+      d.redraw();
+    },
+    stop: () => M.job !== mine.id, // cancelled, or another request took over
+  });
+  if (!r.cancelled || M.job === mine.id || !mine.id) {
+    M.view = r.view ?? null;
+    M.ref = r.view ? ref : "";
+    M.unavailable = !!r.unavailable;
+    M.note = r.text ?? "";
+    if (r.error) d.toast?.(M.note, true);
+  }
+  if (M.job === mine.id) M.job = "";
+  M.progress = "";
   M.busy = false;
   d.redraw();
+}
+
+/** Stop a running large-map job: the daemon drops its answer and the polling loop ends. */
+export async function cancelMapJob() {
+  const d = M.deps;
+  const id = M.job;
+  if (!d || !id) return;
+  M.job = "";
+  M.note = t("map.cancelled", "Map cancelled.");
+  try {
+    await d.api().cancelJob(d.sid(), id);
+  } catch {
+    /* the job may have ended already */
+  }
 }
 
 function ensureLayer() {
@@ -177,6 +230,13 @@ export function renderMapBar(partRef) {
   }
   clear(bar);
   const v = M.view;
+  if (M.busy && M.job) {
+    bar.hidden = false;
+    const stop = el("button", { type: "button", class: "pm-go", text: t("map.cancel", "Cancel") });
+    stop.addEventListener("click", cancelMapJob);
+    bar.append(stop, el("span", { class: "muted", text: M.progress || t("map.working", "Working out the full map...") }));
+    return;
+  }
   if (v && partRef !== M.ref) clearMap();
   bar.hidden = !partRef && !M.view;
   if (bar.hidden || M.unavailable) {
@@ -193,6 +253,12 @@ export function renderMapBar(partRef) {
     } else requestMap(partRef);
   });
   bar.append(go);
+  if (!M.view && partRef) {
+    const full = el("button", { type: "button", class: "pm-go", text: t("map.full", "Full map"), title: t("map.full.title", "Prices every cell of the grid. It runs in the background and can take about half a minute; Cancel stops it.") });
+    full.disabled = M.busy;
+    full.addEventListener("click", () => requestMap(partRef, { predict_cells: FULL_CELLS }));
+    bar.append(full);
+  }
   if (M.note) bar.append(el("span", { class: "muted", text: M.note }));
   if (!M.view) return;
   bar.append(legend(M.view, stale));

@@ -73,7 +73,7 @@ from copperlint.core.model import (
 from copperlint.core.units import mdeg_to_deg, mm_to_nm, nm_to_mm
 from copperlint.daemon import kicad_link
 from copperlint.daemon.errors import ServiceError
-from copperlint.daemon.jobs import JobRegistry
+from copperlint.daemon.jobs import Job, JobRegistry
 from copperlint.daemon.service import PlannerInputs
 from copperlint.daemon.views import (
     delta_view,
@@ -365,6 +365,7 @@ class BoardSession:
             None  # the last map answer, by placement hash + request
         )
         self._map_ev: tuple[str, Evaluator] | None = None  # the colour map's evaluator, by placement hash
+        self._map_job: tuple[str, Job] | None = None  # the running large-map job, by request key
         self._last_lint_s = 0.0
         self.stats: dict[str, int] = {
             "lints": 0,
@@ -3425,9 +3426,13 @@ class BoardSession:
             raise ServiceError(
                 "forbidden", f"{job} was started by a person; only the person can stop it", http_status=403
             )
+        if found.kind == "map":
+            self._cancel_map_job(found)
+            return found.view()
         if found.kind not in ("place", "assembly"):
             raise ServiceError(
-                "invalid_arguments", f"{job} is not a placer or assembly job; only those can be cancelled"
+                "invalid_arguments",
+                f"{job} is not a placer, assembly or map job; only those can be cancelled",
             )
         if found.status in ("queued", "running"):
             found.cancel.set()
@@ -3843,11 +3848,99 @@ class BoardSession:
             self._map_ev = (h, ev)
         return self._map_ev[1]
 
+    def _map_job_start(
+        self,
+        key: str,
+        placement: Placement,
+        req: MapRequest,
+        state_hash: str,
+        box: tuple[int, int, int, int] | None,
+        extra: JsonDict,
+    ) -> JsonDict:
+        """Worker thread: start the background job for a large colour map and answer with its id. The job
+        builds its own evaluator, so the worker (and the small synchronous maps) keep running. A running job
+        for the same request is reused; a running job for another one is cancelled."""
+        assert self._read is not None and self._ruleset is not None
+        running = self._map_job
+        if running is not None and running[1].status in ("queued", "running"):
+            if running[0] == key:
+                return {"session": self.sid, "job": running[1].id, "status": running[1].status}
+            self._cancel_map_job(running[1])
+        job = self._jobs.new("map", self.sid, actor="human:ui", cells=int(req.predict_cells or 0))
+        started = time.monotonic()
+        job.progress = lambda: {
+            "cells": int(req.predict_cells or 0),
+            "elapsed_s": int(time.monotonic() - started),
+        }
+        self._jobs.update(job, "running")
+        self._map_job = (key, job)
+        self._emit("job", job=job.id, kind="map", status="running")
+        threading.Thread(
+            target=self._map_job_run,
+            args=(
+                job,
+                key,
+                req,
+                state_hash,
+                box,
+                extra,
+                (
+                    self._read.static,
+                    placement,
+                    self._read.routing,
+                    self._lint_intent,
+                    self._fab_doc,
+                    self._ruleset,
+                    self._facts,
+                ),
+            ),
+            daemon=True,
+            name=f"copperlint-map-{job.id}",
+        ).start()
+        return {"session": self.sid, "job": job.id, "status": "running"}
+
+    def _cancel_map_job(self, job: Job) -> None:
+        """Mark a map job cancelled at once. The engine cannot be interrupted, so its thread runs on and its
+        answer is dropped."""
+        job.cancel.set()
+        if job.status in ("queued", "running"):
+            self._jobs.update(job, "cancelled", result={"cancelled": True})
+            self._emit("job", job=job.id, kind="map", status="cancelled")
+
+    def _map_job_run(
+        self,
+        job: Job,
+        key: str,
+        req: MapRequest,
+        state_hash: str,
+        box: tuple[int, int, int, int] | None,
+        extra: JsonDict,
+        inputs: tuple[Any, ...],
+    ) -> None:
+        try:
+            with LINT_LOCK:
+                ev = map_evaluator(*inputs)
+            pm = placement_map(ev, req, state_hash=state_hash, outline_box=box, locked=False)
+            out: JsonDict = {"session": self.sid, **pm.body(), **extra}
+            if not job.cancel.is_set():
+                self._map_cache = (key, out)
+                self._jobs.update(job, "done", result=out)
+        except ValueError as exc:
+            if not job.cancel.is_set():
+                self._jobs.update(job, "failed", error={"code": "invalid_arguments", "message": str(exc)})
+        except Exception as exc:  # noqa: BLE001 - the job must end
+            _log.exception("colour map job failed in session %s", self.sid)
+            if not job.cancel.is_set():
+                self._jobs.update(job, "failed", error={"code": "internal", "message": str(exc)})
+        finally:
+            self._emit("job", job=job.id, kind="map", status=self._jobs.get(job.id).status)
+
     def placement_map(self, args: Mapping[str, Any], actor: str) -> JsonDict:
         """Where one part could go: the colour map of the lint-key change for each grid point around it.
         Read only. With ``cluster`` and ``actions`` (a person's hand draft) the map is for the board with the
-        draft applied (previewed, never legalised); without them, for the board now. Synchronous, with the
-        cell caps of the engine."""
+        draft applied (previewed, never legalised); without them, for the board now. Synchronous up to the
+        default cell count; a window request for more answers ``{job, status}`` and runs as a ``map`` job
+        whose result is the map."""
         self._require_board()
         cid, actions = args.get("cluster"), args.get("actions")
         if (cid is None) != (actions is None):
@@ -3930,15 +4023,18 @@ class BoardSession:
                 key = f"{self._state_hash(placement)}|{draft_hash}|{held}|{req!r}"
                 if self._map_cache is not None and self._map_cache[0] == key:
                     return {**self._map_cache[1], "session": self.sid}
+                extra: JsonDict = {}
+                if draft_hash is not None:
+                    extra["draft_hash"] = draft_hash
+                if held:
+                    extra["held"] = True
+                if predict > _MAP_PREDICT_CELLS:  # a large window map is a job (about 30 s cold at full size)
+                    return self._map_job_start(key, placement, req, state_hash, box, extra)
                 ev = self._map_evaluator_for(placement)
                 pm = placement_map(ev, req, state_hash=state_hash, outline_box=box, locked=False)
             except ValueError as exc:
                 raise ServiceError("invalid_arguments", str(exc)) from exc
-            out: JsonDict = {"session": self.sid, **pm.body()}
-            if draft_hash is not None:
-                out["draft_hash"] = draft_hash
-            if held:
-                out["held"] = True
+            out: JsonDict = {"session": self.sid, **pm.body(), **extra}
             self._map_cache = (key, out)
             return out
 
