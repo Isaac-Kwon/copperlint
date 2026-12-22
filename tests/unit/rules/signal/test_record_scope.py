@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from mixed_support import entry
-from routed_board_builder import BoardSpec, PadSpec, PartSpec, rect, trk, zone
+from routed_board_builder import BoardSpec, PadSpec, PartSpec, rect, trk, via, zone
 from soft_board_builder import simple_facts
 
 import copperlint.rules.builtin  # noqa: F401
@@ -43,6 +43,47 @@ def board() -> BoardSpec:
     )
 
 
+def dive_board() -> BoardSpec:
+    """F.Cu to B.Cu through one via, GND under F.Cu and +3V3 over B.Cu, no return via."""
+    full = rect(-5, -10, 25, 10)
+    return BoardSpec(
+        parts=[
+            PartSpec("R1", [PadSpec("1", (0, 0), NET, layers=("F.Cu",))], at=(0, 0)),
+            PartSpec("R2", [PadSpec("1", (0, 0), NET, layers=("B.Cu",))], at=(20, 0)),
+        ],
+        tracks=[trk(0, 0, 10, 0, net=NET, layer="F.Cu"), trk(10, 0, 20, 0, net=NET, layer="B.Cu")],
+        vias=[via(10, 0, NET)],
+        zones=[zone("In1.Cu", "GND", full), zone("In2.Cu", "+3V3", full)],
+        copper=FOUR,
+        outline=full,
+    )
+
+
+def bare_run_board() -> BoardSpec:
+    """A 20 mm F.Cu run on a four-layer board with no plane and no routed copper beside it."""
+    return BoardSpec(
+        parts=[
+            PartSpec("R1", [PadSpec("1", (0, 0), NET, layers=("F.Cu",))], at=(0, 0)),
+            PartSpec("R2", [PadSpec("1", (0, 0), NET, layers=("F.Cu",))], at=(20, 0)),
+        ],
+        tracks=[trk(0, 0, 20, 0, net=NET, layer="F.Cu")],
+        copper=FOUR,
+        outline=rect(-5, -10, 25, 10),
+    )
+
+
+def stub_board() -> BoardSpec:
+    """A 20 mm run with a 4 mm dead-end branch halfway."""
+    return BoardSpec(
+        parts=[
+            PartSpec("R1", [PadSpec("1", (0, 0), NET, layers=("F.Cu",))], at=(0, 0)),
+            PartSpec("R2", [PadSpec("1", (0, 0), NET, layers=("F.Cu",))], at=(20, 0)),
+        ],
+        tracks=[trk(0, 0, 20, 0, net=NET, layer="F.Cu"), trk(10, 0, 10, 4, net=NET, layer="F.Cu")],
+        outline=rect(-5, -10, 25, 10),
+    )
+
+
 def record(edge_ps: int = 1500, role: str = "aggressor", net: str = NET) -> dict[str, Any]:
     return {
         "net_signals": [
@@ -51,8 +92,13 @@ def record(edge_ps: int = 1500, role: str = "aggressor", net: str = NET) -> dict
     }
 
 
-def run(rule: Rule, intent: Mapping[str, Any], params: Mapping[str, Any] | None = None) -> list[Violation]:
-    static, pl, routing = board().build()
+def run(
+    rule: Rule,
+    intent: Mapping[str, Any],
+    params: Mapping[str, Any] | None = None,
+    spec: BoardSpec | None = None,
+) -> list[Violation]:
+    static, pl, routing = (spec or board()).build()
     ctx = RuleContext(rule.id, 1.0, {}, facts=simple_facts(static), params=dict(params or {}))
     return rule.violations(static, pl, routing, intent, ctx)
 
@@ -79,6 +125,34 @@ def test_hs_bend_judges_right_angles_on_a_recorded_net() -> None:
     assert run(HsBend(), {}) == []
     assert [v.extra["kind"] for v in run(HsBend(), record())] == ["right"] * 3
     assert run(HsBend(), record(20000)) == []
+
+
+def proposed() -> dict[str, Any]:
+    rec = record()
+    rec["net_signals"][0]["status"] = "proposed"
+    return rec
+
+
+def check_record_cases(rule: Rule, spec: BoardSpec, kind: str) -> None:
+    """No finding without a record, for a slow or victim record, a proposed entry or a lowered bound."""
+    assert run(rule, {}, spec=spec) == []
+    assert [v.extra["kind"] for v in run(rule, record(1500), spec=spec)] == [kind]
+    assert run(rule, record(20000), spec=spec) == []
+    assert run(rule, record(role="victim"), spec=spec) == []
+    assert run(rule, proposed(), spec=spec) == []
+    assert run(rule, record(1500), {"scope_max_rise_ps": 1000}, spec=spec) == []
+
+
+def test_ret_via_judges_a_recorded_net_that_changes_layer() -> None:
+    check_record_cases(RetVia(), dive_board(), "ref_net_change")
+
+
+def test_stack_ref_judges_a_recorded_net_without_a_reference() -> None:
+    check_record_cases(StackRef(), bare_run_board(), "no_reference")
+
+
+def test_stub_judges_a_recorded_net_with_a_dead_end() -> None:
+    check_record_cases(Stub(), stub_board(), "dead_end")
 
 
 def test_every_rule_with_the_scope_has_the_param_and_version_two() -> None:
