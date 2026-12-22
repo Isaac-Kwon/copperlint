@@ -192,7 +192,11 @@ def _fanout_nets(
             continue
         here = sorted((z for z in zones if z.layer == row.layer), key=lambda z: z.name)
         cut = tuple(_ring(a.outline) for a in sorted(areas, key=lambda a: a.name) if row.layer in a.layers)
+        own_zone: Zone | None = None
         if row.source == BOARD_ZONE:
+            mine = [z for z in user if z.net == n.name and not z.teardrop and row.layer in z.layers]
+            if len(mine) == 1:  # one zone of its own on the layer: the via stays inside its copper
+                own_zone = mine[0]
             # the user's zones of other nets on the plane layer: a via there would lose its copper to them
             cut += tuple(
                 _ring(tuple((int(x), int(y)) for x, y in z.outline.pts.tolist()))
@@ -203,8 +207,20 @@ def _fanout_nets(
             continue  # no zone of its own on the plane: its pads are held, not fanned out
         if n.name == row.net:
             others = tuple(_ring(z.outline) for z in here if z.net != row.net)
+            region = (
+                _ring(tuple((int(x), int(y)) for x, y in own_zone.outline.pts.tolist())) if own_zone else None
+            )
             out.append(
-                FanoutNet(n.name, model.layer_index[row.layer], n.width, n.via, n.drill, exclude=others + cut)
+                FanoutNet(
+                    n.name,
+                    model.layer_index[row.layer],
+                    n.width,
+                    n.via,
+                    n.drill,
+                    region=region,
+                    region_id=own_zone.name if own_zone else "",
+                    exclude=others + cut,
+                )
             )
             continue
         zone = next((z for z in here if z.net == n.name), None)
@@ -349,9 +365,11 @@ def _prepare(
     held: set[PadRef] = set()
     for name, row in sorted(_zoneless(plan, zones).items()):
         notes.append(f"net {name}: no zone on plane {row.layer}, so its pads are left open")
-        for r in model.net_pads(name):
+        for k, r in enumerate(model.net_pads(name)):
             fp = static.footprints[r.fp]
             held.add(r)
+            if k == 0:
+                continue  # n pads are n - 1 connections: the first pad is the one the rest are joined to
             late.setdefault(name, []).append(
                 Unrouted(name, "", f"{fp.ref}.{fp.pads[r.pad].number}", f"no zone on plane {row.layer}")
             )

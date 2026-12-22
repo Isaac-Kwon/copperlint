@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://isaac-kwon.github.io/copperlint/schemas/route@0.json",
   "title": "copperlint routing result",
-  "description": "Result of one `copperlint route` run. Version @0 may change until the contracts freeze at @1. Split like the report: `envelope` (time, wall clock, tool, whether a native kernel ran, body hash; never compared) and `body` (byte-identical for the same inputs, except `drc.kicad_version`, which follows the installed KiCad). Lengths in mm.",
+  "description": "Result of one `copperlint route` run. Version @0 may change until the contracts freeze at @1. Split like the report: `envelope` (time, wall clock, tool, whether a native kernel ran, body hash; never compared) and `body` (byte-identical for the same inputs, except `drc.kicad_version` and `refill.kicad_version`, which follow the installed KiCad). Lengths in mm.",
   "type": "object",
   "required": ["schema", "envelope", "body"],
   "additionalProperties": false,
@@ -33,6 +33,14 @@
         "input_hash": {"$ref": "#/$defs/hash"},
         "intent_hash": {"$ref": "#/$defs/hash"},
         "fab": {"type": "string"},
+        "fab_hash": {"$ref": "#/$defs/hash"},
+        "project_hash": {"$ref": "#/$defs/hash", "description": "Hash of the whole minimal project file (net classes, vias, design rules) that was used."},
+        "refill": {
+          "type": "object",
+          "required": ["kicad_version"],
+          "additionalProperties": false,
+          "properties": {"kicad_version": {"type": "string"}}
+        },
         "seed": {"type": "integer"},
         "kernel_version": {"type": "integer", "minimum": 0},
         "reproducible": {"type": "boolean"},

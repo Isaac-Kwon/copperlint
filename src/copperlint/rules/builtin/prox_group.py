@@ -5,6 +5,10 @@ courtyards with the area the members need (the sum of their courtyard areas, the
 whose hull is more than ``max_spread_ratio`` times its baseline is one finding; the cost is the relative
 excess. Sides are ignored. A part without a courtyard counts as the box around its pads.
 
+Below the limit the solver still sees a gradient (``shaping``, never reported): ``epsilon * min(hull,
+limit) / limit`` per group, so a smaller ``max_spread_ratio`` pulls a group tighter and a larger one lets it
+spread. Without it the cost is 0 under the limit and the limit has no effect on the placer.
+
 Placement-stage and exact: a move only changes the groups that contain a moved part.
 """
 
@@ -29,6 +33,7 @@ from copperlint.rules.base import (
     Tier,
     Violation,
 )
+from copperlint.rules.builtin import _prox as px
 from copperlint.rules.builtin._extent import cover, cover_area, hull_area, hull_points
 from copperlint.rules.builtin._intent import approved, as_map
 from copperlint.rules.builtin._prox import as_list
@@ -74,6 +79,7 @@ class _Group:
 class _Val:
     hull: int
     cost: float
+    shaping: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -126,7 +132,11 @@ def _groups(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext, re
 def _value(fps: Sequence[Footprint], g: _Group, pose: Callable[[int], Pose]) -> _Val:
     polys = [p for r in g.rows for p in cover(fps[r], pose(r))]
     hull = hull_area(polys)
-    return _Val(hull, (hull - g.limit) / g.limit if hull > g.limit else 0.0)
+    return _Val(
+        hull,
+        (hull - g.limit) / g.limit if hull > g.limit else 0.0,
+        px.shaping_term(hull, g.limit, px.EPSILON),
+    )
 
 
 class ProxGroup:
@@ -248,6 +258,16 @@ class ProxGroup:
         old = math.fsum(state.values[i].cost for i in after)
         new = math.fsum(v.cost for v in after.values())
         return Delta(0, 0, state.weight * (new - old))
+
+    def shaping(self, state: RuleState, move: Move) -> float:
+        """Change of the weighted below-limit gradient (solver only, never reported)."""
+        assert isinstance(state, _State)
+        after = self._after(state, move)
+        return state.weight * math.fsum(v.shaping - state.values[i].shaping for i, v in after.items())
+
+    def shaping_total(self, state: RuleState) -> float:
+        assert isinstance(state, _State)
+        return state.weight * math.fsum(v.shaping for v in state.values)
 
     def apply(self, state: RuleState, move: Move) -> RuleState:
         assert isinstance(state, _State)
