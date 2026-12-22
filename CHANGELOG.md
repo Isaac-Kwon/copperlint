@@ -4,6 +4,15 @@ User-facing changes per release.
 
 ## Unreleased
 
+### Variant copies, stage memo and four-layer planes
+
+- Assembly: a copied cluster layout turns and mirrors as one rigid body, and a parent group waits for a waiting child group before it is placed.
+- Replacing a block that has children keeps the root body consistent, and restaging a first-run cluster no longer freezes the floor.
+- Stage results can be remembered, and the floor order, rotations, nearest site and region choices are hooks a strategy can set.
+- Routing preview for placement variants: a coarse route score, a congestion tile grid and an optional full route of a scratch copy. It is shown only and never applied to the board.
+- Four-layer boards: `copperlint route` routes ground and power on the inner planes. Each SMD pad of a plane net gets a short stub and a via through the plane. The route result lists the planes and the fanout via counts, and intent routing entries accept `planes` and `fanout_max_mm`. Two-layer results are unchanged.
+- The router bench has a `synthetic4` set of generated four-layer boards.
+
 ### Placement variants, inner planes and routing
 
 - Placement variants: the planner can run several candidate layouts, rank them and keep the chosen ones in a variants file (new schema, with an example).
