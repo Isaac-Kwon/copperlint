@@ -17,13 +17,14 @@ import numpy as np
 from copperlint.copper import CopperModel, Ring
 from copperlint.copper.kernels import idist
 from copperlint.copper.values import PadRef
-from copperlint.core.model import BoardStatic, Placement, Polygon, Routing, Track, Via
+from copperlint.core.model import BoardStatic, Placement, Polygon, Routing, Track, Via, Zone
 from copperlint.rules.base import RuleContext
 from copperlint.rules.builtin.via_in_pad import PARAMS as VIA_IN_PAD_PARAMS
 from copperlint.rules.builtin.via_in_pad import allowed_via_in_pad, exposed_pads
 from copperlint.rules.params import part_key, pin_key, with_overrides
 from copperlint.solver.pour import (
     DEFAULT_SPLIT_GAP_NM,
+    POUR_PREFIX,
     PourSettings,
     PourZone,
     SplitArea,
@@ -89,8 +90,8 @@ class RouteResult:
     fanout_ids: frozenset[str] = frozenset()
     """Uuids of the fanout vias and their stubs (also in ``vias`` and ``tracks``)."""
     fanout_misses: tuple[FanoutMiss, ...] = ()
-    fanout_pads: frozenset[tuple[str, str]] = frozenset()
-    """``(REF.number, part key)`` of the pads that got a fanout via."""
+    fanout_pads: Mapping[tuple[str, str], str] = field(default_factory=lambda: {})
+    """``(REF.number, part key)`` -> uuid of the via, for the pads that got a fanout via."""
 
 
 def _allow_in_pads(
@@ -181,6 +182,7 @@ def _fanout_nets(
     plan: RoutingPlan,
     zones: Sequence[PourZone],
     areas: Sequence[SplitArea],
+    user: Sequence[Zone] = (),
 ) -> list[FanoutNet]:
     """One entry per plane net: its plane layer, and the regions its vias must stay in or out of."""
     out: list[FanoutNet] = []
@@ -190,6 +192,15 @@ def _fanout_nets(
             continue
         here = sorted((z for z in zones if z.layer == row.layer), key=lambda z: z.name)
         cut = tuple(_ring(a.outline) for a in sorted(areas, key=lambda a: a.name) if row.layer in a.layers)
+        if row.source == BOARD_ZONE:
+            # the user's zones of other nets on the plane layer: a via there would lose its copper to them
+            cut += tuple(
+                _ring(tuple((int(x), int(y)) for x, y in z.outline.pts.tolist()))
+                for z in user
+                if z.net is not None and z.net != n.name and not z.teardrop and row.layer in z.layers
+            )
+        elif not any(z.net == n.name for z in here):
+            continue  # no zone of its own on the plane: its pads are held, not fanned out
         if n.name == row.net:
             others = tuple(_ring(z.outline) for z in here if z.net != row.net)
             out.append(
@@ -199,7 +210,9 @@ def _fanout_nets(
         zone = next((z for z in here if z.net == n.name), None)
         if zone is None:
             continue
-        pid = zone.name.rsplit(":", 1)[-1] if zone.name.count(":") >= 3 else ""
+        pid = (
+            zone.name.removeprefix(f"{POUR_PREFIX}{n.name}:{row.layer}:") if zone.name.count(":") > 3 else ""
+        )
         out.append(
             FanoutNet(
                 n.name,
@@ -213,6 +226,17 @@ def _fanout_nets(
                 exclude=cut,
             )
         )
+    return out
+
+
+def _zoneless(plan: RoutingPlan, zones: Sequence[PourZone]) -> dict[str, PlaneRow]:
+    """Plane nets whose plane got no zone of their own (``plan_planes`` dropped them): they are not poured."""
+    out: dict[str, PlaneRow] = {}
+    for n in plan.nets:
+        row = _plane_net(plan, n)
+        if row is not None and row.source != BOARD_ZONE:
+            if not any(z.net == n.name and z.layer == row.layer for z in zones):
+                out[n.name] = row
     return out
 
 
@@ -288,9 +312,10 @@ def _prepare(
     obs = Obstacles(static, placement, routing, model, rules)
     plan = make_plan(static, placement, routing, intent, fab, facts, rules, model, options)
     notes = list(plan.notes)
-    if plan.planes:
-        # the planes are refilled in the copy, so the fill the file holds is not an obstacle
-        bare = _without_plane_fill(routing, frozenset(plan.planes.layers))
+    live = frozenset(r.layer for r in _live_rows(plan))
+    if live:
+        # the planes a net rides are refilled in the copy, so the fill the file holds is not an obstacle
+        bare = _without_plane_fill(routing, live)
         if bare is not routing:
             routing = bare
             model = CopperModel(static, placement, routing)
@@ -322,7 +347,15 @@ def _prepare(
     fan: FanoutResult | None = None
     late: dict[str, list[Unrouted]] = {}
     held: set[PadRef] = set()
-    fan_nets = _fanout_nets(model, plan, zones, areas) if pour_nets else []
+    for name, row in sorted(_zoneless(plan, zones).items()):
+        notes.append(f"net {name}: no zone on plane {row.layer}, so its pads are left open")
+        for r in model.net_pads(name):
+            fp = static.footprints[r.fp]
+            held.add(r)
+            late.setdefault(name, []).append(
+                Unrouted(name, "", f"{fp.ref}.{fp.pads[r.pad].number}", f"no zone on plane {row.layer}")
+            )
+    fan_nets = _fanout_nets(model, plan, zones, areas, routing.zones) if pour_nets else []
     if fan_nets:
         limit = plan.fanout_max or MAX_NM
         fan = fanout(static, placement, obs, fan_nets, via_in_pad=allow, max_nm=limit, origin=static.origin)
@@ -417,6 +450,7 @@ def count_unrouted(
     open_ = 0
     for pins, conns in pre.session.run(range(len(pre.works)), 0):
         open_ += len(pins.missing) + sum(c.status != maze.ROUTED for c in conns)
+    open_ += sum(len(v) for v in pre.late.values())
     return open_, total, pre.session.expansions
 
 
@@ -489,14 +523,18 @@ def route_board(
         _live_rows(plan),
         frozenset(i.uuid for i in (*fan.tracks, *fan.vias) if i.uuid) if fan else frozenset(),
         fan.misses if fan else (),
-        frozenset(
-            (
-                f"{static.footprints[r.fp].ref}.{static.footprints[r.fp].pads[r.pad].number}",
-                static.footprints[r.fp].key,
-            )
-            for r in (fan.pads if fan else ())
-        ),
+        _fanout_pads(static, fan),
     )
+
+
+def _fanout_pads(static: BoardStatic, fan: FanoutResult | None) -> dict[tuple[str, str], str]:
+    out: dict[tuple[str, str], str] = {}
+    if fan is None:
+        return out
+    for ref, uuid in fan.via_of.items():
+        fp = static.footprints[ref.fp]
+        out[(f"{fp.ref}.{fp.pads[ref.pad].number}", fp.key)] = uuid
+    return out
 
 
 def _used_layers(copper: Sequence[str], tracks: Sequence[Track], poured: Sequence[str]) -> tuple[str, ...]:

@@ -25,8 +25,8 @@ region edge. A pad without a legal candidate is reported in ``misses`` and keeps
 from __future__ import annotations
 
 import uuid
-from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Final
 
 from copperlint.copper import Ring
@@ -82,6 +82,8 @@ class FanoutResult:
     misses: tuple[FanoutMiss, ...]
     pads: frozenset[PadRef]
     """Pads that got a via (also those with a via in the pad and no stub)."""
+    via_of: Mapping[PadRef, str] = field(default_factory=lambda: {})
+    """Pad -> uuid of its via."""
 
 
 def _dot(a: Pt, b: Pt) -> int:
@@ -167,6 +169,7 @@ def fanout(
     vias: list[Via] = []
     misses: list[FanoutMiss] = []
     done: set[PadRef] = set()
+    via_of: dict[PadRef, str] = {}
     centroid: dict[int, Pt] = {}
     ox, oy = origin
     for _key, _number, row, j in work:
@@ -226,6 +229,7 @@ def fanout(
         vkey = f"via|{net.name}|{found[0] + ox},{found[1] + oy}|{net.via}|{net.drill}"
         v = Via(found, net.via, net.drill, spans, ViaKind.THROUGH, net.name, str(uuid.uuid5(NS_ROUTE, vkey)))
         vias.append(v)
+        via_of[ref] = v.uuid or ""
         obs.add_via(v)
         done.add(ref)
-    return FanoutResult(tuple(tracks), tuple(vias), tuple(misses), frozenset(done))
+    return FanoutResult(tuple(tracks), tuple(vias), tuple(misses), frozenset(done), via_of)

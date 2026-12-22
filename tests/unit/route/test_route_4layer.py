@@ -129,3 +129,21 @@ def test_synthetic_sets_split_by_the_four_layer_suffix(tmp_path: Path) -> None:
     assert [b.name for b in two] == ["t3-mcu-usb"] and two[0].set == "synthetic"
     assert [(b.name, b.set, b.board.parent.name) for b in four] == [("t3-4l", "synthetic4", "t3-4l")]
     assert four[0].board == placed / "plan.kicad_pcb"
+
+
+def test_trace_only_keeps_the_fill_of_plane_zones() -> None:
+    """On a refilled copy our own pours read as board zones; the repair pass must not strip their fill."""
+    from routed_board_builder import zone
+
+    from copperlint.copper import CopperModel
+    from copperlint.solver.route import _live_rows, _without_plane_fill  # pyright: ignore[reportPrivateUsage]
+    from copperlint.solver.route.plan import make_plan
+
+    static, pl, rt = four_layer_board()
+    ring = rect(0, 0, 40, 45)
+    rt = type(rt)(rt.tracks, rt.arcs, rt.vias, (zone("In1.Cu", "GND", ring),))
+    model = CopperModel(static, pl, rt)
+    opts = RouteOptions(trace_only=True)
+    plan = make_plan(static, pl, rt, {}, {}, FACTS, WireRules(), model, opts)
+    assert _live_rows(plan) == ()
+    assert _without_plane_fill(rt, frozenset()) is rt

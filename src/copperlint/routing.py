@@ -73,9 +73,9 @@ LINT_RULES: Final = ("ROUTE-OPEN", "ROUTE-VIA", "TOMBSTONE")
 """Counted before and after; an id this build does not register is left out."""
 DRC_TIMEOUT_S: Final = 600.0
 REPAIR_ROUNDS: Final = 3
+"""Heuristic: passes that join the pads a refilled pour left apart."""
 FANOUT: Final = "fanout"
 """``joins[].source`` of a pad that reaches its plane by a fanout via."""
-"""Heuristic: passes that join the pads a refilled pour left apart."""
 NO_RULES: Final = "(version 1)\n"
 
 __all__ = ["ROUTE_SCHEMA", "RouteOutcome", "route_file", "summary_text"]
@@ -262,8 +262,11 @@ def _fanout_joins(joins: Sequence[Join], result: RouteResult) -> list[Join]:
     """Pads that reach their plane by a fanout via say so in their join."""
     if not result.fanout_pads:
         return list(joins)
+    kept = {v.uuid for v in result.vias}
     return [
-        replace(j, source=FANOUT) if j.join == TRACE and (j.pad, j.path) in result.fanout_pads else j
+        replace(j, source=FANOUT)
+        if j.join == TRACE and result.fanout_pads.get((j.pad, j.path), "") in kept
+        else j
         for j in joins
     ]
 
@@ -436,6 +439,11 @@ def route_file(
         why = "--no-refill" if not refill else "kicad-cli not found"
         if joined.zones:
             notes.append(f"zones are written unfilled ({why}): refill the copy in KiCad (press B)")
+        elif result.planes:
+            notes.append(
+                f"the planes are the board's own zones and were not refilled ({why}): "
+                "refill the copy in KiCad (press B) before checking it"
+            )
     else:
         try:
             text, run = cli.refill_drc(text, project_json=pj, timeout_s=DRC_TIMEOUT_S, extra_rules=rules_text)
