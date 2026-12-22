@@ -1052,6 +1052,36 @@ def _assembly_step_apply(s: DaemonServer, req: Request, m: re.Match[str]) -> Res
     return Response.json(out)
 
 
+# ---- placement colour map (read only; the window sends a hand draft, an agent never does) -------------
+
+
+def _placement_map(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    args: dict[str, Any] = {}
+    for key in ("ref", "id", "cluster", "expected_state_hash"):
+        v = _opt_str(doc, key, 100)
+        if v is not None:
+            args[key] = v
+    for key in ("rot_mdeg", "pitch_nm", "radius_nm", "exact_cells", "predict_cells"):
+        v = doc.get(key)
+        if v is not None:
+            if isinstance(v, bool) or not isinstance(v, int):
+                raise ServiceError("invalid_arguments", f"{key} must be an integer")
+            args[key] = v
+    centre = doc.get("centre_nm")
+    if centre is not None:
+        if (
+            not isinstance(centre, list)
+            or len(centre) != 2  # pyright: ignore[reportUnknownArgumentType]
+            or not all(isinstance(c, int) and not isinstance(c, bool) for c in centre)  # pyright: ignore[reportUnknownVariableType]
+        ):
+            raise ServiceError("invalid_arguments", "centre_nm must be [x, y] in nm")
+        args["centre_nm"] = centre
+    if doc.get("actions") is not None:
+        args["actions"] = _hand_actions(doc)
+    return Response.json(_sess(s, m).placement_map(args, ACTOR))
+
+
 # ---- placement variants (a person picks; reads and runs are open to the bearer) ------------------------
 
 
@@ -1743,6 +1773,7 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/place/apply", _place_apply, "window"),
     _r("POST", S + "/preview/discard", _preview_discard, "window"),
     _r("POST", S + "/assembly/step/apply", _assembly_step_apply, "window"),
+    _r("POST", S + "/placement-map", _placement_map, "api", HAND_BODY),
     _r("GET", S + "/variants", _variants_get),
     _r("GET", S + "/variants/{vid}/route", _variants_route_get),
     _r("POST", S + "/variants/run", _variants_run, "window"),

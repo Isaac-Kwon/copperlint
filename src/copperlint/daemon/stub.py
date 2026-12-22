@@ -374,6 +374,41 @@ class StubSession:
     ) -> JsonDict:
         _nope("the assembly plan")
 
+    def placement_map(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        """A fixed small map (3 x 2 cells at 0.5 mm) so a window can be built without a board."""
+        return {
+            "session": self.sid,
+            "schema": "copperlint/placement-map@0",
+            "map_version": 0,
+            "state_hash": "stub",
+            "ref": str(args.get("ref") or args.get("id") or "U1"),
+            "row": 0,
+            "pose": {"x": 0, "y": 0, "rot": 0, "side": 0},
+            "rot": 0,
+            "origin": [0, 0],
+            "pitch_nm": 500_000,
+            "pitch_raised_from": None,
+            "i0": -1,
+            "j0": 0,
+            "nx": 3,
+            "ny": 2,
+            "state": [2, 2, 3, 2, 3, 2],
+            "dc": [0, 0, 0, 1, 0, 0],
+            "dm": [0, 0, 0, 100_000, 0, 0],
+            "ds": [-4_000, 0, 2_000, 0, -1_000, 8_000],
+            "dh": [0] * 6,
+            "colour": [1, 4, 5, -1, 3, 8],
+            "hard_down": [],
+            "here": 1,
+            "clip": 8_000,
+            "exact": [{"cell": 2, "why": []}, {"cell": 4, "why": []}],
+            "not_repriced": [],
+            "spent_predict": 6,
+            "spent_exact": 2,
+            "hard_drift": 0,
+            "soft_gap_max": 0,
+        }
+
     def variants_run(self, args: Mapping[str, Any], actor: str) -> JsonDict:
         _nope("placement variants")
 
