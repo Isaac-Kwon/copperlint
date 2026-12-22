@@ -452,15 +452,19 @@ def test_a_net_last_in_the_yield_order_never_gives_way_and_negotiation_stops(ker
 def test_python_and_native_agree_on_the_yield_cases() -> None:
     if _native.NATIVE is None:
         pytest.skip("native kernel not built")
-    for nets, aux in (
-        (CONTESTED, contested(None)),
-        (CONTESTED, contested([2000, 500])),
-        (CONTESTED, contested([500, 2000])),
-        (CONTESTED, contested([500, 500])),
-        (CONTESTED, contested([1000, 1000])),
-        (CONTESTED, contested([4000, 250])),
+    for size, nets, aux in (
+        ((9, 5), CONTESTED, contested(None)),
+        ((9, 5), CONTESTED, contested([2000, 500])),
+        ((9, 5), CONTESTED, contested([500, 2000])),
+        ((9, 5), CONTESTED, contested([500, 500])),
+        ((9, 5), CONTESTED, contested([1000, 1000])),
+        ((9, 5), CONTESTED, contested([4000, 250])),
+        ((11, 6), SLIDING, sliding(None)),
+        ((11, 6), SLIDING, sliding([2000, 1000])),
+        ((11, 6), SLIDING, sliding([500, 2000])),
+        ((11, 6), SLIDING, sliding([1000, 1000])),
     ):
-        args = board(9, 5, 1, nets)
+        args = board(*size, 1, nets)
         assert call(route_grid2_py, args, aux) == call(_native_call, args, aux)
 
 
@@ -508,17 +512,56 @@ def test_a_net_that_never_gives_way_does_not_stop_negotiation_while_other_overus
 
 
 @pytest.mark.parametrize("kernel", KERNELS)
-def test_a_walled_net_whose_route_holds_a_stalled_cell_gives_way_wherever_its_wall_is(kernel: Kernel) -> None:
+def test_a_walled_net_whose_overuse_is_away_from_its_wall_does_not_give_way(kernel: Kernel) -> None:
     """Net 2 (factor 2000) is walled from a zone in a corner far from the one cell it must share with net 3:
-    its own route holds that cell, so it gives way; nothing improves, and with a net that gave way still on
-    the overuse negotiation runs on to the cap."""
+    giving its wall away would not help, so it keeps it and negotiation runs on to the cap."""
     args = _crossing_below(3)
     masks = [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [1, 0, 0, 0, 0], [0, 0, 0, 0, 0]]
     zone = zone_section(2, [(0, 1)], [], PART, masks)
     out = call(kernel, args, [*zone, *yield_section([1000, 1000, 2000, 1000])])
     assert out is not None
-    assert yielded(out) == [2], "its route holds the stalled cell"
+    assert yielded(out) == [], "the shared cell does not touch its wall"
     assert out[1] == 30
+
+
+SLIDING = [(44, 54), (23, 63)]
+"""An 11 x 6 grid: net 0 along row 4 from column 0 to 10, net 1 from (1, 2) to (8, 5), so every shortest path
+of net 1 crosses row 4, at any of columns 1..8."""
+SLIDING_ZONE = [(0, 44), (55, 11)]
+"""Rows 0..3 and 5: walled for net 0, which can only run along row 4, next to its wall."""
+
+
+def sliding(factors: list[int] | None) -> list[int]:
+    zone = zone_section(2, SLIDING_ZONE, [], PART, [[1, 0, 0, 0, 0], [0, 0, 0, 0, 0]])
+    return zone if factors is None else [*zone, *yield_section(factors)]
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_a_walled_net_gives_way_when_its_overuse_stays_next_to_its_wall_on_moving_cells(
+    kernel: Kernel,
+) -> None:
+    """History moves the crossing of net 1 along row 4 in every iteration (columns 7, 3, 6, 5 in the first
+    four), so no cell stays overused, but net 0 holds the overuse next to its wall in each: it gives way at
+    the first stall, routes round net 1's upper pin through its wall, and nothing is left overused."""
+    args = board(11, 6, 1, SLIDING)
+    plain = call(kernel, args, sliding(None))
+    assert plain is not None and yielded(plain) == []
+    assert plain[1] == 30, "with the walls closed the crossing runs to the cap"
+    out = call(kernel, args, sliding([2000, 1000]))
+    assert out is not None
+    assert yielded(out) == [0]
+    assert out[1] < 30 and out[3] == 0 and out[15] >= 1
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_a_net_that_never_gives_way_keeps_its_wall_on_moving_cells(kernel: Kernel) -> None:
+    """The sliding crossing with net 0 last in the order: it never gives way, and every overused cell is on
+    it, so negotiation stops at the first stall and the legal stage settles the crossing."""
+    args = board(11, 6, 1, SLIDING)
+    out = call(kernel, args, sliding([500, 2000]))
+    assert out is not None
+    assert yielded(out) == []
+    assert out[1] == 1 + YIELD_STALL
 
 
 @pytest.mark.parametrize("kernel", KERNELS)

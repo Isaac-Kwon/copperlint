@@ -1157,6 +1157,9 @@ struct Router<'a> {
     yields: Option<&'a [i64]>,
     /// Per net: it gave way in negotiation, so its walls are prices for the rest of the call.
     lifted: Vec<bool>,
+    /// Per net, the negotiation iterations in a row whose overuse its route holds on or next to a cell walled
+    /// for it (walled nets that may give way and have not; 0 for every other net).
+    near_wall: Vec<i64>,
     /// The largest yield factor of the call (1000 without the section): F15 divides by it.
     top: i64,
 }
@@ -1206,6 +1209,7 @@ impl<'a> Router<'a> {
             reach: Reach::default(),
             yields,
             lifted: vec![false; n_nets],
+            near_wall: vec![0; n_nets],
             top: yields.and_then(|y| y.iter().copied().max()).unwrap_or(1000),
         }
     }
@@ -1214,6 +1218,45 @@ impl<'a> Router<'a> {
     /// largest factor pay `pres` as without the section and the others less.
     fn pres_of(&self, net: usize) -> i64 {
         self.yields.map_or(self.pres, |y| self.pres * y[net] / self.top)
+    }
+
+    /// The cell `c` (`layer * n + cell`, the via plane for a via) or a 4-neighbour on its layer (every track
+    /// layer for a via) is walled for `net`.
+    fn touches(&self, z: &Zones, net: usize, c: usize) -> bool {
+        let (nx, ny, nl) = (self.input.nx, self.input.ny, self.input.nl);
+        let n = nx * ny;
+        let (layer, cell) = (c / n, c % n);
+        let (x0, y0) = ((cell % nx) as i64, (cell / nx) as i64);
+        let q = ZoneQ::of(z, net, &self.exempt[net]);
+        let mut near = vec![cell];
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let (x, y) = (x0 + dx, y0 + dy);
+            if x >= 0 && x < nx as i64 && y >= 0 && y < ny as i64 {
+                near.push(y as usize * nx + x as usize);
+            }
+        }
+        let mut layers = if layer == nl { 0..nl } else { layer..layer + 1 };
+        layers.any(|l| near.iter().any(|&c2| q.walled(l, c2, (l * n + c2) as u32)))
+    }
+
+    /// After a negotiation iteration with overuse `now` (sorted): the count of `near_wall` of each walled net
+    /// that may give way and has not grows by one when its route holds a cell of `now` on or next to its wall,
+    /// else it is 0.
+    fn count_near_wall(&mut self, now: &[usize], prints: &[Option<Print>], y: &[i64]) {
+        let Some(z) = self.zones else { return };
+        let per_class = self.hist.len();
+        for net in 0..self.near_wall.len() {
+            let m = &z.nets[net];
+            let near = match &prints[net] {
+                Some(print) if m.wall_in | m.wall_gate != 0 && !self.lifted[net] && y[net] >= YIELD_KEEPS => print
+                    .used
+                    .iter()
+                    .map(|&i| i % per_class)
+                    .any(|c| now.binary_search(&c).is_ok() && self.touches(z, net, c)),
+                _ => false,
+            };
+            self.near_wall[net] = if near { self.near_wall[net] + 1 } else { 0 };
+        }
     }
 
     fn offsets(&self, family: usize, a: usize, b: usize, d: u8) -> &'a [i32] {
@@ -1451,13 +1494,12 @@ impl<'a> Router<'a> {
     }
 
     /// When negotiation has stalled (see the Python reference's module text): among the walled nets that have
-    /// not given way and whose own route holds a cell of the `plateau` (sorted; the cells overused in every
-    /// iteration since the count last fell), the one with the largest factor gives way
+    /// not given way and whose `near_wall` count is above `YIELD_STALL`, the one with the largest factor gives way
     /// (on a tie the last in the input order): its walls become prices for the rest of the call
     /// (`Some(true)`). With none: `Some(false)` when every overused cell lies on the centre line of a walled net
     /// that never gives way and no net that gave way holds one, so negotiation stops; `None` otherwise, it runs
     /// on.
-    fn give_way(&mut self, over: &[usize], plateau: &[usize], prints: &[Option<Print>], y: &[i64]) -> Option<bool> {
+    fn give_way(&mut self, over: &[usize], prints: &[Option<Print>], y: &[i64]) -> Option<bool> {
         let z = self.zones?;
         let per_class = self.hist.len();
         let mut sorted_over = over.to_vec();
@@ -1484,9 +1526,7 @@ impl<'a> Router<'a> {
                 covered.extend(held);
                 continue;
             }
-            if pick.is_none_or(|p| y[net] >= y[p])
-                && held.iter().any(|&c| plateau.binary_search(&c).is_ok())
-            {
+            if pick.is_none_or(|p| y[net] >= y[p]) && self.near_wall[net] > YIELD_STALL {
                 pick = Some(net);
             }
         }
@@ -1871,10 +1911,8 @@ impl<'a> Router<'a> {
             }
             self.stamp_all(&order, &prints);
         } else if self.p.mode == 0 {
-            // with NET_YIELD: the smallest overused count so far, the iterations since it and the cells overused
-            // in every one of them (sorted)
+            // with NET_YIELD: the smallest overused count so far and the iterations since it
             let (mut least, mut stall) = (usize::MAX, 0i64);
-            let mut plateau: Vec<usize> = Vec::new();
             'iterations: for it in 1..=self.p.iterations {
                 iterations_run = it;
                 for &net in input.order {
@@ -1917,21 +1955,19 @@ impl<'a> Router<'a> {
                 if over.is_empty() {
                     break;
                 }
-                if let Some(y) = self.yields {
-                    let mut now = over.clone();
-                    now.sort_unstable();
+                if let (Some(y), Some(_)) = (self.yields, self.zones) {
                     if over.len() < least {
-                        (least, stall, plateau) = (over.len(), 0, now);
+                        (least, stall) = (over.len(), 0);
                     } else {
                         stall += 1;
-                        plateau.retain(|c| now.binary_search(c).is_ok());
                     }
+                    let mut now = over.clone();
+                    now.sort_unstable();
+                    self.count_near_wall(&now, &prints, y);
                     if stall >= YIELD_STALL {
-                        match self.give_way(&over, &plateau, &prints, y) {
+                        match self.give_way(&over, &prints, y) {
                             Some(true) => {
-                                let mut now = over.clone();
-                                now.sort_unstable();
-                                (least, stall, plateau) = (over.len(), 0, now);
+                                (least, stall) = (over.len(), 0);
                             }
                             Some(false) => break,
                             None => {}
