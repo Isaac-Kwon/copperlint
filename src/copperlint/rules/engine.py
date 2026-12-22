@@ -35,6 +35,8 @@ from copperlint.rules.base import (
     ResolvedParam,
     Rule,
     RuleContext,
+    SimItem,
+    SimulationRule,
     Unknown,
     Violation,
 )
@@ -49,6 +51,7 @@ from copperlint.rules.report import (
     make_envelope,
     page,
     score_key,
+    sim_id,
     sort_key,
     violation_id,
 )
@@ -287,6 +290,7 @@ def lint_body(
     allowances = resolve_allowances(static, intent_doc, allowance_specs(ruleset.catalog))
     unknowns.extend(allowances.issues)
     allowed: list[dict[str, Any]] = []
+    sims: list[SimItem] = []
     for act in active_rules(ruleset, intent_doc, routing):
         rule = act.rule
         entry: dict[str, Any] = {"version": rule.version, "tier": rule.tier}
@@ -351,6 +355,9 @@ def lint_body(
             counts[rule.id] = _checked_counts(
                 rule, rule.instance_counts(static, placement, routing, intent_doc, scratch, vs)
             )
+        if isinstance(rule, SimulationRule):
+            scratch = replace(ctx, unknowns=[], fab_applied=dict(fab_applied))
+            sims.extend(rule.needs_simulation(static, placement, routing, intent_doc, scratch))
 
     items: list[dict[str, Any]] = []
     by_rule: dict[str, dict[str, Any]] = {}
@@ -448,7 +455,46 @@ def lint_body(
     }
     if allowed:
         body["allowed"] = allowed
+    if sims:
+        body["needs_sim"] = _needs_sim_rows(sims, static.origin)
     return body
+
+
+def _needs_sim_rows(items: Sequence[SimItem], origin: tuple[int, int]) -> list[dict[str, Any]]:
+    """Report rows of the needs-simulation items (mm at the report's I/O), sorted by (rule, victim,
+    aggressor, layers, id). Information only: they enter no cost, count or score."""
+    rows: list[tuple[tuple[str, str, str, tuple[str, ...], str], dict[str, Any]]] = []
+    for it in items:
+        sid = sim_id(it.rule, it.discriminator)
+        row: dict[str, Any] = {
+            "id": sid,
+            "rule": it.rule,
+            "victim": it.victim,
+            "aggressor": it.aggressor,
+        }
+        if it.link is not None:
+            row["link"] = it.link
+        row.update(
+            {
+                "layers": list(it.layers),
+                "coupled_mm": nm_to_mm(it.coupled),
+                "allow_mm": nm_to_mm(it.allow),
+                "gap_mm": nm_to_mm(it.gap),
+                "widths_mm": [nm_to_mm(it.widths[0]), nm_to_mm(it.widths[1])],
+                "at_mm": [nm_to_mm(it.at[0] + origin[0]), nm_to_mm(it.at[1] + origin[1])],
+                "reasons": list(it.reasons),
+            }
+        )
+        if it.records:
+            row["records"] = list(it.records)
+        rows.append(((it.rule, it.victim, it.aggressor, it.layers, sid), row))
+    rows.sort(key=lambda t: t[0])
+    seen: set[str] = set()
+    for key, _ in rows:
+        if key[4] in seen:
+            raise DuplicateViolationId(f"duplicate needs-simulation id {key[4]}; fix the discriminator")
+        seen.add(key[4])
+    return [r for _, r in rows]
 
 
 def lint(

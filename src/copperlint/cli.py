@@ -60,6 +60,9 @@ def summary_text(report: dict[str, Any], warnings: Sequence[str] = (), notes: Se
             f"Manual items: {m['unattested']} unattested, {m['attested']} attested, "
             f"{m['stale']} stale, {m['failed']} failed"
         )
+    sims = body.get("needs_sim", [])
+    if sims:
+        lines.append(f"needs simulation: {len(sims)} coupled run(s) within the allowance (body.needs_sim)")
     for n in notes:
         lines.append(f"note: {n}")
     for w in warnings:

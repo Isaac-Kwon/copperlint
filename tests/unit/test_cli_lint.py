@@ -113,3 +113,19 @@ def test_bad_param_is_exit_2_with_a_message(
     assert main(["lint", BOARD, "--param", param]) == 2
     err = capsys.readouterr().err
     assert "error: bad --param" in err and message in err
+
+
+def test_the_summary_line_for_the_needs_simulation_list() -> None:
+    from copperlint.cli import summary_text
+
+    report = json.loads(_report_text())
+    assert "needs simulation" not in summary_text(report)
+    report["body"]["needs_sim"] = [{"id": "NOISE-3W:sim:0123456789ab"}] * 3
+    text = summary_text(report)
+    assert "needs simulation: 3 coupled run(s) within the allowance (body.needs_sim)" in text.splitlines()
+
+
+def _report_text() -> str:
+    from copperlint.pipeline import lint_board
+
+    return json.dumps(lint_board(Path(BOARD)).report)

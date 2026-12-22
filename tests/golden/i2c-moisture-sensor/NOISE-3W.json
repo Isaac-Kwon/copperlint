@@ -7,11 +7,15 @@
     ],
     "params": {
       "max_parallel_mm": {
-        "source": "(heuristic) parallel run below the spacing that is still tolerated; coupled noise scales with the coupled length, and a short run past a pin or a via fan-out is not a crosstalk path; no standard gives a length, set it from the edge rate and the victim's tolerance",
+        "source": "(heuristic) parallel run below the spacing that is still tolerated; coupled noise scales with the coupled length, and a short run past a pin or a via fan-out is not a crosstalk path; no standard gives a length, set it from the edge rate and the victim's tolerance; stays heuristic until per-net bandwidth / noise records give a basis",
         "value": 5.0
       },
+      "sim_margin_ratio": {
+        "source": "(heuristic) share of the allowance below it within which a coupled run is listed as needs simulation; 0 lists only a run at the allowance and every coupled run of a sensitive victim, 1 lists every coupled run; stays heuristic until per-net bandwidth / noise records give a basis",
+        "value": 0.2
+      },
       "spacing_w": {
-        "source": "(heuristic) the 3W rule of thumb: centre-to-centre spacing of at least three widths of the wider track keeps most of the coupling away; the catalogue notes list 3W / 3H / 5W by class as partly verified, so no single source fixes the factor; raise it for a fast edge or a very small victim signal",
+        "source": "(heuristic) the 3W rule of thumb: centre-to-centre spacing of at least three widths of the wider track keeps most of the coupling away; the catalogue notes list 3W / 3H / 5W by class as partly verified, so no single source fixes the factor; raise it for a fast edge or a very small victim signal; stays heuristic until per-net bandwidth / noise records give a basis",
         "value": 3.0
       },
       "victims": {
@@ -23,7 +27,7 @@
     "reason": "no aggressor net (a high_speed or clock net class, a clock or fast-signal name, a regulator switch node) or no victim net (analog nets, a sensitive net class, regulator feedback nets)",
     "status": "not_applicable",
     "tier": "SOFT",
-    "version": 1,
+    "version": 2,
     "weight": 3.0
   },
   "violations": []
