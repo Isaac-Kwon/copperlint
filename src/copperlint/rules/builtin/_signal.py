@@ -434,19 +434,20 @@ def _ranked(
         )
     # quiet beyond the mixed-signal reading: the slow-analog set RET-PATH skips (sensor chains, symmetric
     # pairs, analog-role ground-domain nets), and a net the intent claims analog that the domains drop as a
-    # conflict with the partition inference only (no explicit digital claim)
+    # conflict with the partition inference only. A net of either kind that also has a digital claim or a
+    # speed of its own (a record edge, a clock, a class, profile, pair, converter or name row) keeps that
+    # speed in the lint and is quiet in the yield rank only.
     claims, digital = _claims(static, intent, q, dom.ground)
+    speedy = set(digital) | set(stated) | set(fast) | set(medium) | named
+    speedy |= {n for n, r in recs.items() if r.edge_rise_ps is not None}
     quiet_src: dict[str, str] = dict.fromkeys(sorted(set(dom.analog) | guard), "quiet")
-    for n in sorted(analog_nets(static, intent, q)):
-        quiet_src.setdefault(n, "analog")
     both: dict[str, str] = {}
+    for n in sorted(analog_nets(static, intent, q)):
+        if n not in quiet_src:
+            (both if n in speedy else quiet_src).setdefault(n, "analog")
     for n, why in sorted(claims.items()):
-        if n in quiet_src:
-            continue
-        if n in digital:
-            both[n] = f"conflict:{why}"
-        else:
-            quiet_src[n] = f"conflict:{why}"
+        if n not in quiet_src:
+            (both if n in speedy else quiet_src).setdefault(n, f"conflict:{why}")
     crystal = crystal_nets(static, ctx.facts) if for_yield else {}
     out: dict[str, tuple[int, str]] = {}
     for n in static.nets:
@@ -488,9 +489,9 @@ def yield_ranked(
 ) -> dict[str, tuple[int, str]]:
     """``(rank, source)`` of every net for the router's yield order: :func:`speed_ranked`, except that the
     nets that never give way, whatever their speed, rank 0: a net between a crystal and its IC
-    (``crystal:<ref>``, see :func:`crystal_nets`) and a net the intent claims both analog and digital
-    explicitly (``conflict:<analog claim>``) unless an approved record says ``role: aggressor``. The lint
-    never reads this rank."""
+    (``crystal:<ref>``, see :func:`crystal_nets`) and a net the intent marks analog (``analog`` or
+    ``conflict:<analog claim>``) that also has a digital claim or a speed of its own, unless an approved
+    record says ``role: aggressor``. The lint never reads this rank."""
     return _ranked(static, intent, ctx, recs, for_yield=True)
 
 
@@ -516,7 +517,8 @@ def speed_rank(
     mixed-signal reading (``net_domains``), the slow-analog set RET-PATH skips (``analog_nets``: also
     sensor chains and symmetric pairs) and a net the intent claims analog (an analog or sensitive class, a
     converter analog or reference pin, a reference output or load) that the mixed-signal reading drops as a
-    conflict with the partitions while no explicit digital claim names it.
+    conflict with the partitions; of the last two only a net with no digital claim and no speed of its own
+    (record edge, clock, class, profile, pair, converter pin or name) ranks 0, the others keep that speed.
     Precedence, first match wins: the record's ``edge_rise_ps`` (<= 1000 ps fast, <= 10000 ps medium, else
     slow); the stated ``rise_time_ns`` of a ``clocks`` entry (same steps); explicit intent (3 for a
     high_speed / clock class, a fast interface profile, a differential pair, a clock with no rise time; 2 for

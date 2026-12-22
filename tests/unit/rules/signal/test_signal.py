@@ -307,3 +307,17 @@ def test_crystal_nets_never_give_way_whatever_their_speed() -> None:
         (1, "default", 0, "crystal:U2"),
         (1, "default", 1, "default"),
     ]
+
+
+def test_an_analog_marked_net_with_a_speed_of_its_own_keeps_it_for_the_lint_and_never_gives_way() -> None:
+    """A sensor chain or symmetric pair net that a class or a converter digital pin also ranks keeps that rank
+    in the lint (ROUTE-DETOUR still judges it) and ranks 0 for the router only."""
+    hs = entry(id="HS", kind="high_speed", nets=["GPIO2"])
+    intent = {"symmetric_pairs": [entry(id="P", nets=["AIN+GPIO2"])], "net_classes": [hs]}
+    assert _ranks(intent, "GPIO2") == [(3, "class:HS", 0, "analog")]
+    ck = entry(id="CK", kind="clock", nets=["GPIO2"])
+    intent = {"sensor_chains": [entry(id="S", p="AIN", n="GPIO2")], "net_classes": [ck]}
+    assert _ranks(intent, "GPIO2") == [(3, "class:CK", 0, "analog")]
+    adc = entry(id="ADC", part="U1", analog_pins=["U1.3"], digital_pins=["U1.4"])
+    intent = {"symmetric_pairs": [entry(id="P", nets=["AIN+SPI_Q"])], "data_converters": [adc]}
+    assert _ranks(intent, "SPI_Q") == [(2, "converter:ADC", 0, "analog")]
