@@ -1217,6 +1217,12 @@
             "then": {"required": ["reason"]}
           }
         },
+        "terms": {
+          "description": "Switch router terms on or off by lint rule id. A term steers only the quantity its rule reports; unlisted rules keep the default (on).",
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/ruleId"},
+          "additionalProperties": {"enum": ["on", "off"]}
+        },
         "joins": {
           "type": "array",
           "items": {

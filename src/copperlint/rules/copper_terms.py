@@ -32,6 +32,9 @@ class TermRow:
     tier: str
     limit_params: tuple[str, ...] = ()
     limit_note: str = ""
+    measure_fn: str = ""
+    """Module-level callable in the rule's module that computes the measure apart from ``violations``; empty
+    when the rule has none yet (its own task must split it out before a term lands)."""
 
 
 def term_kind(term: CopperTerm) -> TermKind:
@@ -44,19 +47,45 @@ def term_kind(term: CopperTerm) -> TermKind:
 
 I9_TERMS: Final[tuple[TermRow, ...]] = (
     TermRow(
-        "ROUTE-VIA", "path:vias", "vias per routed connection (ppm)", "SOFT", ("max_vias_per_connection",)
+        "ROUTE-VIA",
+        "path:vias",
+        "vias per routed connection (ppm)",
+        "SOFT",
+        ("max_vias_per_connection",),
+        measure_fn="",
     ),
-    TermRow("CON-NET-VIAS", "path:vias", "vias of the entry's net (count)", "SOFT", (), "entry max_vias"),
-    TermRow("HS-BEND", "path:bends", "corner angle over the limit (per corner)", "SOFT", ("max_angle_deg",)),
+    TermRow(
+        "CON-NET-VIAS",
+        "path:vias",
+        "vias of the entry's net (count)",
+        "SOFT",
+        (),
+        "entry max_vias",
+        measure_fn="_read",
+    ),
+    TermRow(
+        "HS-BEND",
+        "path:bends",
+        "corner angle over the limit (per corner)",
+        "SOFT",
+        ("max_angle_deg",),
+        measure_fn="_corners",
+    ),
     TermRow(
         "MS-DIG-AWAY",
         "field:at_least",
         "coupled length of a digital net near analog copper (nm)",
         "SOFT",
         ("max_coupled_mm", "spacing_w"),
+        measure_fn="_evaluate",
     ),
     TermRow(
-        "HIZ-UNDER", "field:at_most", "other-net length under the hi-Z node (nm)", "SOFT", ("max_under_mm",)
+        "HIZ-UNDER",
+        "field:at_most",
+        "other-net length under the hi-Z node (nm)",
+        "SOFT",
+        ("max_under_mm",),
+        measure_fn="_evaluate",
     ),
     TermRow(
         "MS-CLK-ADC",
@@ -64,9 +93,12 @@ I9_TERMS: Final[tuple[TermRow, ...]] = (
         "clock coupled length at the minimum gap (nm)",
         "SOFT",
         ("max_coupled_mm", "min_gap_mm"),
+        measure_fn="_evaluate",
     ),
-    TermRow("MS-CLK-ADC", "path:length", "clock length (nm)", "SOFT", ("max_length_mm",)),
-    TermRow("MS-CLK-ADC", "path:vias", "clock vias (count)", "SOFT", ("max_vias",)),
+    TermRow(
+        "MS-CLK-ADC", "path:length", "clock length (nm)", "SOFT", ("max_length_mm",), measure_fn="_evaluate"
+    ),
+    TermRow("MS-CLK-ADC", "path:vias", "clock vias (count)", "SOFT", ("max_vias",), measure_fn="_evaluate"),
     TermRow(
         "HV-SPACE",
         "field:at_least",
@@ -74,6 +106,7 @@ I9_TERMS: Final[tuple[TermRow, ...]] = (
         "SOFT",
         (),
         "IPC-2221 band, fab minimum",
+        measure_fn="_min_gap",
     ),
     TermRow(
         "NOISE-3W",
@@ -81,10 +114,11 @@ I9_TERMS: Final[tuple[TermRow, ...]] = (
         "parallel length within the spacing of an aggressor (nm)",
         "SOFT",
         ("max_parallel_mm", "spacing_w"),
+        measure_fn="_measure",
     ),
-    TermRow("TIMING-LEN", "net:length", "length (nm)", "HARD", ("max_length_mm",)),
-    TermRow("TIMING-LEN", "net:skew", "skew (nm)", "HARD", ("max_skew_mm",)),
-    TermRow("DIFF-COUPLE", "net:skew", "skew (nm)", "SOFT", ("max_skew_mm",)),
+    TermRow("TIMING-LEN", "net:length", "length (nm)", "HARD", ("max_length_mm",), measure_fn="_measure"),
+    TermRow("TIMING-LEN", "net:skew", "skew (nm)", "HARD", ("max_skew_mm",), measure_fn="_measure"),
+    TermRow("DIFF-COUPLE", "net:skew", "skew (nm)", "SOFT", ("max_skew_mm",), measure_fn="_measure"),
 )
 """Every term a rule may declare. Adding a row needs the rule to expose that measure."""
 

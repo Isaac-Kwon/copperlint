@@ -74,3 +74,17 @@ def test_registry_refuses_rule_with_terms_but_no_row() -> None:
     assert isinstance(_Fake(), CopperShapingRule)
     with pytest.raises(RegistryError):
         Registry().register(_Fake())  # type: ignore[arg-type]
+
+
+def test_rows_expose_a_separate_measure_callable() -> None:
+    """Every row names a measure callable apart from ``violations``, except the listed rules."""
+    import importlib
+
+    missing: list[str] = []
+    for r in I9_TERMS:
+        if not r.measure_fn:
+            missing.append(r.rule)
+            continue
+        mod = importlib.import_module("copperlint.rules.builtin." + r.rule.lower().replace("-", "_"))
+        assert callable(getattr(mod, r.measure_fn, None)), (r.rule, r.measure_fn)
+    assert sorted(set(missing)) == ["ROUTE-VIA"]
