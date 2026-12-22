@@ -1158,7 +1158,8 @@ TOOLS: tuple[ToolDef, ...] = (
         "Propose board-specific intent (the intent file, status proposed; never the board; a person "
         "approves; approved entries never change). entries: {section, entry}; limits and constraints need "
         "citations [{doc, page, quote}], the quote verbatim from the stored document. accept: suggestion "
-        "refs. withdraw: proposed refs. dry_run checks only. At most 20 items.",
+        "refs. withdraw: proposed refs. dry_run checks only. net_signals: basis and cite per number. "
+        "At most 20 items.",
         _in(
             {
                 "entries": arr(

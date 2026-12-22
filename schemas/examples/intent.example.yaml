@@ -396,6 +396,29 @@ routing:                         # what `copperlint route` does with the nets
     provenance: {by: human}
     status: approved
 
+net_signals:                     # per-net speed and noise facts; no rule reads them yet (illustrative values)
+  - id: SIG_SPI
+    nets: [SPI_SCK, SPI_MOSI, SPI_MISO]
+    role: aggressor
+    edge_rise_ps: 2000
+    toggle_khz: 10000
+    swing_mv: 3300
+    basis: {edge_rise_ps: heuristic, toggle_khz: intent, swing_mv: heuristic}
+    cite: {toggle_khz: "clocks/CLK_SAMPLE"}
+    provenance: {by: ai, evidence: "category default for an SPI interface", source: planner}
+    status: proposed
+  - id: SIG_AIN
+    nets: [AIN_P, AIN_N]
+    role: victim
+    bandwidth_khz: 500
+    noise_tolerance_uv: 38
+    basis: {bandwidth_khz: datasheet, noise_tolerance_uv: datasheet}
+    cite:
+      bandwidth_khz: "ADC datasheet, analog input bandwidth, table 5"
+      noise_tolerance_uv: "ADC datasheet, half an LSB at the reference voltage, section 8.2"
+    provenance: {by: ai, evidence: "converter input band and resolution", source: planner}
+    status: proposed
+
 locks:
   - id: LOCK_HOLES
     components: [MH1]

@@ -17,6 +17,9 @@ Checks, by code:
 * ``layout_patterns`` entries: see ``patterns.model`` (``pattern_width``, ``chain_path``, ...)
 * attestations: ``attestation-stale``, ``attestation-by-ai``, ``unknown-manual-item``
 * approval state: ``approved-without-approver``, ``priorities-missing``, ``priorities-proposed``
+* ``net_signals`` entries: ``signal-basis-missing``, ``signal-basis-orphan``, ``signal-cite-missing``,
+  ``signal-victim-guess`` (errors: a proposal with one is refused), ``signal-class-conflict`` (warning: a
+  record that contradicts the net's class kind)
 * ``constraints`` entries: see ``constraint_lint`` (``constraint-field``, ``primitive-duplicates-rule``,
   ``primitive-redundant``; names and pins are checked with the other sections)
 * citations and bound parts: see ``citation_lint`` (``citation-missing``, ``citation-unverified``,
@@ -61,6 +64,9 @@ from copperlint.intent.evidence import CitationCheck, stale_parts
 from copperlint.intent.patterns.model import pattern_findings
 from copperlint.rules.allowance import basis_missing
 from copperlint.rules.base import Rule
+from copperlint.rules.builtin._signal import FIELDS as SIGNAL_FIELDS
+from copperlint.rules.builtin._signal import MEDIUM_MAX_PS as SIGNAL_MEDIUM_MAX_PS
+from copperlint.rules.builtin._signal import VICTIM_FIELDS as SIGNAL_VICTIM_FIELDS
 from copperlint.rules.params import (
     ParamError,
     analyse_overrides,
@@ -532,6 +538,8 @@ class _Checker:
                     (f"nets[{i}].net", str(as_map(n).get("net")))
                     for i, n in enumerate(as_list(e.entry.get("nets")))
                 ]
+            elif e.kind == "net_signals":
+                names = [(f"nets[{i}]", str(n)) for i, n in enumerate(as_list(e.entry.get("nets")))]
             elif e.kind == "regulators":
                 for key in ("switch_nets", "sensitive_nets", "ignore_nets"):
                     names += [(f"{key}[{i}]", str(n)) for i, n in enumerate(as_list(e.entry.get(key)))]
@@ -556,6 +564,7 @@ class _Checker:
         self.groups()
         self.diff_pairs()
         self.net_classes()
+        self.net_signals()
         self.current_paths()
         self.ground_domains()
         self.keepouts()
@@ -719,6 +728,78 @@ class _Checker:
                     "net_classes",
                     f"{net} has several kinds: {', '.join(sorted(ks))}",
                 )
+
+    def net_signals(self) -> None:
+        """Records of ``net_signals``: every number has its basis, a datasheet or intent basis has its
+        citation, a victim's band and tolerance rest on a datasheet, and a record does not contradict the
+        class kind of its nets (a warning)."""
+        kinds: dict[str, set[str]] = {}
+        for c in self.entries:
+            if c.kind == "net_classes" and isinstance(c.entry.get("kind"), str):
+                for n in as_list(c.entry.get("nets")):
+                    for real in self.nets_matching(str(n)) or [str(n)]:
+                        kinds.setdefault(real, set()).add(str(c.entry["kind"]))
+        for e in self.entries:
+            if e.kind != "net_signals":
+                continue
+            basis, cite = as_map(e.entry.get("basis")), as_map(e.entry.get("cite"))
+            for f in SIGNAL_FIELDS:
+                given, b = f in e.entry, basis.get(f)
+                if given and b is None:
+                    self.add("error", "signal-basis-missing", f"{e.path}.basis", f"{f} has no basis", e.ref)
+                if not given and (b is not None or f in cite):
+                    self.add(
+                        "error",
+                        "signal-basis-orphan",
+                        f"{e.path}.basis",
+                        f"{f} has a basis but no value",
+                        e.ref,
+                    )
+                if given and b in ("datasheet", "intent") and not str(cite.get(f, "")).strip():
+                    self.add(
+                        "error",
+                        "signal-cite-missing",
+                        f"{e.path}.cite",
+                        f"{f} has basis {b} and needs a citation (datasheet page or intent entry id)",
+                        e.ref,
+                    )
+                if given and f in SIGNAL_VICTIM_FIELDS and b is not None and b != "datasheet":
+                    self.add(
+                        "error",
+                        "signal-victim-guess",
+                        f"{e.path}.basis.{f}",
+                        f"{f} of a victim comes from a datasheet only; leave it out when none gives it",
+                        e.ref,
+                    )
+            role, edge = e.entry.get("role"), e.entry.get("edge_rise_ps")
+            for pattern in as_list(e.entry.get("nets")):
+                for net in self.nets_matching(str(pattern)) or [str(pattern)]:
+                    ks = kinds.get(net, set())
+                    fast_kind = sorted(ks & {"clock", "high_speed"})
+                    quiet_kind = sorted(ks & {"analog", "sensitive"})
+                    if role == "victim" and fast_kind:
+                        self.add(
+                            "warning",
+                            "signal-class-conflict",
+                            e.path,
+                            f"{net} is a victim here but its net class says {fast_kind[0]}",
+                            e.ref,
+                        )
+                    elif (
+                        role == "aggressor"
+                        and quiet_kind
+                        and isinstance(edge, int)
+                        and not isinstance(edge, bool)
+                        and edge <= SIGNAL_MEDIUM_MAX_PS
+                    ):
+                        self.add(
+                            "warning",
+                            "signal-class-conflict",
+                            e.path,
+                            f"{net} is an aggressor with an edge of {edge} ps here but its net class "
+                            f"says {quiet_kind[0]}",
+                            e.ref,
+                        )
 
     def ground_domains(self) -> None:
         """A net belongs to one domain; a bridge part touches two of the entry's domains."""
