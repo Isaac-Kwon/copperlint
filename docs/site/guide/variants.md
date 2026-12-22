@@ -16,6 +16,17 @@ the set then shows up in this tab.
 
 The same inputs give the same candidates, so a set can be made again with the same result.
 
+For the whole board, each candidate takes every group off the board and places them all again, then tidies the loose
+parts. A group whose parts are held by tracks is not placed again, and the set lists it as kept; its parts that no
+track holds can still move a little when the loose parts are tidied. The set also
+carries the board as it is now, as a reference to compare with; it is not a candidate and cannot be picked.
+
+A set that cannot be made says why at once, and no candidate is made:
+
+- there is no assembly plan (propose and approve one first);
+- tracks hold every part a run could move, or a part of every placed group (remove those tracks in KiCad);
+- nothing on the board was placed by Assemble yet (run Assemble first).
+
 ## Read the table
 
 Each row is one candidate: **Rank**, **Name**, **Strategy**, HARD, SOFT, **Moved** (parts), **Open (coarse)** and, for
@@ -42,6 +53,9 @@ Toggles for the pictures:
 **Route fully (R)** routes the chosen candidate on a copy so that its picture shows real tracks. Routing is only a
 preview: the tracks are never applied to your board, and the copy is not kept beside it. The copy is made from the
 board as it is now in your session, so unsaved moves and tracks count.
+
+If the router closed a connection although a HARD rule breaks, a warning under the picture says so and lists the
+first five of them.
 
 ## Keys
 

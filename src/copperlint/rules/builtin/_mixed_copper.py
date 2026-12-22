@@ -6,9 +6,10 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
+from math import isqrt
 
 from copperlint.copper import Capsule, CopperModel, Ring, polyline_covered_length, segment_polygon_intervals
-from copperlint.copper.kernels import Pt, isqrt_round
+from copperlint.copper.kernels import Pt, isqrt_round, seg_seg_d2n
 from copperlint.core.model import Polygon
 
 
@@ -109,3 +110,70 @@ def coupled_length(
             total += n
             first = first or v.a
     return total, first
+
+
+@dataclass(frozen=True, slots=True)
+class Coupling:
+    """What :func:`coupled_length` measured, with where and how closely: the layers with coupled length (stack
+    index order), the smallest edge-to-edge gap (floor 0) and the track widths of the closest pair, and the
+    start of the longest coupled victim segment."""
+
+    total: int
+    layers: tuple[int, ...]
+    gap: int
+    widths: tuple[int, int]
+    at: Pt | None
+
+
+def coupled_detail(
+    victim: Sequence[Seg],
+    aggressor: Sequence[Seg],
+    offsets: tuple[int, ...],
+    diameter: Callable[[Seg, Seg], int],
+) -> Coupling:
+    """:func:`coupled_length` with the layers, the closest gap and the widths of the coupled pieces."""
+    total = 0
+    layers: set[int] = set()
+    best: tuple[int, int, int, int] | None = None  # (gap, centre distance, victim width, aggressor width)
+    longest = 0
+    at: Pt | None = None
+    for v in victim:
+        if v.via:
+            continue
+        vb = v.box()
+        shapes: list[Capsule] = []
+        near: list[tuple[Seg, int]] = []
+        for g in aggressor:
+            if g.layer - v.layer not in offsets:
+                continue
+            d = diameter(v, g)
+            gb = g.box()
+            r = d // 2
+            if gb[2] + r < vb[0] or gb[0] - r > vb[2] or gb[3] + r < vb[1] or gb[1] - r > vb[3]:
+                continue
+            shapes.append(Capsule(g.a, g.b, d))
+            near.append((g, d))
+        if not shapes:
+            continue
+        n = polyline_covered_length([v.a, v.b], shapes)
+        if n <= 0:
+            continue
+        total += n
+        layers.add(v.layer)
+        if n > longest:
+            longest, at = n, v.a
+        within: list[tuple[int, int, int, int]] = []
+        every: list[tuple[int, int, int, int]] = []
+        for g, d in near:
+            num, den = seg_seg_d2n(v.a, v.b, g.a, g.b)
+            centre = isqrt(num // den)
+            row = (max(0, centre - (v.width + g.width) // 2), centre, v.width, g.width)
+            every.append(row)
+            if 2 * centre <= d:
+                within.append(row)
+        pick = min(within or every)
+        if best is None or pick < best:
+            best = pick
+    if best is None:
+        return Coupling(total, tuple(sorted(layers)), 0, (0, 0), at)
+    return Coupling(total, tuple(sorted(layers)), best[0], (best[2], best[3]), at)

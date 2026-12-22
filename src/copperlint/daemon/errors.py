@@ -89,6 +89,9 @@ CODES: dict[str, tuple[bool, int]] = {
     "hand_scope": (False, 409),
     "hand_incomplete": (False, 409),
     "hand_hard": (False, 409),
+    # placement variants (copperlint/variants@0): a set that cannot start
+    "copper_held": (False, 409),
+    "nothing_placed": (False, 409),
 }
 
 

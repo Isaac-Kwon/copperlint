@@ -1,5 +1,5 @@
 ---
-translates: 8bd6fa5f4ba3
+translates: 41f5c09ec00b
 ---
 
 # Design intent
@@ -70,6 +70,30 @@ approvate:
 | `CON-NET-VIAS` | il numero massimo di via su una net |
 
 Vincoli e limiti possono riportare `citations` (hash del documento, pagina, citazione) in modo che un numero sia riconducibile alla sua fonte.
+
+## Segnali delle net
+
+`net_signals` contiene fatti di velocità e di rumore per net, così che i controlli successivi e il router sappiano
+quanto è veloce una net e quanto rumore tollera. Ogni record indica `nets` (nomi o glob) e fornisce alcuni dei
+seguenti campi, tutti interi:
+
+| Campo | Unità | Significato |
+| --- | --- | --- |
+| `role` | | `aggressor` (genera fronti veloci), `victim` (richiede un percorso silenzioso) o `both` |
+| `edge_rise_ps` | ps | fronte 10-90 % più veloce della net, con il suo carico e la sua alimentazione |
+| `toggle_khz` | kHz | frequenza massima di clock, di bit o di commutazione; 0 significa statico |
+| `bandwidth_khz` | kHz | vittima: la banda di segnale che deve restare pulita |
+| `swing_mv` | mV | aggressore: l'ampiezza di un fronte |
+| `noise_tolerance_uv` | uV | vittima: il massimo rumore accoppiato che la net tollera; per un ingresso di convertitore, mezzo LSB |
+
+Un campo omesso è sconosciuto, mai zero. Ogni numero richiede una `basis` (`datasheet`, `intent` o `heuristic`), e
+`datasheet` e `intent` richiedono anche una `cite`: il datasheet con pagina o tabella, oppure l'id della voce di
+intento da cui viene il numero. `bandwidth_khz` e `noise_tolerance_uv` di una vittima vengono solo da un datasheet e non
+sono mai stimati; una vittima che non li ha è considerata intollerante. Il pianificatore propone record con valori
+predefiniti approssimativi per categoria, marcati `heuristic`; una persona li approva come ogni altra voce, e solo i
+record approvati vengono letti. Un record che contraddice una classe di net (una vittima su una net `clock`, un
+aggressore veloce su una net `analog`) è un avviso del controllo dell'intento. Nessuna regola legge ancora i record:
+cambiano l'hash dell'intento e nient'altro nel rapporto di lint.
 
 ## Altre sezioni
 

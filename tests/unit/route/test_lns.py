@@ -34,7 +34,7 @@ def test_the_search_never_ends_with_more_open_connections() -> None:
     args = lns_args(6, 6, 1, CROSSING)
     off = words(run(args, v2_params(args[-1], lns=0)))
     on = words(run(args, v2_params(args[-1], seed=3)))
-    assert on[16] <= off[16]
+    assert on[17] <= off[17]
     assert 0 <= _lns(on)["best"] <= _lns(on)["steps"]
 
 
@@ -68,7 +68,7 @@ def test_warm_start_and_forced_nets() -> None:
     first = words(run(args, params))
     # the first round's routes, as a WARM section
     body: list[int] = []
-    at = 23  # the per-net part, after the six key words and the empty term-state block
+    at = 24  # the per-net part, after the unit block, the six key words and the empty term-state block
     n = 36
     for net in range(first[4]):
         n_conn = first[at + 1]
@@ -83,7 +83,7 @@ def test_warm_start_and_forced_nets() -> None:
     warm = [1, len(body), *body]
     second = words(run(args, params, [*warm, 2, 1, 0]))
     assert second[6] == second[7] == 0  # stages 1 and 2 skipped
-    assert second[16] <= first[16]
+    assert second[17] <= first[17]
     assert n == 36
     # malformed sections are declined
     assert run(args, params, [2, 1, 9]) is None
@@ -100,7 +100,7 @@ def test_forced_net_counts_as_open_until_rerouted(monkeypatch: pytest.MonkeyPatc
     params = v2_params(args[-1], seed=2)
     first = words(run(args, params))
     body: list[int] = []
-    at = 23  # the per-net part, after the six key words and the empty term-state block
+    at = 24  # the per-net part, after the unit block, the six key words and the empty term-state block
     for net in range(first[4]):
         n_conn = first[at + 1]
         body += [net, n_conn]
@@ -111,4 +111,4 @@ def test_forced_net_counts_as_open_until_rerouted(monkeypatch: pytest.MonkeyPatc
             at += 5 + 2 * count
     second = words(run(args, params, [1, len(body), *body, 2, 1, 0]))
     assert second[9] >= 1  # the forced net is blamed although nothing is open
-    assert second[16] == 0
+    assert second[17] == 0

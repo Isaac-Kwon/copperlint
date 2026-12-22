@@ -20,14 +20,20 @@ import copy
 import dataclasses
 import hashlib
 import json
+import logging
+import multiprocessing
 import os
+import pickle
 import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
+
+import numpy as np
 
 from copperlint import _native
 from copperlint.assembling import (
@@ -37,6 +43,10 @@ from copperlint.assembling import (
     Pose,
     Snapshot,
     StrategyHooks,
+    _copper_note,  # pyright: ignore[reportPrivateUsage]
+    _copper_refs,  # pyright: ignore[reportPrivateUsage]
+    _copper_stop,  # pyright: ignore[reportPrivateUsage]
+    lift_redone,
 )
 from copperlint.core.model import Placement, fab_hash, intent_hash
 from copperlint.core.units import mm_to_nm, nm_to_mm
@@ -69,11 +79,16 @@ if TYPE_CHECKING:
 JsonDict = dict[str, Any]
 MAX_AUTO_STEPS: Final = 400
 """Most assembly steps one run of a variant takes (a count, never time)."""
+LOG: Final = logging.getLogger(__name__)
 MAX_WORKERS: Final = 4
+CANCEL_POLL_S: Final = 0.5
+"""How often a set waiting on its worker processes looks at the job's cancel flag."""
 ROWS_PER_PAGE: Final = 8
 PAGE_CHARS: Final = 5500
 """A read page stays under the MCP page budget (6000 characters) with room for the envelope."""
 LABELS: Final = "ABCDEFGH"
+REFERENCE_LABEL: Final = "now"
+"""Label of the reference row: the board as it is."""
 MESSAGE_MAX: Final = 80
 """Longest KiCad commit message of a pick."""
 LOCK_WAIT_S: Final = 5.0
@@ -94,11 +109,14 @@ LOCKED_CODES: Final = ("locked", "held", "hand_group")
 
 class MemBackend:
     """The assembler's backend over memory: the board snapshot and the plan document are copies, a commit
-    only moves the poses of the copy. Used by one run on one thread."""
+    only moves the poses of the copy. Used by one run on one thread. The state hash after a commit is a
+    digest of the poses that differ from the start board, so two runs that reach the same board share it
+    (and a memo hit)."""
 
     def __init__(self, snap: Snapshot, doc: dict[str, Any]) -> None:
         self.actor = _ANSWER_ACTOR
         self.snap = snap
+        self._origin = snap
         self.doc = copy.deepcopy(doc)
 
     def snapshot(self) -> Snapshot:
@@ -120,15 +138,22 @@ class MemBackend:
         x, y, rot = pl.x.copy(), pl.y.copy(), pl.rot.copy()
         for r, (px, py, pr) in sorted(poses.items()):
             x[r], y[r], rot[r] = int(px), int(py), int(pr)
+        parked = self.snap.parked - frozenset(release)
+        o = self._origin.placement
+        rows = np.flatnonzero((x != o.x) | (y != o.y) | (rot != o.rot))
         digest = hashlib.sha256(
             vids.canonical(
-                [self.snap.state_hash, sorted([r, *map(int, p)] for r, p in poses.items())]
+                [
+                    self._origin.state_hash,
+                    [[int(r), int(x[r]), int(y[r]), int(rot[r])] for r in rows],
+                    sorted(parked),
+                ]
             ).encode()
         ).hexdigest()
         self.snap = dataclasses.replace(
             self.snap,
             placement=dataclasses.replace(pl, x=x, y=y, rot=rot),
-            parked=self.snap.parked - frozenset(release),
+            parked=parked,
             state_hash="mem:" + digest[:24],
         )
         return Commit(True, self.snap.hard, self.snap.hard, len(poses))
@@ -144,8 +169,10 @@ def _h(seed: int, text: str) -> int:
     return int.from_bytes(hashlib.sha256(f"{seed}:{text}".encode()).digest()[:4], "big")
 
 
-def hooks_for(kind: str, seed: int) -> StrategyHooks | None:
-    """The assembler hooks of a strategy: only the order or set of what a run tries, never a pose."""
+def hooks_for(kind: str, seed: int, roots: Sequence[str] = ()) -> StrategyHooks | None:
+    """The assembler hooks of a strategy: only the order or set of what a run tries, never a pose.
+    ``roots``: the clusters the run places again (the ``seed`` strategy drops the best clean site of one of
+    them, picked by the seed)."""
     if kind == "floor_order":
 
         def order(plan: Any, snap: Snapshot, cur: dict[str, tuple[int, int]]) -> dict[str, tuple[int, int]]:
@@ -157,17 +184,55 @@ def hooks_for(kind: str, seed: int) -> StrategyHooks | None:
 
         return StrategyHooks(floor_order=order)
     if kind == "rotations":
-        turns = (0, 1, 2, 3)
-        k = seed % 4
-        mirror = (seed // 4) % 2 == 1
-        seq = tuple(turns[(i + k) % 4] for i in range(4))
-        return StrategyHooks(rotations=lambda c: tuple(reversed(seq)) if mirror else seq)
+        # two opposite quarter turns per cluster, which pair picked by the seed and the cluster
+        def quarters(c: Any) -> tuple[int, ...]:
+            k = _h(seed, str(getattr(c, "id", ""))) % 2
+            return (k, k + 2)
+
+        return StrategyHooks(rotations=quarters)
     if kind == "nearest_site":
         return StrategyHooks(nearest_site=lambda mode: True)
+    if kind == "seed" and roots:
+        pick = sorted(roots)[_h(seed, "floor_skip") % len(roots)]
+        return StrategyHooks(floor_skip=lambda c: 1 if getattr(c, "id", None) == pick else 0)
     return None
 
 
 # ---------------------------------------------------------------------------------------------- one run
+
+
+class Refusal(Exception):
+    """A variants run that cannot start: one clear reason instead of a set of failed rows."""
+
+    def __init__(self, code: str, message: str, details: JsonDict | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.details = details
+
+    def service_error(self) -> ServiceError:
+        return ServiceError(self.code, self.message, details=self.details)
+
+
+@dataclass(frozen=True, slots=True)
+class Start:
+    """What every run of a set starts from (made once, before any run; plain data, so it pickles)."""
+
+    base: Snapshot
+    """The board as it is: a variant's moves are its differences from it."""
+    snap: Snapshot
+    """The board the runs start on (board scope: the bodies placed again are lifted beside the outline)."""
+    doc: dict[str, Any]
+    """The plan with the scope's clusters ready to be placed again."""
+    scope: str
+    roots: tuple[str, ...]
+    """The clusters placed again."""
+    kept: tuple[tuple[str, str], ...] = ()
+    """Clusters of the scope left where they are, with the reason (``copper``: their tracks hold a part)."""
+    sub: frozenset[str] | None = None
+    """Cluster scope: the clusters of the subtree."""
+    inside: frozenset[int] | None = None
+    """Cluster scope: the rows of the subtree's members."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +246,10 @@ class RunResult:
     final: Placement | None = None
     bodies: dict[str, Any] = field(default_factory=lambda: {})
     statuses: dict[str, str] = field(default_factory=lambda: {})
+
+    def moves_hash(self) -> str | None:
+        """The run's ``moves_hash``; ``None`` for a failed run."""
+        return None if self.status == "failed" else vids.moves_hash(_moves_doc(self.moves))
 
 
 def scope_doc(scope: str) -> JsonDict:
@@ -201,17 +270,99 @@ def replace_ops(doc: Mapping[str, Any], scope: str) -> list[JsonDict]:
     ]
 
 
+RERUN_KEYS: Final = ("compact", "compact_note", "fill", "refine")
+"""Board-wide steps a board variant runs again after its floors (their ``progress`` marks are dropped)."""
+
+
+def prepare_scope(base: Snapshot, doc: Mapping[str, Any] | None, scope: str) -> Start:
+    """Check that a set of the scope can be made and make what its runs start from. Raises ``Refusal``:
+    ``no_plan`` (no assembly plan), ``copper_held`` (tracks hold every part a run could move, or every
+    placed group of the scope), ``nothing_placed`` (nothing in the scope was placed by Assemble), or the
+    plan's own refusal of placing the cluster again. A board scope places every free top cluster again
+    together; a top cluster whose parts include one its tracks hold is left out (``kept``)."""
+    if doc is None:
+        raise Refusal("no_plan", "there is no assembly plan: propose and approve an assembly plan first")
+    if _copper_stop(base):
+        raise Refusal("copper_held", _copper_note(base), {"parts": _copper_refs(base)[:20]})
+    held = base.copper_held
+    work: dict[str, Any] = copy.deepcopy(dict(doc))
+    by = {c["id"]: c for c in work.get("clusters", [])}
+    if scope != vplan.BOARD:
+        if scope not in by:
+            raise Refusal("unknown_cluster", f"no cluster {scope!r} in the plan")
+        if by[scope].get("status", "todo") != "placed":
+            raise Refusal("nothing_placed", f"{scope} is not placed yet: run Assemble first")
+        sub = subtree_ids(work, scope)
+        inside = scope_rows(work, sub, base.static)
+        if inside & held:
+            raise Refusal(
+                "copper_held",
+                f"tracks hold parts of {scope}; remove those tracks in KiCad to let them move",
+                {"parts": _copper_refs(base, inside)[:20]},
+            )
+        new, res = edits.apply_ops(work, [replace_ops(work, scope)[0]], base.static, base.intent, "person")
+        bad = next((r["error"] for r in res if not r["ok"]), None)
+        if bad is not None:
+            raise Refusal(str(bad.get("code") or "invalid_plan"), str(bad.get("message") or "refused"))
+        work = new
+        for c in work["clusters"]:
+            if c["id"] not in sub and c.get("status", "todo") != "placed":
+                c["status"] = "skipped"
+        # a cluster's set moves only that cluster's subtree: the rest of the plan is left out of the run and
+        # its rows are frozen, so no step can place or move them
+        outside = frozenset(set(range(len(base.static.footprints))) - inside)
+        snap = dataclasses.replace(base, frozen=base.frozen | outside)
+        return Start(base, snap, work, scope, (scope,), (), frozenset(sub), frozenset(inside))
+    placed = [op["cluster"] for op in replace_ops(work, scope)]
+    if not placed:
+        raise Refusal(
+            "nothing_placed", "no group on the board was placed by Assemble yet: run Assemble first"
+        )
+    roots: list[str] = []
+    kept: list[tuple[str, str]] = []
+    for cid in placed:
+        if scope_rows(work, subtree_ids(work, cid), base.static) & held:
+            kept.append((cid, "copper"))
+            continue
+        op = {"op": "replace_cluster", "cluster": cid}
+        new, res = edits.apply_ops(work, [op], base.static, base.intent, "person")
+        bad = next((r["error"] for r in res if not r["ok"]), None)
+        if bad is not None:
+            kept.append((cid, str(bad.get("code") or "refused")))
+            continue
+        work = new
+        roots.append(cid)
+    if not roots:
+        if any(why == "copper" for _c, why in kept):
+            raise Refusal(
+                "copper_held",
+                "tracks hold a part of every placed group; remove those tracks in KiCad to let them move",
+                {"kept": [{"cluster": c, "reason": r} for c, r in kept]},
+            )
+        raise Refusal(
+            "nothing_placed",
+            "no placed group can be placed again (a person places them)",
+            {"kept": [{"cluster": c, "reason": r} for c, r in kept]},
+        )
+    prog = work.setdefault("progress", {})
+    prog["redo_scope"] = "board"
+    for k in RERUN_KEYS:
+        prog.pop(k, None)
+    snap, _lifted = lift_redone(base, work, roots)
+    return Start(base, snap, work, scope, tuple(roots), tuple(kept))
+
+
 def run_one(
-    base: Snapshot,
-    doc: Mapping[str, Any] | None,
-    scope: str,
+    start: Start,
     run: vplan.Run,
     base_ref: Mapping[str, Any],
     memo: StageMemo | None,
     cancelled: Callable[[], bool],
 ) -> RunResult:
-    """One strategy run on a memory copy. A run that cannot finish (no plan, a step that needs a person, a
-    stop) is a ``failed`` row with the reason, never an exception."""
+    """One strategy run on a memory copy. A run that cannot finish (a step that needs a person, a stop) is a
+    ``failed`` row with the reason, never an exception. Only the ``seed`` strategy changes the plan's seed:
+    the others steer with their hooks alone, so they share stage and floor results through ``memo``."""
+    scope = start.scope
     vid = vids.variant_id(
         base_ref, scope_doc(scope), {"kind": run.kind, "params": dict(run.params)}, run.seed
     )
@@ -219,40 +370,14 @@ def run_one(
     def fail(msg: str) -> RunResult:
         return RunResult(run, vid, "failed", error=msg[:300])
 
-    if doc is None:
-        return fail("there is no assembly plan; plan the board first")
     if run.kind == "layout_from":
         return fail("layout_from needs a source cluster; it is not part of this run")
-    try:
-        ops = replace_ops(doc, scope)
-    except ValueError as exc:
-        return fail(str(exc))
-    work: dict[str, Any] = copy.deepcopy(dict(doc))
-    done = 0
-    for op in ops:
-        new, res = edits.apply_ops(work, [op], base.static, base.intent, "person")
-        if all(r["ok"] for r in res):
-            work, done = new, done + 1
-        elif scope != vplan.BOARD:
-            err = next((r["error"]["message"] for r in res if not r["ok"]), "refused")
-            return fail(str(err))
-    if done == 0:
-        return fail("nothing in this scope is placed, so there is nothing to place again")
-    work.setdefault("progress", {})["seed"] = run.seed
-    inside: set[int] | None = None
-    sub: set[str] | None = None
-    if scope != vplan.BOARD:
-        # a cluster's set moves only that cluster's subtree: the rest of the plan is left out of the run and
-        # its rows are frozen, so no step can place or move them
-        sub = subtree_ids(work, scope)
-        inside = scope_rows(work, sub, base.static)
-        for c in work["clusters"]:
-            if c["id"] not in sub and c.get("status", "todo") != "placed":
-                c["status"] = "skipped"
-        outside = frozenset(set(range(len(base.static.footprints))) - inside)
-        base = dataclasses.replace(base, frozen=base.frozen | outside)
-    mem = MemBackend(base, work)
-    asm = Assembler(mem, stage_memo=memo, hooks=hooks_for(run.kind, run.seed))
+    work: dict[str, Any] = copy.deepcopy(start.doc)
+    if run.kind == "seed":
+        work.setdefault("progress", {})["seed"] = run.seed
+    mem = MemBackend(start.snap, work)
+    asm = Assembler(mem, stage_memo=memo, hooks=hooks_for(run.kind, run.seed, start.roots))
+    sub = None if start.sub is None else set(start.sub)
     ran: dict[str, Any] = {"stopped": "max_steps", "time_capped": []}
     try:
         if sub is None:
@@ -275,11 +400,12 @@ def run_one(
     if ran["stopped"] != "done":
         return fail(f"the run stopped: {ran['stopped']}")
     capped = bool(ran.get("time_capped"))
+    base = start.base
     moves = diff_moves(base, mem.snap.placement)
-    if inside is not None:
-        keys = {base.static.footprints[r].key for r in inside}
+    if start.inside is not None:
+        keys = {base.static.footprints[r].key for r in start.inside}
         moves = {k: v for k, v in moves.items() if k in keys}
-    bodies, statuses = plan_delta(doc, mem.doc)
+    bodies, statuses = plan_delta(start.doc, mem.doc)
     if sub is not None:
         bodies = {k: v for k, v in bodies.items() if k in sub}
         statuses = {k: v for k, v in statuses.items() if k in sub}
@@ -294,6 +420,160 @@ def run_one(
         bodies,
         statuses,
     )
+
+
+# ---------------------------------------------------------------------------------------------- many runs
+
+_WORKER: dict[str, Any] = {}
+"""A worker process's start, base and memo (set once by ``_worker_init``)."""
+
+
+def _watch_parent() -> None:
+    """End this worker when the daemon is gone, however it ended (a detached one leaves by ``os._exit``)."""
+    parent = multiprocessing.parent_process()
+    if parent is None:
+        return
+
+    def watch() -> None:
+        parent.join()  # returns when the parent's sentinel fires
+        os._exit(1)
+
+    threading.Thread(target=watch, name="copperlint-parent-watch", daemon=True).start()
+
+
+def _worker_init(payload: Any, cancel: Any) -> None:
+    _watch_parent()
+    try:
+        start, base_ref = pickle.loads(payload)
+    except Exception:  # noqa: BLE001 - the parent sees BrokenProcessPool and reruns the set in its thread
+        os._exit(3)
+    _WORKER.update(start=start, base_ref=base_ref, cancel=cancel, memo=StageMemo())
+
+
+def _worker_run(run: vplan.Run) -> RunResult:
+    w = _WORKER
+    return run_one(w["start"], run, w["base_ref"], w["memo"], w["cancel"].is_set)
+
+
+def _pickled(*objs: Any) -> bytes | None:
+    try:
+        return pickle.dumps(objs)
+    except (pickle.PicklingError, TypeError, AttributeError):
+        return None
+
+
+_POOLS: list[ProcessPoolExecutor] = []
+"""Pools with live worker processes (``terminate_workers`` ends them before a hard exit)."""
+
+
+def _kill(pool: ProcessPoolExecutor) -> None:
+    """Stop a pool's processes now (their runs are discarded) and forget it."""
+    # private, but the only handle on the processes; None once shutdown() ran (a second kill)
+    procs = list((getattr(pool, "_processes", None) or {}).values())
+    pool.shutdown(wait=False, cancel_futures=True)
+    for p in procs:
+        try:
+            p.terminate()
+        except (OSError, ValueError, AttributeError):
+            pass
+    if pool in _POOLS:
+        _POOLS.remove(pool)
+
+
+def terminate_workers() -> None:
+    """End every worker process still running; call it before ``os._exit``."""
+    for pool in list(_POOLS):
+        _kill(pool)
+
+
+def worker_count(runs: int) -> int:
+    """Processes for a set: at most ``MAX_WORKERS``, half the cores, one per run."""
+    return max(1, min(MAX_WORKERS, (os.cpu_count() or 2) // 2, runs))
+
+
+def compute_runs(
+    start: Start,
+    runs: Sequence[vplan.Run],
+    base_ref: JsonDict,
+    n: int,
+    workers: int,
+    cancelled: Callable[[], bool],
+    notes: list[str] | None = None,
+) -> tuple[list[RunResult], int]:
+    """The runs of a set, in run order, ``workers`` at a time (processes; 1: in this thread), until the
+    ``n``-th distinct ``moves_hash`` appears (``plan.cut_index``). Returns the results up to that run and
+    the number of runs computed. Runs of the last batch past the cut are discarded, so the set is the same
+    for any number of workers (I-7). Each process keeps its own memo; a memo hit is the recompute.
+    When the processes cannot be used the runs go to this thread and the reason is appended to ``notes``."""
+    out: list[RunResult] = []
+    computed = 0
+
+    def cut() -> int | None:
+        return vplan.cut_index([r.moves_hash() for r in out], n)
+
+    def in_thread() -> tuple[list[RunResult], int]:
+        memo = StageMemo()
+        done: list[RunResult] = []
+        count = 0
+        for run in runs:
+            if cancelled():
+                break
+            done.append(run_one(start, run, base_ref, memo, cancelled))
+            count += 1
+            end = vplan.cut_index([r.moves_hash() for r in done], n)
+            if end is not None:
+                return done[:end], count
+        return done, count
+
+    payload = _pickled(start, base_ref) if workers > 1 else None
+    if workers > 1 and payload is None:
+        _fallback(notes, "the board input cannot be sent to a worker process")
+        workers = 1
+    if workers <= 1:
+        return in_thread()
+    mp = multiprocessing.get_context("spawn")
+    stop = mp.Event()
+    pool = ProcessPoolExecutor(
+        max_workers=workers, mp_context=mp, initializer=_worker_init, initargs=(payload, stop)
+    )
+    _POOLS.append(pool)
+    try:
+        for i in range(0, len(runs), workers):
+            if cancelled():
+                stop.set()
+                break
+            futs = [pool.submit(_worker_run, r) for r in runs[i : i + workers]]
+            pending = set(futs)
+            while pending:
+                _done, pending = wait(pending, timeout=CANCEL_POLL_S)
+                if cancelled():
+                    stop.set()  # the workers' runs stop at their next step
+            out += [f.result() for f in futs]
+            computed += len(futs)
+            end = cut()
+            if end is not None:
+                return out[:end], computed
+        return out, computed
+    except BrokenProcessPool:
+        _fallback(notes, "a worker process could not start or read the board")
+        _kill(pool)
+        return in_thread()
+    except BaseException:
+        _kill(pool)
+        raise
+    finally:
+        if pool in _POOLS:  # an earlier _kill already ended and forgot it
+            if cancelled():
+                _kill(pool)
+            else:
+                pool.shutdown(wait=True)
+                _POOLS.remove(pool)
+
+
+def _fallback(notes: list[str] | None, why: str) -> None:
+    LOG.warning("variants: running the set in one thread (slower): %s", why)
+    if notes is not None:
+        notes.append(why)
 
 
 def subtree_ids(doc: Mapping[str, Any], cid: str) -> set[str]:
@@ -387,6 +667,26 @@ def score_doc(summary: Mapping[str, Any]) -> JsonDict:
     return {"hard": hard, "hard_mag": mag, "soft": soft, "by_rule": dict(sorted(top.items()))}
 
 
+def reference_row(snap: Snapshot) -> JsonDict:
+    """The board as it is, scored as a variant row is: the reference a set is read against (no moves)."""
+    rep = lint(
+        snap.static, snap.placement, snap.routing, snap.intent, snap.fab, snap.ruleset, facts=snap.facts
+    )
+    cp = coarse_preview(snap.static, snap.placement, snap.routing, snap.intent, snap.fab, snap.facts, {})
+    rudy = cp.rudy
+    return {
+        "label": REFERENCE_LABEL,
+        "moves_hash": vids.moves_hash([]),
+        "score": score_doc(rep["body"]["summary"]),
+        "metrics": {
+            "moved": 0, "spread_ratio": 0.0, "hpwl_mm": hpwl_mm(snap, snap.placement),
+            "rudy_peak": float(rudy["peak_utilisation"]),
+            "rudy_overflow_tiles": sum(1 for u in rudy["util_permille"] if u > 1000),
+            "coarse": {"open": cp.open, "connections": cp.connections}, "route": None,
+        },
+    }  # fmt: skip
+
+
 def _moves_doc(moves: Mapping[str, tuple[int, int, int]]) -> list[JsonDict]:
     return [vm.move_doc(k, *p) for k, p in sorted(moves.items())]
 
@@ -478,6 +778,10 @@ class VariantService:
         if self.s.assembly_plan_path() is None:
             raise ServiceError("unavailable", "the session has no project folder for variants")
         self._root()
+        try:  # one clear refusal now, before a job starts (no plan, copper, nothing placed)
+            prepare_scope(self.s.assembly_snapshot(), self.asm.plan_doc(), scope)
+        except Refusal as exc:
+            raise exc.service_error() from exc
 
         def body(job: Any) -> tuple[str, JsonDict]:
             return self._run_body(job, scope, req)
@@ -490,11 +794,14 @@ class VariantService:
         doc = self.asm.plan_doc()
         base = self._current(snap)
         cancelled: Callable[[], bool] = job.cancel.is_set
-        runs = vplan.plan_runs(scope, doc is not None, req)
-        memo = StageMemo()
-        workers = max(1, min(MAX_WORKERS, os.cpu_count() or 1, len(runs)))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            results = list(pool.map(lambda r: run_one(snap, doc, scope, r, base, memo, cancelled), runs))
+        try:
+            start = prepare_scope(snap, doc, scope)
+        except Refusal as exc:
+            raise exc.service_error() from exc
+        runs = vplan.plan_runs(scope, True, req)
+        workers = worker_count(len(runs))
+        notes: list[str] = []
+        results, _computed = compute_runs(start, runs, base, req.n, workers, cancelled, notes)
         if cancelled():
             return "cancelled", {"set": None}
         request = {
@@ -505,7 +812,7 @@ class VariantService:
             "mode": req.mode,
         }
         sid = vids.set_id(base, scope_doc(scope), request)
-        out = self.build_set(snap, base, scope, sid, request, req, results, cancelled)
+        out = self.build_set(snap, base, scope, sid, request, req, results, cancelled, left=start.kept)
         with self._guard:
             self._latest[scope] = sid
         emit = getattr(self.s, "_emit", None)
@@ -516,6 +823,8 @@ class VariantService:
             "scope": scope,
             "variants": len(out["variants"]),
             "dropped": len(out["dropped"]),
+            "workers": 1 if notes else workers,
+            "fallback": notes[0] if notes else None,
         }
 
     def build_set(
@@ -528,8 +837,12 @@ class VariantService:
         req: vplan.Request,
         results: Sequence[RunResult],
         cancelled: Callable[[], bool],
+        *,
+        left: Sequence[tuple[str, str]] = (),
     ) -> JsonDict:
-        """Score, dedup, rank and write a set. Pure of the board except for the files it writes."""
+        """Score, dedup, rank and write a set. Pure of the board except for the files it writes. The index
+        carries the board as it is as a ``reference`` row (no moves, never picked, not one of the N) and the
+        clusters the runs left where they are (``kept``)."""
         folder = self._folder(sid)
         ready = [r for r in results if r.status != "failed"]
         failed = [r for r in results if r.status == "failed"]
@@ -638,7 +951,10 @@ class VariantService:
             "schema": vm.SCHEMA, "kind": "index", "set": sid, "scope": scope_doc(scope), "base": base,
             "request": request, "variants": rows, "picked": None,
             "dropped": [{"id": a, "same_as": b} for a, b in dropped],
+            "reference": reference_row(snap),
         }  # fmt: skip
+        if left:
+            index["kept"] = [{"cluster": c, "reason": r} for c, r in left]
         _write(folder / "index.json", index)
         return index
 
@@ -687,6 +1003,15 @@ class VariantService:
             body["picked"] = idx["picked"]["id"]
         if idx["dropped"]:
             body["dropped"] = len(idx["dropped"])
+        ref = idx.get("reference")
+        if ref is not None:  # the board as it is, for comparison: not a variant, never picked
+            sc = ref["score"]
+            body["reference"] = {
+                "label": ref["label"], "hard": sc["hard"], "hard_mag": sc["hard_mag"], "soft": sc["soft"],
+                "coarse_open": ref["metrics"]["coarse"]["open"],
+            }  # fmt: skip
+        if idx.get("kept"):
+            body["kept"] = idx["kept"]
         out["body"] = body
         if not running:
             out["status"] = "ready"
@@ -1071,7 +1396,10 @@ def _table_row(row: Mapping[str, Any], route: Mapping[str, Any] | None) -> JsonD
     }  # fmt: skip
     r = m.get("route")
     if r is not None:
-        out["route"] = {"completion": r["completion"], "vias": r["vias"], "open": r["open"]}
+        out["route"] = {
+            "completion": r["completion"], "vias": r["vias"], "open": r["open"],
+            "force_closed": r.get("force_closed", 0),
+        }  # fmt: skip
     return out
 
 
@@ -1084,8 +1412,22 @@ def _route_view(route: Mapping[str, Any], stale: bool) -> JsonDict:
         out["full"] = {
             "completion": full["completion"], "vias": len(full["vias"]), "open": len(full["open"]),
             "length_mm": full["length_mm"], "tracks": len(full["tracks"]) + int(full.get("more", 0)),
+            "force_closed": full.get("force_closed", []),
+            "force_closed_more": int(full.get("force_closed_more", 0)),
         }  # fmt: skip
     return out
 
 
-__all__ = ["MemBackend", "RunResult", "VariantService", "hooks_for", "run_one"]
+__all__ = [
+    "MemBackend",
+    "Refusal",
+    "RunResult",
+    "Start",
+    "VariantService",
+    "compute_runs",
+    "terminate_workers",
+    "hooks_for",
+    "prepare_scope",
+    "run_one",
+    "worker_count",
+]

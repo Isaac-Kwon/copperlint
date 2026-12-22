@@ -298,7 +298,17 @@ def test_payer_side_default() -> None:
 def test_every_row_names_a_rule_with_a_term_kind() -> None:
     for r in I9_TERMS:
         assert rows_for(r.rule)
-        assert r.kind.split(":")[0] in ("field", "path", "net")
+        assert r.kind.split(":")[0] in ("field", "path", "net", "zone")
+
+
+def test_the_zone_rows_name_the_rules_the_router_zones_read() -> None:
+    """The zone cost in the router's key is PART-AD's and AN-DIG-UNDER's reported cost, through their own
+    limits; a crossing row waits for a crossing rule."""
+    rows = {r.rule: r for r in I9_TERMS if r.kind == "zone:inside"}
+    assert sorted(rows) == ["AN-DIG-UNDER", "PART-AD"]
+    assert rows["PART-AD"].limit_params == ("min_net_inside_mm",)
+    assert rows["AN-DIG-UNDER"].limit_params == ("max_under_mm",)
+    assert not [p for p in check_table(REGISTRY.rules()) if p.startswith(("PART-AD/", "AN-DIG-UNDER/"))]
 
 
 class _Fake:

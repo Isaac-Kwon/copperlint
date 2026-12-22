@@ -216,6 +216,11 @@
       "type": "array",
       "items": {"$ref": "#/$defs/routingEntry"}
     },
+    "net_signals": {
+      "description": "Per-net speed and noise facts: how fast the edges of a net are, how often it toggles, and for a victim the band that must stay clean and the noise it tolerates. Every number is an integer (ps, kHz, mV, uV) with a basis (`datasheet`, `intent` or `heuristic`) and a citation per field. Rules and the router read approved entries only; no rule reads them yet, so a record changes the intent hash and nothing else. Victim `bandwidth_khz` and `noise_tolerance_uv` come from a datasheet only, never from a guess: a victim without them counts as intolerant.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/netSignal"}
+    },
     "attestations": {"type": "array", "items": {"$ref": "#/$defs/attestation"}}
   },
   "$defs": {
@@ -1260,7 +1265,50 @@
             "grid_pitch_mm": {"type": "number", "minimum": 0.05},
             "via_cost": {"type": "integer", "exclusiveMinimum": 0},
             "iterations": {"type": "integer", "minimum": 1, "maximum": 200},
-            "budget": {"type": "integer", "minimum": 0}
+            "budget": {"type": "integer", "minimum": 0},
+            "zone_mode": {"description": "Keep nets out of the zones they do not belong to: `off` (default, nothing changes), `cost` (a search price for every net inside a zone it is foreign to) or `wall` (a closed wall wherever a path exists; a connection with no other path is routed through it and counted in route@0 `stats.zone_relaxed`). `copperlint route --zones` overrides it. A wall or price on a partition boundary outside a crossing window waits for a rule that reports such crossings. The zones are the approved analog / digital `partitions` (PART-AD's region, crossing windows from the boundary components and the `ground_domains` bridge parts) and the bodies of converters, references and analog boundary parts (AN-DIG-UNDER).", "enum": ["off", "cost", "wall"]},
+            "zone_wall_min_speed": {"description": "With `zone_mode: wall`, foreign nets of a speed rank below this (0 quiet, 1 slow, 2 medium, 3 fast) get a price instead of a wall; 0 (default) walls every foreign net.", "type": "integer", "minimum": 0, "maximum": 3},
+            "yield_by_speed": {"description": "No effect yet: the router does not read it. Which net gives way in a conflict the zones leave: `analog_first` (default: analog, reference and hi-Z nets never yield, digital nets do, the slower one more), `faster`, `slower`, or `off`.", "enum": ["analog_first", "faster", "slower", "off"]},
+            "zone_mult": {"description": "Price of one cell step into a priced zone cell, in thousandths of a base step; default 8000 (heuristic).", "type": "integer", "minimum": 0, "maximum": 16777216}
+          }
+        }
+      }
+    },
+    "netSignal": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["nets"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "nets": {"description": "Net names or globs the record covers. For a net in two approved records the reader keeps the conservative value per field.", "type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+        "role": {"description": "`aggressor`: drives fast edges; `victim`: needs a quiet path; `both`.", "enum": ["aggressor", "victim", "both"]},
+        "edge_rise_ps": {"description": "Fastest 10-90 % edge on the net at its load and supply, in ps (driver datasheet).", "type": "integer", "minimum": 1},
+        "toggle_khz": {"description": "Highest clock, bit or toggle rate in kHz; 0 is static.", "type": "integer", "minimum": 0},
+        "bandwidth_khz": {"description": "Victim only: the signal band that must stay clean in kHz (converter input band, filter corner). Datasheet basis only.", "type": "integer", "minimum": 0},
+        "swing_mv": {"description": "Aggressor only: the voltage step of an edge in mV (the driver's I/O rail).", "type": "integer", "minimum": 1},
+        "noise_tolerance_uv": {"description": "Victim only: the largest coupled noise the net tolerates in uV, referred to the net (for a converter input, half an LSB). Datasheet basis only.", "type": "integer", "minimum": 1},
+        "basis": {
+          "description": "Where each number came from, per field. Every number given needs one.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "edge_rise_ps": {"enum": ["datasheet", "intent", "heuristic"]},
+            "toggle_khz": {"enum": ["datasheet", "intent", "heuristic"]},
+            "bandwidth_khz": {"enum": ["datasheet", "intent", "heuristic"]},
+            "swing_mv": {"enum": ["datasheet", "intent", "heuristic"]},
+            "noise_tolerance_uv": {"enum": ["datasheet", "intent", "heuristic"]}
+          }
+        },
+        "cite": {
+          "description": "Per field: the datasheet name with page or table, or the id of the intent entry the number comes from. Required for basis `datasheet` and `intent`; left out for `heuristic`.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "edge_rise_ps": {"type": "string", "minLength": 1, "maxLength": 200},
+            "toggle_khz": {"type": "string", "minLength": 1, "maxLength": 200},
+            "bandwidth_khz": {"type": "string", "minLength": 1, "maxLength": 200},
+            "swing_mv": {"type": "string", "minLength": 1, "maxLength": 200},
+            "noise_tolerance_uv": {"type": "string", "minLength": 1, "maxLength": 200}
           }
         }
       }

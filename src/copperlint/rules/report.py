@@ -37,6 +37,13 @@ def violation_id(rule: str, ids: Sequence[str], discriminator: str) -> str:
     return f"{rule}:{hashlib.sha256(payload.encode('utf-8')).hexdigest()[:12]}"
 
 
+def sim_id(rule: str, discriminator: str) -> str:
+    """``<rule>:sim:`` + first 12 hex of sha256 over rule and discriminator: an id of a needs-simulation item,
+    built like :func:`violation_id` and independent of values."""
+    payload = "\x1f".join([rule, "sim", discriminator])
+    return f"{rule}:sim:{hashlib.sha256(payload.encode('utf-8')).hexdigest()[:12]}"
+
+
 def convert_measure(value: int, unit: Unit) -> float | int:
     """Base units to report units: nm to mm, nm2 to mm2, mdeg to deg, ppm to ratio, uV to mV, fs to ps."""
     if unit == "mm":

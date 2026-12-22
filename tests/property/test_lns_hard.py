@@ -26,9 +26,10 @@ def test_open_never_rises_and_counters_add_up(
     args = lns_args(nx, ny, nl, nets)
     off = words(run(args, v2_params(args[-1], lns=0)))
     on = words(run(args, v2_params(args[-1], seed=seed, k=k, stall=8, max_steps=40)))
-    assert on[16] <= off[16]
-    assert on[17] == on[18] == 0  # no HARD terms: nothing is ever over-used
-    assert on[19] == on[20] == on[22] == 0  # no soft or shape terms, no term state
+    assert on[15] == 0  # no zones: nothing relaxed
+    assert on[17] <= off[17]
+    assert on[18] == on[19] == 0  # no HARD terms: nothing is ever over-used
+    assert on[20] == on[21] == on[23] == 0  # no soft or shape terms, no term state
     assert on[9] == on[10] + on[11] + on[12]
     assert sum(on[6:9]) == on[2]
 

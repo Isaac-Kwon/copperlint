@@ -74,6 +74,27 @@ Critical nets, and clock and critical net classes, are routed before the others.
 error. `--include-proposed` uses proposed entries too, but never makes a solid join from them. The
 [intent schema](../schemas/intent.schema.json) has every field.
 
+## Partition zones
+
+With approved `partitions` in the design intent, the router can keep each net out of the partitions it is foreign
+to, read the way the lint reads them: the region `PART-AD` measures, and the bodies of the converters, references
+and analog boundary parts that `AN-DIG-UNDER` protects.
+
+- `--zones wall` closes those cells to the foreign nets. When a connection has no other path, or the search for one
+  runs out of its per-search limit, it is routed through the wall once more, so the wall does not leave it open (a
+  spent unit budget still can, as without zones). The result counts it in `stats.zone_relaxed` and lists it with
+  its net under `partition_zones.relaxed`.
+- `--zones cost` adds a price for each step into such a cell instead (`zone_mult` in the routing `params`, in
+  thousandths of a base step).
+- `--zones off` routes without zones. Without the option, the `zone_mode` routing parameter decides; its default is
+  `off`.
+
+Some pairs get a price even in `wall` mode, for example a net with a pad inside the partition. The result lists them
+with the reason under `partition_zones.cost_only`, and the summary prints them. Poured nets get no wall and no price,
+and the zones lie on the track layers only. A board without partitions builds no zone, so its result is the same
+as with `--zones off`. When a board has partitions but no zone is built (for example `PART-AD` is off, or every net
+only crosses a boundary), a note in the result says why. Crossings of a partition boundary are not walled or priced yet: no rule reports them.
+
 ## Zones and `kicad-cli`
 
 The router plans pour zones but does not fill them. When `kicad-cli` is found, the zones of the copy are refilled (on
@@ -93,6 +114,10 @@ connection, the two pins and a reason (for example `blocked: no path on the grid
   `ROUTE-OPEN`, `ROUTE-VIA` and `TOMBSTONE`.
 - `--verify-drc` runs the KiCad DRC on both and reports new findings. It needs `kicad-cli`.
 
+The router can close a connection although that breaks a HARD rule, for example a longer path than a length limit allows. Each such connection is listed under `force_closed` in the result file and printed as `FORCE-CLOSED` in the summary; the lint report of the copy holds the finding.
+
+The result file also lists, under `needs_sim`, the coupled runs that `MS-DIG-AWAY`, `MS-CLK-ADC` and `NOISE-3W` pass because they lie within their allowance but close to it, or on a net whose approved `net_signals` record marks it sensitive. The lint does not judge them: check them in a circuit simulation. The summary prints them as `NEEDS SIMULATION`. The list uses the default rule parameters (the route command takes no `--param`), so a lint run with overridden parameters can list other runs. It is information only and never changes a finding or a cost.
+
 The exit code is 2 for a usage or input error, 1 when `--verify-drc` finds new DRC findings, and 0 otherwise. **An
 exit code of 0 does not mean that every net is routed**: check the summary or the result file.
 
@@ -106,6 +131,7 @@ exit code of 0 does not mean that every net is routed**: check the summary or th
 | `--pour-layers LAYER[,...]` | pour layers (default: the last copper layer) |
 | `--layers LAYER[,...]` | track layers (default: the routing entries' layers, else all) |
 | `--include-proposed` | use proposed routing entries too |
+| `--zones off\|cost\|wall` | partition zones (default: the intent's `zone_mode`, else `off`) |
 | `--refill`, `--no-refill` | refill the copy's zones with `kicad-cli` (default: on when it is found) |
 | `--verify-drc` | compare the DRC of input and copy |
 | `--lint` | lint before and after |

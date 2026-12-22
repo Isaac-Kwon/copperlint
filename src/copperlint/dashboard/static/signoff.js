@@ -87,6 +87,29 @@ export function signoffSections(page, defaults = []) {
   ];
 }
 
+/**
+ * The "needs simulation" section: coupled runs the lint passes but does not judge (report body.needs_sim), one
+ * line per item. Returns null when the report lists none, so the page draws no section.
+ */
+export function needsSimSection(body) {
+  const items = body?.needs_sim ?? [];
+  if (!items.length) return null;
+  return {
+    id: "needs-sim",
+    title: t("signoff.needs-sim", "Needs simulation"),
+    note: t("signoff.needs-sim.note", "The lint passes these coupled runs but does not judge them. Check them in a circuit simulation before you sign off."),
+    lines: items.map((n) => {
+      const head = t("signoff.needs-sim.item", "{victim} / {aggressor} on {layers}: {len} mm coupled, gap {gap} mm, allowance {allow} mm ({rule})", {
+        victim: n.victim, aggressor: n.aggressor, layers: (n.layers ?? []).join(", ") || "-", len: fmt(n.coupled_mm), gap: fmt(n.gap_mm), allow: fmt(n.allow_mm), rule: n.rule,
+      });
+      const why = (n.reasons ?? []).map((r) => (r === "sensitive_victim"
+        ? t("signoff.needs-sim.sensitive", "sensitive net (net_signals {records})", { records: (n.records ?? []).join(", ") || "-" })
+        : t("signoff.needs-sim.near", "close to the allowance")));
+      return why.length ? `${head}; ${why.join("; ")}` : head;
+    }),
+  };
+}
+
 // ---- the dialog ------------------------------------------------------------------------------------------------
 
 function dialog(id, label) {
@@ -193,6 +216,8 @@ export async function openSignoff() {
   const note = textField(t("signoff.note", "Note (optional)"));
   const sections = signoffSections(page, heuristicDefaults(report.body, report.body?.violations)).map((s) =>
     el("section", {}, el("h3", { text: s.title }), s.lines.length ? el("ul", {}, ...s.lines.map((line) => el("li", { text: line }))) : el("p", { class: "muted", text: t("signoff.nothing", "None.") })));
+  const sim = needsSimSection(report.body);
+  const simEl = sim ? [el("section", { id: "needs-sim" }, el("h3", { text: sim.title }), el("p", { class: "muted", text: sim.note }), el("ul", {}, ...sim.lines.map((line) => el("li", { text: line }))))] : [];
   clear(dlg).append(
     el("h2", { text: t("signoff.title", "Sign-off") }),
     el("p", {}, el("strong", { text: t("signoff.state-hash", "State hash") }), el("code", { text: ` ${page.state_hash}` })),
@@ -200,6 +225,7 @@ export async function openSignoff() {
     ...sections,
     manualSection(page),
     drcSection(drc),
+    ...simEl,
     el("div", { class: "row-actions" }, name, note,
       button(t("signoff.sign", "Sign off this state"), () => write("/signoff", { note: note.value.trim() || undefined, state_hash: page.state_hash }), "signoff-btn")),
     el("p", { class: "end" }, button(t("signoff.close", "Close"), () => dlg.close())));

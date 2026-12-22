@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -269,6 +269,113 @@ def _tombstone_after(
     return out
 
 
+MAX_REFS: Final = 16
+SIM_RULES: Final = ("MS-DIG-AWAY", "MS-CLK-ADC", "NOISE-3W")
+"""The rules that list coupled runs they pass as needing a simulation."""
+
+
+def _hard_rows(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    fab: Mapping[str, Any],
+    facts: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """The HARD findings alone (their rows), in the lint's order."""
+    full = default_ruleset()
+    hard = replace(full, rules=tuple(r for r in full.rules if r.tier == "HARD"))
+    body = lint(static, placement, routing, intent, fab, hard, facts=facts)["body"]
+    return [v for v in body["violations"] if v.get("tier") == "HARD"]
+
+
+def _needs_sim(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    fab: Mapping[str, Any],
+    facts: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """The coupled runs of the routed copy that the three band rules pass but do not judge (the lint's
+    ``needs_sim`` rows from a lint of those rules alone), lengths in nm. Reporting only."""
+    full = default_ruleset()
+    only = replace(full, rules=tuple(r for r in full.rules if r.id in SIM_RULES))
+    body = lint(static, placement, routing, intent, fab, only, facts=facts)["body"]
+    out: list[dict[str, Any]] = []
+    for row in body.get("needs_sim", []):
+        item: dict[str, Any] = {
+            "id": row["id"],
+            "rule": row["rule"],
+            "victim": row["victim"],
+            "aggressor": row["aggressor"],
+        }
+        if "link" in row:
+            item["link"] = row["link"]
+        item.update(
+            {
+                "layers": list(row["layers"]),
+                "coupled_nm": mm_to_nm(row["coupled_mm"]),
+                "allow_nm": mm_to_nm(row["allow_mm"]),
+                "gap_nm": mm_to_nm(row["gap_mm"]),
+                "widths_nm": [mm_to_nm(w) for w in row["widths_mm"]],
+                "at_nm": [mm_to_nm(c) for c in row["at_mm"]],
+                "reasons": list(row["reasons"]),
+            }
+        )
+        if "records" in row:
+            item["records"] = list(row["records"])
+        out.append(item)
+    return out
+
+
+def _hard_rises(
+    before_rows: Sequence[Mapping[str, Any]],
+    after_rows: Sequence[Mapping[str, Any]],
+    nets_json: Sequence[Mapping[str, Any]],
+    board_nets: Collection[str] | None = None,
+) -> list[dict[str, Any]]:
+    """The HARD findings of the routed copy that are new or larger than on the input: connections the router
+    closed although a HARD rule breaks. Reporting only; sorted by net, rule, finding."""
+    was = {str(r["id"]): mm_to_nm(r["magnitude_mm"]) for r in before_rows}
+    routed = {str(n["net"]): int(n["routed_connections"]) for n in nets_json if n["routed_connections"] > 0}
+    names_on_board = frozenset(board_nets if board_nets is not None else (str(n["net"]) for n in nets_json))
+    out: list[dict[str, Any]] = []
+    for row in after_rows:
+        now = mm_to_nm(row["magnitude_mm"])
+        before = was.get(str(row["id"]), 0)
+        if str(row["id"]) in was and now <= before:
+            continue
+        names: list[str | None] = []
+        for label in row.get("nets", []):
+            # a series chain is labelled ``A+B``: split it as the length rule does (the label is no board
+            # net and every part is one), then take each routed part
+            parts = str(label).split("+")
+            if (
+                label in names_on_board
+                or "+" not in str(label)
+                or not all(p in names_on_board for p in parts)
+            ):
+                parts = [str(label)]
+            for part in parts:
+                if part in routed and part not in names:
+                    names.append(part)
+        for name in names or [None]:
+            out.append(
+                {
+                    "net": name,
+                    "rule": str(row["rule"]),
+                    "finding": str(row["id"]),
+                    "magnitude_nm": now,
+                    "rise_nm": now - before,
+                    "connections": 0 if name is None else routed[name],
+                    "refs": sorted(str(r) for r in row.get("refs", []))[:MAX_REFS],
+                }
+            )
+    out.sort(key=lambda e: (e["net"] or "", e["rule"], e["finding"]))
+    return out
+
+
 # --------------------------------------------------------------------------- result body
 
 
@@ -422,11 +529,13 @@ def route_file(
         via_cost=options.via_cost,
         vias=sizes,
         default_via=_via_rule(project, "", fab_doc)[:2],
+        zones=options.zones,
     )
+    ruleset = default_ruleset()
 
     t0 = time.monotonic()
     native_before = maze.NATIVE_CALLS[0]
-    result = route_board(static, placement, routing, intent_doc, fab_doc, facts, rules, options)
+    result = route_board(static, placement, routing, intent_doc, fab_doc, facts, rules, options, ruleset)
     pour_nets = frozenset(n.name for n in result.nets if n.method == POUR)
     joined = plan_joins(
         static,
@@ -445,6 +554,7 @@ def route_file(
     wall = time.monotonic() - t0
     stage_units = _stage_units(result)
     joins_units = 0
+    repair_relaxed: list[tuple[str, str]] = []
     repair_s = 0.0
     budget_units: int = result.costs["budget"]
     notes = [*result.notes, *joined.notes]
@@ -553,9 +663,11 @@ def route_file(
                     facts,
                     rules,
                     replace(options, nets=apart, exclude_nets=(), trace_only=True, budget=max(units_left, 0)),
+                    ruleset,
                 )
                 repair_s += time.monotonic() - t_more
                 joins_units += more.expansions_used
+                repair_relaxed += more.relaxed
                 had = {t.uuid for t in tracks} | {v.uuid for v in vias}
                 new_tracks = [t for t in more.tracks if t.uuid not in had]
                 new_vias = [v for v in more.vias if v.uuid not in had]
@@ -633,6 +745,18 @@ def route_file(
     if cli is not None:
         model = CopperModel(read_after.static, read_after.placement, read_after.routing)
     nets = _nets_json(result, joined, stitched, model, project, notes)
+    hard_rises = _hard_rises(
+        _hard_rows(static, placement, routing, intent_doc, fab_doc, facts),
+        _hard_rows(
+            read_after.static, read_after.placement, read_after.routing, intent_doc, fab_doc, facts_after
+        ),
+        nets,
+        [n.name for n in static.nets],
+    )
+
+    needs_sim = _needs_sim(
+        read_after.static, read_after.placement, read_after.routing, intent_doc, fab_doc, facts_after
+    )
 
     out.write_bytes(text.encode("utf-8"))
     if dru is not None:
@@ -683,6 +807,11 @@ def route_file(
             "retries": result.retries,
             "units": {**stage_units, "joins": joins_units},
             **({"lns": dict(result.lns)} if result.lns else {}),
+            **(
+                {"zone_relaxed": result.zone_relaxed + len(repair_relaxed)}
+                if result.partition_zones is not None
+                else {}
+            ),
         },
         "counts": {
             "nets": len(nets),
@@ -694,8 +823,12 @@ def route_file(
             "vias": len(result.vias) + len(stitched),
             "zones": len(zones),
             "joins": {k: kinds[k] for k in ("thermal", "solid", "trace")},
+            "force_closed": len(hard_rises),
+            "needs_sim": len(needs_sim),
         },
         "nets": nets,
+        "force_closed": hard_rises,
+        "needs_sim": needs_sim,
         "joins": [_join_json(j) for j in joined.joins],
         "tombstone": {"guarded": [_guard_json(g) for g in joined.guards]},
         "pours": [{"name": z.name, "net": z.net, "layer": z.layer} for z in joined.zones],
@@ -708,6 +841,9 @@ def route_file(
                 pour["role"] = roles[pour["layer"]]
         body["planes"] = _planes_json(result)
         body["counts"]["fanout_vias"] = sum(n["fanout_vias"] for n in nets)
+    if result.partition_zones is not None:
+        relaxed = [{"net": net, "zone": zone} for net, zone in (*result.relaxed, *repair_relaxed)]
+        body["partition_zones"] = {**result.partition_zones.summary(), "relaxed": relaxed}
     if stitching is not None:
         body["stitching"] = stitching
     if after_drc is not None:
@@ -770,6 +906,26 @@ def pitch_from_mm(mm: float | None) -> int:
     return mm_to_nm(mm)
 
 
+def forced_count(entries: Sequence[Mapping[str, Any]]) -> int:
+    """Connections named by force-closed entries, each net counted once (the entry count when that is 0)."""
+    per_net = {str(e["net"]): int(e["connections"]) for e in entries if e["net"] is not None}
+    return sum(per_net.values()) or len(entries)
+
+
+SIM_SUMMARY_ROWS: Final = 10
+_SIM_REASON: Final = {"near_allowance": "near allowance", "sensitive_victim": "sensitive net"}
+
+
+def sim_line(e: Mapping[str, Any]) -> str:
+    """One needs-simulation item of route@0 as a summary line (English, like the rest of the summary)."""
+    why = ", ".join(_SIM_REASON.get(str(r), str(r)) for r in e["reasons"])
+    return (
+        f"{e['victim']} / {e['aggressor']} on {', '.join(e['layers']) or '-'}: "
+        f"{nm_to_mm(e['coupled_nm']):.3f} mm coupled, gap {nm_to_mm(e['gap_nm']):.3f} mm, "
+        f"allowance {nm_to_mm(e['allow_nm']):.3f} mm ({e['rule']}, {why})"
+    )
+
+
 def summary_text(doc: Mapping[str, Any]) -> str:
     b = doc["body"]
     c = b["counts"]
@@ -779,6 +935,41 @@ def summary_text(doc: Mapping[str, Any]) -> str:
         f"({c['tracks']} tracks, {c['vias']} vias, {c['zones']} zones)",
         f"pad joins: {j['thermal']} thermal, {j['solid']} solid, {j['trace']} by track",
     ]
+    forced = b.get("force_closed", [])
+    forced_rows = 0
+    if forced:
+        block = [
+            f"FORCE-CLOSED: {forced_count(forced)} connection(s) closed although they break a HARD rule:"
+        ]
+        for e in forced:
+            what = (
+                f"breaks {e['rule']}"
+                if e["magnitude_nm"] == 0
+                else f"{e['rule']} over by {nm_to_mm(e['magnitude_nm']):.3f} mm"
+            )
+            name = e["net"] or "<no routed net>"
+            block.append(f"  {name}: {what} ({e['finding']}); closed anyway, see the lint report")
+        lines[1:1] = block
+        forced_rows = len(block)
+    sims = b.get("needs_sim", [])
+    if sims:
+        at = 1 + forced_rows
+        sim_block = [f"NEEDS SIMULATION: {len(sims)} coupled run(s) the lint passes:"]
+        sim_block += [f"  {sim_line(e)}" for e in sims[:SIM_SUMMARY_ROWS]]
+        if len(sims) > SIM_SUMMARY_ROWS:
+            sim_block.append(f"  ... and {len(sims) - SIM_SUMMARY_ROWS} more (body.needs_sim)")
+        lines[at:at] = sim_block
+    pz = b.get("partition_zones")
+    if pz is not None:
+        lines.append(
+            f"partition zones ({pz['mode']}): {len(pz['zones'])} zone(s), {pz['walled_pairs']} walled and "
+            f"{pz['priced_pairs']} priced net pair(s), {b['stats'].get('zone_relaxed', 0)} connection(s) "
+            "routed through a wall"
+        )
+        for c in pz["cost_only"]:
+            lines.append(f"  zone {c['zone']}: net {c['net']} priced, not walled ({c['reason']})")
+        for r in pz.get("relaxed", []):
+            lines.append(f"  zone {r['zone']}: net {r['net']} routed through the wall")
     for n in b["nets"]:
         if n["status"] not in ("routed", "poured"):
             lines.append(

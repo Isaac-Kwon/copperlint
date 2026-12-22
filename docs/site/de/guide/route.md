@@ -1,5 +1,5 @@
 ---
-translates: ad71ff588a1f
+translates: 8cdb0d9e0cb4
 ---
 
 # Eine Kopie routen
@@ -82,6 +82,28 @@ Kritische Netze sowie Takt- und kritische Netzklassen werden vor den anderen ger
 unterschiedliche Lagen geben, sind ein Fehler. `--include-proposed` verwendet auch vorgeschlagene Einträge, erzeugt aus
 ihnen aber nie eine massive Anbindung. Das [Intent-Schema](../schemas/intent.schema.json) enthält alle Felder.
 
+## Partitionszonen
+
+Mit freigegebenen `partitions` im Design-Intent kann der Router jedes Netz aus den Partitionen heraushalten, die ihm
+fremd sind, so gelesen, wie der Lint sie liest: die Region, die `PART-AD` misst, und die Körper der Wandler, Referenzen
+und analogen Grenzbauteile, die `AN-DIG-UNDER` schützt.
+
+- `--zones wall` sperrt diese Zellen für die fremden Netze. Hat eine Verbindung keinen anderen Weg, oder erschöpft die
+  Suche danach ihre Grenze pro Suche, wird sie noch einmal durch die Wand geroutet; die Wand lässt sie also nicht offen
+  (ein aufgebrauchtes Einheitenbudget kann es weiterhin, wie ohne Zonen). Das Ergebnis zählt sie in
+  `stats.zone_relaxed` und listet sie mit ihrem Netz unter `partition_zones.relaxed`.
+- `--zones cost` berechnet stattdessen für jeden Schritt in eine solche Zelle einen Preis (`zone_mult` in den Routing-`params`,
+  in Tausendsteln eines Grundschritts).
+- `--zones off` routet ohne Zonen. Ohne die Option entscheidet der Routing-Parameter `zone_mode`; sein Standard ist
+  `off`.
+
+Manche Paare erhalten auch im Modus `wall` nur einen Preis, zum Beispiel ein Netz mit einem Pad in der Partition. Das
+Ergebnis listet sie mit dem Grund unter `partition_zones.cost_only`, und die Zusammenfassung gibt sie aus. Gepourte
+Netze erhalten weder Wand noch Preis, und die Zonen liegen nur auf den Leiterbahnlagen. Ein Board ohne Partitionen baut
+keine Zone, sein Ergebnis ist also dasselbe wie mit `--zones off`. Hat ein Board Partitionen, aber es entsteht keine
+Zone (zum Beispiel ist `PART-AD` aus, oder jedes Netz quert nur eine Grenze), sagt eine Notiz im Ergebnis, warum. Querungen einer Partitionsgrenze werden noch weder
+gesperrt noch bepreist: Keine Regel meldet sie.
+
 ## Zonen und `kicad-cli`
 
 Der Router plant die Pour-Zonen, füllt sie aber nicht. Wenn `kicad-cli` gefunden wird, werden die Zonen der Kopie neu
@@ -106,6 +128,10 @@ Der Exit-Code ist 2 bei einem Bedienungs- oder Eingabefehler, 1, wenn `--verify-
 0. **Ein Exit-Code von 0 bedeutet nicht, dass alle Netze geroutet sind**: Prüfen Sie die Zusammenfassung oder die
 Ergebnisdatei.
 
+Der Router kann eine Verbindung schließen, obwohl dadurch eine HARD-Regel verletzt wird, etwa ein längerer Pfad als die Längengrenze erlaubt. Jede solche Verbindung steht unter `force_closed` in der Ergebnisdatei und wird in der Zusammenfassung als `FORCE-CLOSED` ausgegeben; der Lint-Bericht der Kopie enthält den Befund.
+
+Die Ergebnisdatei listet außerdem unter `needs_sim` die gekoppelten Abschnitte, die `MS-DIG-AWAY`, `MS-CLK-ADC` und `NOISE-3W` durchlassen, weil sie innerhalb ihres Grenzwerts liegen, aber nahe daran oder auf einem Netz, das sein freigegebener `net_signals`-Eintrag als empfindlich kennzeichnet. Der Lint beurteilt sie nicht: Prüfen Sie sie in einer Schaltungssimulation. Die Zusammenfassung gibt sie als `NEEDS SIMULATION` aus. Die Liste verwendet die Standardparameter der Regeln (der Befehl route kennt kein `--param`); ein Lint mit geänderten Parametern kann daher andere Abschnitte auflisten. Sie dient nur der Information und ändert nie einen Befund oder einen Kostenwert.
+
 ## Optionen
 
 | Option | Bedeutung |
@@ -116,6 +142,7 @@ Ergebnisdatei.
 | `--pour-layers LAYER[,...]` | Pour-Lagen (Standard: die letzte Kupferlage) |
 | `--layers LAYER[,...]` | Leiterbahn-Lagen (Standard: die Lagen der Routing-Einträge, sonst alle) |
 | `--include-proposed` | auch vorgeschlagene Routing-Einträge verwenden |
+| `--zones off\|cost\|wall` | Partitionszonen (Standard: `zone_mode` des Intents, sonst `off`) |
 | `--refill`, `--no-refill` | Zonen der Kopie mit `kicad-cli` neu füllen (Standard: an, wenn es gefunden wird) |
 | `--verify-drc` | DRC von Eingabe und Kopie vergleichen |
 | `--lint` | vor und nach dem Routing prüfen |

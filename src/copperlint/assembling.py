@@ -116,6 +116,7 @@ from copperlint.solver.assemble.stage import (
     NoStagingSpace,
     StageMemo,
     StageRequest,
+    floor_key,
     layout_lead_rot,
     layout_rel,
     lift_rows,
@@ -138,6 +139,8 @@ __all__ = [
     "Commit",
     "Pose",
     "Snapshot",
+    "StrategyHooks",
+    "lift_redone",
     "movable_share",
     "step_seed",
 ]
@@ -482,6 +485,42 @@ def _lifted(pl: Placement, rows: Sequence[int]) -> Placement:
     return lift_rows(pl, rows, LIFT_GAP_NM)
 
 
+def lift_redone(snap: Snapshot, doc: dict[str, Any], roots: Sequence[str]) -> tuple[Snapshot, list[str]]:
+    """The board with the bodies of ``roots`` (top clusters staged again, ``progress.redo``) lifted beside
+    the outline in one rigid move, so their floor searches start from a board without them; each lifted
+    body's stored frame moves with it (``doc`` is updated), so its rows still match their body. A body
+    holding a part the runner never moves (a lock, a hold, its copper, an anchored part or edge connector)
+    stays where it is. Returns the new snapshot (another state hash) and the lifted roots."""
+    bodies = (doc.get("progress") or {}).get("bodies") or {}
+    pinned = _pinned_rows(snap)
+    idx = snap.static.index
+    rows: set[int] = set()
+    lifted: list[str] = []
+    for cid in roots:
+        b = bodies.get(cid)
+        if not isinstance(b, dict):
+            continue
+        dropped = set(b.get("dropped", []))
+        mine = {idx[k] for k in b.get("rel", {}) if k in idx and k not in dropped}
+        lead = idx.get(str(b.get("lead")))
+        if lead is None or lead not in mine or mine & pinned:
+            continue
+        rows |= mine
+        lifted.append(cid)
+    if not rows:
+        return snap, []
+    pl = snap.placement
+    up = lift_rows(pl, sorted(rows), LIFT_GAP_NM)
+    r0 = min(rows)
+    dx = int(up.x[r0]) - int(pl.x[r0])
+    for cid in lifted:
+        frame = list(bodies[cid]["frame"])
+        frame[0] = int(frame[0]) + dx
+        bodies[cid]["frame"] = frame
+    digest = hashlib.sha256(f"{snap.state_hash}:lift:{dx}:{sorted(rows)}".encode()).hexdigest()
+    return replace(snap, placement=up, state_hash="lift:" + digest[:24]), lifted
+
+
 def _packages(facts: Mapping[str, Any]) -> dict[str, str]:
     """Package class per footprint key from the facts (the board reader leaves the footprint field unset)."""
     comps = facts.get("components")
@@ -695,6 +734,9 @@ class StrategyHooks:
     """Per fill / refine / compact mode: place on the sites nearest the parts' ties."""
     region: Callable[[Cluster], Region | None] | None = None
     """A region the floor search holds a cluster's body in, besides the plan's own regions."""
+    floor_skip: Callable[[Cluster], int] | None = None
+    """How many of the HARD-clean candidates of a cluster's floor search, best first, are left off its card
+    (0: none). The rest keep their order; the gate and the rank still judge what is chosen."""
 
 
 @dataclass
@@ -1755,13 +1797,45 @@ class Assembler:
         q = tuple(x for x in (hook(c) if hook is not None else ()) if x in (0, 1, 2, 3))
         return q if q and len(set(q)) == len(q) else (0, 1, 2, 3)
 
+    @staticmethod
+    def _redo_free(ctx: _Ctx, c: Cluster) -> set[int]:
+        """Rows a floor search of ``c`` (placed again) may move: its own subtree's, or with
+        ``progress.redo_scope: board`` (every top cluster placed again together, as a board variant does)
+        those of every cluster still waiting to be placed again."""
+        plan = ctx.plan
+        prog = ctx.doc.get("progress") or {}
+        out = _tree_rows(plan, c)
+        if prog.get("redo_scope") == "board":
+            for cid in sorted(prog.get("redo") or {}):
+                d = plan.cluster(cid)
+                if d is not None:
+                    out |= _tree_rows(plan, d)
+        return out
+
+    def _skip_clean(self, c: Cluster, cands: Sequence[Candidate]) -> tuple[Candidate, ...]:
+        """``cands`` without the first HARD-clean ones the ``floor_skip`` hook names, renumbered in order."""
+        hook = self.hooks.floor_skip if self.hooks is not None else None
+        k = max(0, int(hook(c))) if hook is not None else 0
+        if k == 0:
+            return tuple(cands)
+        out: list[Candidate] = []
+        for cand in cands:
+            if k > 0 and cand.new_hard == 0 and int(cand.delta[0]) <= 0:
+                k -= 1
+                continue
+            out.append(replace(cand, index=len(out)))
+        return tuple(out)
+
     def _prepare_floor(self, ctx: _Ctx, c: Cluster, step_id: str, n: int, seed: int) -> _Prepared:
         snap, plan = ctx.snap, ctx.plan
         p = plan.params
         kids, _ = self._bodies_of(ctx, [c])
         base = self._card_cluster(ctx, c, [], kids)
         if not kids:
-            view = {"phase": "floor", "attempts": n, "candidates": [], "has_children": bool(c.children)}
+            # no body to search sites for: a retry (pushing placed parts aside) cannot help, so the card says
+            # the eviction was tried and the policy goes on to split or skip
+            view = {"phase": "floor", "attempts": n, "candidates": [], "has_children": bool(c.children),
+                    "evicted": True}  # fmt: skip
             return _Prepared(
                 step_id, "floor", c.id, ("", "", "", (), ()), {**base, "note": "no body"}, view, {}
             )
@@ -1776,8 +1850,9 @@ class Assembler:
         # a done person_inside layout of another body is never pushed aside, not even by an evicting retry
         pinned_set = _pinned_rows(snap) | (set(ctx.hand_inside) - set(body.rows))
         redo = _redo(ctx.doc, c.id)
-        if redo is not None:  # placed again: every part outside this subtree stays where it is
-            pinned_set |= set(range(len(snap.static.footprints))) - _tree_rows(plan, c)
+        free = self._redo_free(ctx, c) if redo is not None else set()
+        if redo is not None:  # placed again: every part outside the clusters placed again stays where it is
+            pinned_set |= set(range(len(snap.static.footprints))) - free
         pinned_rows = tuple(sorted(pinned_set))
         if not sites and self._person_below(ctx, c):  # part of the body is a person's: only where it stands
             sites = ((int(snap.placement.x[body.lead_row]), int(snap.placement.y[body.lead_row]),
@@ -1818,17 +1893,23 @@ class Assembler:
             sites_only=sites,
             settle=not rigid,
         )
-        cands = body_candidates(
-            snap.static,
-            snap.placement,
-            snap.routing,
-            snap.intent,
-            snap.fab,
-            snap.ruleset,
-            snap.facts,
-            req,
-            clock=self.clock,
-        )
+        memo_key = floor_key(c.id, seed, plan.plan_hash, snap.state_hash, req)
+        cands = self.stage_memo.get_floor(memo_key) if self.stage_memo is not None else None
+        if cands is None:
+            cands = body_candidates(
+                snap.static,
+                snap.placement,
+                snap.routing,
+                snap.intent,
+                snap.fab,
+                snap.ruleset,
+                snap.facts,
+                req,
+                clock=self.clock,
+            )
+            if self.stage_memo is not None:
+                self.stage_memo.put_floor(memo_key, cands)
+        cands = self._skip_clean(c, cands)
         ox, oy = snap.static.origin
         rows_c = [
             {
@@ -1864,7 +1945,7 @@ class Assembler:
         card = {**base, "candidates": rows_c[:5]}
         if redo is not None:
             card["redo"] = str(redo.get("how"))
-            view["out_of_scope"] = len(snap.static.footprints) - len(_tree_rows(plan, c))
+            view["out_of_scope"] = len(snap.static.footprints) - len(free)
         if regions and not cands:
             sides = {r: int(snap.placement.side[r]) for r in body.rows}
             bb = body_box(Shapes(snap.static), sides, rigid_poses((0, 0, 0), body.rel))

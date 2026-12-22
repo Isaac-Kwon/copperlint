@@ -2916,7 +2916,7 @@ export function mapCellFacts(v, c) {
   return { x: (x / 1e6).toFixed(3), y: (y / 1e6).toFixed(3), dc: c.dc, dm: (c.dm / 1e6).toFixed(3), ds: (c.ds / 1e6).toFixed(6), dh: (c.dh / 1e6).toFixed(6) };
 }
 
-// ---- placement variants panel (VA-5b): rows, keys, pictures from the daemon's variants documents ---------------
+// ---- placement variants panel: rows, keys, pictures from the daemon's variants documents ---------------
 // The daemon's table row: {id, rank, label, strategy, status, hard, hard_mag, soft, moved, coarse_open, basis,
 // route?: {completion, vias, open}}. A route document: {coarse, rudy: {tile_mm, grid: [nx, ny], origin_mm, util_permille},
 // full: null | {completion, vias, layers, tracks: [[layer_i, x0, y0, x1, y1, w]], open: [[net, x0, y0, x1, y1]]}}.
@@ -3046,12 +3046,28 @@ export function varHeatTiles(route) {
   return out;
 }
 
+/** Connections named by force-closed entries, each net counted once (the entry count when that is 0): the CLI's rule. */
+export function varForcedCount(items) {
+  const perNet = new Map();
+  for (const it of items) if (it.net != null) perNet.set(it.net, Number(it.connections) || 0);
+  let sum = 0;
+  for (const n of perNet.values()) sum += n;
+  return sum || items.length;
+}
+
 /** Under a picture: what the routing preview knows ("coarse" without a full route). */
 export function varRouteLine(row, route) {
   const f = route?.full;
-  if (f) return { kind: "full", completion: f.completion, vias: Array.isArray(f.vias) ? f.vias.length : f.vias, open: Array.isArray(f.open) ? f.open.length : f.open, stale: !!route.stale };
-  if (row?.route) return { kind: "full", completion: row.route.completion, vias: row.route.vias, open: row.route.open, stale: false };
-  return { kind: "coarse", open: route?.coarse?.open ?? row?.coarse_open ?? null, stale: !!route?.stale };
+  if (f) {
+    const items = Array.isArray(f.force_closed) ? f.force_closed : [];
+    const more = Number(f.force_closed_more) || 0;
+    const total = Number(row?.route?.force_closed) || 0;
+    // the row counts every entry (connections); the document keeps only the first few
+    const forced = more > 0 && total > 0 ? total : varForcedCount(items) || total;
+    return { kind: "full", completion: f.completion, vias: Array.isArray(f.vias) ? f.vias.length : f.vias, open: Array.isArray(f.open) ? f.open.length : f.open, stale: !!route.stale, forced, forcedItems: items, forcedMore: more };
+  }
+  if (row?.route) return { kind: "full", completion: row.route.completion, vias: row.route.vias, open: row.route.open, stale: false, forced: Number(row.route.force_closed) || 0, forcedItems: [], forcedMore: 0 };
+  return { kind: "coarse", open: route?.coarse?.open ?? row?.coarse_open ?? null, stale: !!route?.stale, forced: 0, forcedItems: [], forcedMore: 0 };
 }
 
 /** Why a pick or a preview was refused: {code, reason, parts, hardBefore, hardAfter}; every field optional text. No override exists. */

@@ -11,7 +11,8 @@ Build a ``Key`` with keywords only (``Key(open=1, tie=5)``): a positional build 
 neighbour without an error. ``from_words`` reads the six kernel words and checks their count.
 
 The formulas: F1 / F2 the dimensionless, saturating hinges (``w`` at and past the limit, 0 a margin away), F3
-the rule cost, F8 cooling, F9 / F10 the G1 sums of one (term, paying net).
+the rule cost, F8 cooling, F9 / F10 the G1 sums of one (term, paying net), F12 the zone search price, F13 /
+F14 the zone inside and crossing costs (spec: zone routing section 7).
 """
 
 from __future__ import annotations
@@ -29,6 +30,9 @@ __all__ = [
     "f8",
     "f9",
     "f10",
+    "f12",
+    "f13",
+    "f14",
     "from_words",
     "gain",
     "hard_not_worse",
@@ -146,3 +150,27 @@ def f10(steps: Iterable[int], p: int) -> int | None:
             return None
         acc += step
     return _fit(acc * p // 1000)
+
+
+def f12(step: int, mult: int) -> int:
+    """Zone search price of one move into a cell priced for the net, per zone: ``step * mult / 1000``. Not a
+    key field; ``step`` is the move's ORTH or DIAG (a via landing: ORTH)."""
+    return step * mult // 1000
+
+
+def f13(w: int, x: int, minimum: int, l0: int) -> int | None:
+    """Inside cost of one (net, partition zone) in Q16: ``w + w * x / l0`` when the length inside ``x`` (nm)
+    is over ``minimum``, else 0; ``l0 == 0`` drops the length part. One floor. A body zone uses F3 instead."""
+    if not 0 <= w <= LIM or x < 0 or not 0 <= minimum <= LIM or not 0 <= l0 <= LIM:
+        return None
+    if x <= minimum:
+        return 0
+    return _fit(w + (w * x // l0 if l0 > 0 else 0))
+
+
+def f14(w: int, k: int, limit: int) -> int | None:
+    """Cross cost of one (crossing net, zone) in Q16: ``w * max(0, k - limit)`` for ``k`` crossings outside
+    the windows."""
+    if not 0 <= w <= LIM or k < 0 or not 0 <= limit <= LIM:
+        return None
+    return _fit(w * max(0, k - limit))

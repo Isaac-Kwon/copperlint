@@ -68,10 +68,10 @@ def run_lns(
     hist: list[int],
     route_net: Callable[[int, bool], list[tuple[int, Found]]],
     footprint: Callable[[int, list[tuple[int, Found]]], tuple[Ints, Ints]],
-    net_key: Callable[[list[tuple[int, Found]]], Key],
+    net_key: Callable[[int, list[tuple[int, Found]]], Key],
 ) -> LnsStats:
     """Runs the search; ``results`` ends as the best routes seen. ``occ`` holds the stamps of ``prints`` and
-    is kept so."""
+    is kept so. ``net_key(net, conns)`` is the key of one net."""
     stats = LnsStats()
     rng = Rng(p.seed)
     pos = {net: at for at, net in enumerate(order)}
@@ -83,7 +83,7 @@ def run_lns(
         return max(len(conns), 1) if net in tainted else 0
 
     def tainted_key(net: int, conns: list[tuple[int, Found]]) -> Key:
-        k = net_key(conns)
+        k = net_key(net, conns)
         return k._replace(open=k.open + taint(net, conns))
 
     # the per-net keys (all six fields), a forced net's taint in its ``open``
@@ -155,7 +155,7 @@ def run_lns(
             fresh = footprint(net, results[net])
             occ[fresh[1]] += 1
             prints[net] = fresh
-        fresh_keys = [net_key(results[net]) for net in ripped]
+        fresh_keys = [net_key(net, results[net]) for net in ripped]
         nxt = _shift(cur, [keys[net] for net in ripped], fresh_keys)
         if nxt < cur:
             accepted = True

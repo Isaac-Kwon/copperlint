@@ -266,9 +266,11 @@ def test_hooks_only_change_order_or_set() -> None:
     assert dv.hooks_for("seed", 1) is None and dv.hooks_for("region", 1) is None
     h = dv.hooks_for("rotations", 5)
     assert h is not None and h.rotations is not None
-    quarters = h.rotations(None)  # type: ignore[arg-type]
-    assert sorted(quarters) == [0, 1, 2, 3]
-    assert dv.hooks_for("rotations", 5).rotations(None) == quarters  # type: ignore[union-attr,arg-type]
+    a, b = SimpleNamespace(id="a"), SimpleNamespace(id="b")
+    for c in (a, b):  # two opposite quarter turns per cluster, the same on every call
+        q = h.rotations(c)  # type: ignore[arg-type]
+        assert len(q) == 2 and q[1] == q[0] + 2 and q[0] in (0, 1)
+        assert dv.hooks_for("rotations", 5).rotations(c) == q  # type: ignore[union-attr,arg-type]
     n = dv.hooks_for("nearest_site", 1)
     assert n is not None and n.nearest_site is not None and n.nearest_site("fill") is True
     f = dv.hooks_for("floor_order", 3)
@@ -279,6 +281,19 @@ def test_hooks_only_change_order_or_set() -> None:
     out = f.floor_order(plan, None, {"z": (0, 0)})  # type: ignore[arg-type]
     assert out["z"] == (0, 0) and out["a"][0] == 2 and "b" not in out
     assert f.floor_order(plan, None, {"z": (0, 0)}) == out  # type: ignore[arg-type]
+
+
+def test_the_seed_strategy_drops_the_best_clean_site_of_one_root() -> None:
+    roots = ("r1", "r2", "r3")
+    picked = set()
+    for seed in range(12):
+        h = dv.hooks_for("seed", seed, roots)
+        assert h is not None and h.floor_skip is not None
+        skips = {r: h.floor_skip(SimpleNamespace(id=r)) for r in roots}  # type: ignore[arg-type]
+        assert sorted(skips.values()) == [0, 0, 1]  # one root, one site
+        assert h.floor_skip(SimpleNamespace(id="other")) == 0  # type: ignore[arg-type]
+        picked |= {r for r, k in skips.items() if k}
+    assert len(picked) > 1  # the seed picks the root
 
 
 def test_replace_ops_per_scope() -> None:
@@ -300,11 +315,112 @@ def test_plan_delta_keeps_only_what_a_run_changed() -> None:
     assert dv.plan_delta(before, after) == ({"b": {"w": 3}}, {"b": "staged"})
 
 
-def test_a_run_without_a_plan_fails_with_a_reason() -> None:
+def _snap(held: frozenset[int] = frozenset()) -> Any:
+    static = SimpleNamespace(
+        index={"a": 0, "b": 1, "c": 2},
+        footprints=[SimpleNamespace(ref=r, key=k) for r, k in (("R1", "a"), ("R2", "b"), ("R3", "c"))],
+    )
+    return SimpleNamespace(copper_held=held, static=static, intent={}, frozen=frozenset())
+
+
+def _plan(*status: str) -> dict[str, Any]:
+    return {"clusters": [
+        {"id": f"r{i}", "parent": None, "status": st, "members": [{"id": "abc"[i]}]}
+        for i, st in enumerate(status)
+    ]}  # fmt: skip
+
+
+def test_refusals_come_before_any_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refused(snap: Any, doc: Any, scope: str = "board") -> dv.Refusal:
+        with pytest.raises(dv.Refusal) as exc:
+            dv.prepare_scope(snap, doc, scope)
+        return exc.value
+
+    r = refused(None, None)
+    assert r.code == "no_plan" and "approve" in r.message
+    monkeypatch.setattr(dv, "_copper_stop", lambda snap: True)
+    monkeypatch.setattr(dv, "_copper_refs", lambda snap, rows=None: ["R1"])
+    r = refused(_snap(frozenset({0})), _plan("placed"))
+    assert r.code == "copper_held" and "tracks" in r.message
+    monkeypatch.setattr(dv, "_copper_stop", lambda snap: False)
+    assert refused(_snap(), _plan("todo", "staged")).code == "nothing_placed"
+    assert "Assemble" in refused(_snap(), _plan("todo")).message
+    # every placed group holds a part its tracks hold: nothing is free to place again
+    r = refused(_snap(frozenset({0, 1})), _plan("placed", "placed", "todo"))
+    assert r.code == "copper_held"
+    assert r.details == {
+        "kept": [{"cluster": "r0", "reason": "copper"}, {"cluster": "r1", "reason": "copper"}]
+    }
+    assert refused(_snap(), _plan("placed"), "nope").code == "unknown_cluster"
+    assert refused(_snap(), _plan("todo"), "r0").code == "nothing_placed"
+    assert refused(_snap(frozenset({0})), _plan("placed"), "r0").code == "copper_held"
+
+
+def test_the_service_refuses_a_run_without_a_plan_before_a_job(svc: dv.VariantService) -> None:
+    launched: list[Any] = []
+    svc.s.assembly_plan_path = lambda: "plan.yaml"  # type: ignore[attr-defined]
+    svc.asm._launch = lambda *a, **k: launched.append(a)  # type: ignore[attr-defined]
+    err = code(svc.run, {"scope": "board", "n": 2}, "human:ui")
+    assert err.code == "no_plan" and not launched
+
+
+def _result(i: int, h: str | None) -> dv.RunResult:
     from copperlint.solver.variants.plan import Run
 
-    r = dv.run_one(None, None, "board", Run(0, "seed", (("round", 0),), 5), BASE, None, lambda: False)  # type: ignore[arg-type]
-    assert r.status == "failed" and "plan" in (r.error or "") and r.moves == {}
+    run = Run(i, "seed", (("round", i),), i)
+    if h is None:
+        return dv.RunResult(run, f"va-{i:010d}", "failed", error="stopped")
+    return dv.RunResult(run, f"va-{i:010d}", "ready", {"k": (int(h), 0, 0)})
+
+
+def test_compute_runs_stops_at_n_distinct_in_run_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    from copperlint.solver.variants.plan import Request, plan_runs
+
+    plan = {0: "1", 1: "1", 2: None, 3: "2", 4: "3", 5: "4"}
+    seen: list[int] = []
+
+    def fake(start: Any, run: Any, base: Any, memo: Any, cancelled: Any) -> dv.RunResult:
+        seen.append(run.index)
+        return _result(run.index, plan.get(run.index, str(run.index)))
+
+    monkeypatch.setattr(dv, "run_one", fake)
+    runs = plan_runs("board", True, Request(n=3))
+    out, computed = dv.compute_runs(None, runs, BASE, 3, 1, lambda: False)  # type: ignore[arg-type]
+    assert [r.run.index for r in out] == [0, 1, 2, 3, 4] and computed == 5 and seen == [0, 1, 2, 3, 4]
+    assert [r.moves_hash() is None for r in out] == [False, False, True, False, False]
+    seen.clear()
+    out, computed = dv.compute_runs(None, runs, BASE, 3, 1, lambda: True)  # type: ignore[arg-type]
+    assert out == [] and computed == 0 and seen == []
+
+
+def test_worker_count_is_bounded() -> None:
+    assert dv.worker_count(1) == 1
+    assert 1 <= dv.worker_count(12) <= dv.MAX_WORKERS
+
+
+def test_the_memory_board_hash_is_the_board_not_the_path() -> None:
+    from copperlint.assembling import Snapshot
+    from copperlint.core.model import Placement
+
+    z = np.zeros(2, dtype=np.int64)
+    pl = Placement(z, z, z, np.zeros(2, dtype=np.int8), np.array([False, False]), None)  # type: ignore[arg-type]
+    snap = Snapshot(None, pl, None, {}, {}, None, {}, frozenset(), frozenset(), "s0", 0, "")  # type: ignore[arg-type]
+
+    def board(steps: list[dict[int, tuple[int, int, int]]]) -> str:
+        be = dv.MemBackend(snap, {})
+        for poses in steps:
+            be.commit(poses, "x", (), "")
+        return be.snap.state_hash
+
+    a = board([{0: (5, 0, 0)}, {1: (7, 0, 0)}])
+    assert a.startswith("mem:")
+    assert (
+        a
+        == board([{1: (7, 0, 0)}, {0: (5, 0, 0)}])
+        == board([{0: (9, 0, 0)}, {0: (5, 0, 0)}, {1: (7, 0, 0)}])
+    )
+    assert board([{0: (5, 0, 0)}]) != a
+    assert board([]) == "s0"
 
 
 # -- the routes

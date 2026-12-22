@@ -143,7 +143,7 @@ def test_v2_with_full_shares_is_v1(args: tuple[Any, ...]) -> None:
     assert two is not None
     budget = int(args[-1][10])
     if budget == 0 or np.frombuffer(two, dtype=np.int64)[6] < budget:  # word 6: negotiate units
-        assert two[8 * 23 :] == one[8 * 5 :]  # 23 header words: six key words and an empty term-state block
+        assert two[8 * 24 :] == one[8 * 5 :]  # 24 header words
     unlimited = args[-1].copy()
     unlimited[10] = 0
     call_one = (*args[:-1], unlimited)
@@ -151,7 +151,7 @@ def test_v2_with_full_shares_is_v1(args: tuple[Any, ...]) -> None:
     call_u = (*args[:-1], np.array([*unlimited, *V2_DEFAULTS], dtype=np.int64), np.zeros(0, dtype=np.int64))
     two_u = route_grid2_py(*call_u)  # pyright: ignore[reportCallIssue]
     assert one_u is not None and two_u is not None
-    assert two_u[8 * 23 :] == one_u[8 * 5 :]
+    assert two_u[8 * 24 :] == one_u[8 * 5 :]
     assert _native.NATIVE.route_grid(*args) == one
 
 
@@ -216,9 +216,21 @@ def test_v2_warm_and_force_native_equals_python(args: tuple[Any, ...]) -> None:
     """A warm start from the routes of a first run, with the first net forced, gives the same bytes."""
     first = route_grid2_py(*args)
     assert first is not None
+    warm: tuple[Any, ...] = (*args[:-1], np.array(warm_and_force(first), dtype=np.int64))
+    want = route_grid2_py(*warm)  # type: ignore[arg-type]
+    if want is None:
+        assert _native.NATIVE.route_grid2(*warm) is None
+        return
+    assert _native.NATIVE.route_grid2(*warm) == want
+
+
+def warm_and_force(first: bytes | bytearray, zones: list[int] | None = None) -> list[int]:
+    """The ``aux`` of a warm start from the routes of ``first`` (a format 2 stream), the first net forced,
+    then ``zones`` (a ``ZONES`` section) when given: the sections every exact-check round sends."""
     w = np.frombuffer(first, dtype=np.int64).tolist()
     body: list[int] = []
-    at = 23  # the per-net part, after the six key words and the empty term-state block
+    at = 6 + w[5] + 1 + w[6 + w[5]]  # past the unit block and the key block
+    at += 1 + w[at]  # past the term-state block
     for net in range(w[4]):
         n_conn = w[at + 1]
         body += [net, n_conn]
@@ -227,8 +239,81 @@ def test_v2_warm_and_force_native_equals_python(args: tuple[Any, ...]) -> None:
             count = w[at + 2]
             body += w[at : at + 3 + 2 * count]
             at += 5 + 2 * count
-    aux = [1, len(body), *body] + ([2, 1, 0] if w[4] else [])
-    warm: tuple[Any, ...] = (*args[:-1], np.array(aux, dtype=np.int64))
+    return [1, len(body), *body] + ([2, 1, 0] if w[4] else []) + (zones or [])
+
+
+@st.composite
+def zones_aux(draw: st.DrawFn, nx: int, ny: int, nl: int, n_nets: int) -> list[int]:
+    """A random ``ZONES`` section: 1-3 zones of random cells on random layers, gate bands and windows,
+    partition and body cost words, crossing weight on or off, cost or wall mode, and per net one relation per
+    zone (none, walled or priced inside, walled or priced on the gate) with a pad-tree cost."""
+    from copperlint.solver.route.zones import to_runs
+
+    n = nx * ny
+    rng = np.random.default_rng(draw(st.integers(0, 2**32 - 1)))
+    nz = draw(st.integers(1, 3))
+    body = [nz, draw(st.sampled_from([1, 2, 2])), draw(st.sampled_from([0, 500, 8000])), PITCH]
+    for _ in range(nz):
+        body.append(draw(st.integers(1, (1 << nl) - 1)))
+        inside = rng.random(n) < draw(st.sampled_from([0.2, 0.5, 0.9]))
+        gate = inside & (rng.random(n) < 0.5)
+        window = rng.random(n) < 0.2
+        for mask in (inside, gate, window):
+            runs = to_runs(mask.reshape(ny, nx))
+            body.append(len(runs))
+            for start, length in runs:
+                body += [start, length]
+        kind = draw(st.sampled_from([0, 0, 1]))
+        l0 = draw(st.sampled_from([0, 1_000_000, 35_000_000])) if kind == 0 else 1_000_000
+        body += [
+            draw(st.sampled_from([0, 65536, 589_824])),
+            draw(st.sampled_from([0, 0, 65536])),
+            draw(st.sampled_from([0, 100_000, 500_000])),
+            l0,
+            draw(st.integers(0, 2)),
+            kind,
+        ]
+    for _ in range(n_nets):
+        masks = [0, 0, 0, 0]
+        for zi in range(nz):
+            which = draw(st.sampled_from([-1, -1, 0, 0, 1, 2, 3]))
+            if which >= 0:
+                masks[which] |= 1 << zi
+        body += masks + [draw(st.sampled_from([0, 0, 1000, 70_000])) for _ in range(nz)]
+    return [4, len(body), *body]
+
+
+@st.composite
+def kernel_input_zones(draw: st.DrawFn) -> tuple[Any, ...]:
+    """A v2 input (LNS off or on) with a random ``ZONES`` section."""
+    args = draw(st.one_of(kernel_input2(), kernel_input_lns()))
+    nx, ny, nl, n_nets = args[0], args[1], args[2], args[12].shape[0]
+    aux = draw(zones_aux(nx, ny, nl, n_nets))
+    return (*args[:-1], np.array(aux, dtype=np.int64))
+
+
+@settings(deadline=None, max_examples=200, derandomize=True)
+@given(kernel_input_zones())
+def test_v2_zones_native_equals_python(args: tuple[Any, ...]) -> None:
+    """Walls, prices, the relaxed retry, the zone cost in the key and the relaxed count: byte-equal, LNS off
+    and on, cost and wall mode."""
+    want = route_grid2_py(*args)
+    assert want is not None
+    assert _native.NATIVE.route_grid2(*args) == want
+    words = np.frombuffer(want, dtype=np.int64)
+    assert words[5] == 10
+    assert sum(words[6:9]) == words[2]
+    assert words[15] >= 0
+
+
+@settings(deadline=None, max_examples=150, derandomize=True)
+@given(kernel_input_zones())
+def test_v2_zones_with_warm_and_force_native_equals_python(args: tuple[Any, ...]) -> None:
+    """Zones with a warm start and a forced net (every exact-check round sends the three): byte-equal; the
+    warm routes are counted relaxed as the kernel's own."""
+    first = route_grid2_py(*args)
+    assert first is not None
+    warm: tuple[Any, ...] = (*args[:-1], np.array(warm_and_force(first, args[-1].tolist()), dtype=np.int64))
     want = route_grid2_py(*warm)  # type: ignore[arg-type]
     if want is None:
         assert _native.NATIVE.route_grid2(*warm) is None

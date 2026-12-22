@@ -1,5 +1,5 @@
 ---
-translates: ad71ff588a1f
+translates: 8cdb0d9e0cb4
 ---
 
 # Routing di una copia
@@ -78,6 +78,29 @@ I net critici, e le classi di net di clock e critiche, vengono instradati prima 
 `--include-proposed` usa anche le voci proposte, ma da quelle non crea mai un collegamento pieno. Lo [schema dell'intent](../schemas/intent.schema.json)
 elenca tutti i campi.
 
+## Zone di partizione
+
+Con `partitions` approvate nell'intent di progetto, il router può tenere ogni net fuori dalle partizioni che gli sono
+estranee, lette come le legge il lint: la regione che misura `PART-AD`, e i corpi dei convertitori, dei riferimenti e
+dei componenti analogici di confine che `AN-DIG-UNDER` protegge.
+
+- `--zones wall` chiude queste celle ai net estranei. Quando una connessione non ha altro percorso, o la sua ricerca
+  esaurisce il limite per ricerca, viene instradata ancora una volta attraverso il muro: il muro quindi non la lascia
+  aperta (un budget di unità esaurito può ancora farlo, come senza zone). Il risultato la conta in
+  `stats.zone_relaxed` e la elenca con il suo net sotto `partition_zones.relaxed`.
+- `--zones cost` aggiunge invece un prezzo a ogni passo verso una tale cella (`zone_mult` nei `params` di routing, in
+  millesimi di un passo base).
+- `--zones off` instrada senza zone. Senza l'opzione decide il parametro di routing `zone_mode`; il valore predefinito
+  è `off`.
+
+Alcune coppie ricevono un prezzo anche in modalità `wall`, per esempio un net con un pad dentro la partizione. Il
+risultato le elenca con il motivo sotto `partition_zones.cost_only`, e il riepilogo le stampa. I net in pour non
+ricevono né muro né prezzo, e le zone stanno solo sugli strati delle piste. Una scheda senza partizioni non costruisce
+alcuna zona, quindi il suo risultato è lo stesso che con `--zones off`. Quando una scheda ha partizioni ma non viene
+costruita alcuna zona (per esempio `PART-AD` è disattivata, o ogni net attraversa soltanto un confine), una nota nel
+risultato dice perché. Gli attraversamenti di un confine di partizione
+non ricevono ancora né muro né prezzo: nessuna regola li segnala.
+
 ## Zone e `kicad-cli`
 
 Il router pianifica le zone di pour ma non le riempie. Quando trova `kicad-cli`, le zone della copia vengono riempite di nuovo (su una
@@ -99,6 +122,10 @@ i due pin e un motivo (per esempio `blocked: no path on the grid`, `no drop via 
 Il codice di uscita è 2 per un errore di uso o di input, 1 quando `--verify-drc` trova nuovi reperti DRC, e 0 negli altri casi.
 **Un codice di uscita 0 non significa che ogni net sia instradato**: controlla il riepilogo o il file dei risultati.
 
+Il router può chiudere una connessione anche se ciò viola una regola HARD, per esempio un percorso più lungo del limite di lunghezza. Ogni connessione di questo tipo compare sotto `force_closed` nel file dei risultati e viene stampata come `FORCE-CLOSED` nel riepilogo; il rapporto di lint della copia contiene il rilievo.
+
+Il file dei risultati elenca anche, sotto `needs_sim`, i tratti accoppiati che `MS-DIG-AWAY`, `MS-CLK-ADC` e `NOISE-3W` lasciano passare perché restano entro il loro limite, ma vicini ad esso, oppure su una rete che il suo record `net_signals` approvato segna come sensibile. Il lint non li giudica: verificateli in una simulazione del circuito. Il riepilogo li stampa come `NEEDS SIMULATION`. L'elenco usa i parametri predefiniti delle regole (il comando route non ha `--param`): un lint con parametri modificati può quindi elencare altri tratti. È solo informativo e non cambia mai un esito né un costo.
+
 ## Opzioni
 
 | Opzione | Significato |
@@ -109,6 +136,7 @@ Il codice di uscita è 2 per un errore di uso o di input, 1 quando `--verify-drc
 | `--pour-layers LAYER[,...]` | strati di pour (predefinito: l'ultimo strato di rame) |
 | `--layers LAYER[,...]` | strati delle piste (predefinito: quelli delle voci di routing, altrimenti tutti) |
 | `--include-proposed` | usa anche le voci di routing proposte |
+| `--zones off\|cost\|wall` | zone di partizione (predefinito: lo `zone_mode` dell'intent, altrimenti `off`) |
 | `--refill`, `--no-refill` | riempi di nuovo le zone della copia con `kicad-cli` (predefinito: attivo quando viene trovato) |
 | `--verify-drc` | confronta il DRC di input e copia |
 | `--lint` | analizza prima e dopo il routing |

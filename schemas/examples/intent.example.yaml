@@ -392,9 +392,31 @@ routing:                         # what `copperlint route` does with the nets
       - {net: +3V3, width_mm: 0.4}
     joins:
       - {pad: J_USB.SH, join: solid, reason: "shield tab carries the ESD current"}
-    params: {iterations: 30}
+    params: {iterations: 30, zone_mode: "off", zone_mult: 8000}   # zone_mode: off (default) | cost | wall; no effect until zone routing is wired; zones need approved analog / digital partitions
     provenance: {by: human}
     status: approved
+
+net_signals:                     # per-net speed and noise facts; no rule reads them yet (illustrative values)
+  - id: SIG_SPI
+    nets: [SPI_SCK, SPI_MOSI, SPI_MISO]
+    role: aggressor
+    edge_rise_ps: 2000
+    toggle_khz: 10000
+    swing_mv: 3300
+    basis: {edge_rise_ps: heuristic, toggle_khz: heuristic, swing_mv: heuristic}
+    provenance: {by: ai, evidence: "category default for an SPI interface", source: planner}
+    status: proposed
+  - id: SIG_AIN
+    nets: [AIN_P, AIN_N]
+    role: victim
+    bandwidth_khz: 500
+    noise_tolerance_uv: 38
+    basis: {bandwidth_khz: datasheet, noise_tolerance_uv: datasheet}
+    cite:
+      bandwidth_khz: "ADC datasheet, analog input bandwidth, table 5"
+      noise_tolerance_uv: "ADC datasheet, half an LSB at the reference voltage, section 8.2"
+    provenance: {by: ai, evidence: "converter input band and resolution", source: planner}
+    status: proposed
 
 locks:
   - id: LOCK_HOLES

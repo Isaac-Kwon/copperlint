@@ -3,9 +3,12 @@
 Fast nets get length-matched, slow nets should not wiggle: a serpentine on a net that no length or timing
 entry asks for is wasted board area and extra loop and crosstalk for nothing.
 
-Scope: fully routed signal nets (not power, ground or plane nets) that are in no length or timing entry of
-the approved intent (differential pairs, matched groups, length constraints, sensor chain pairs, a net
-class with a length or delay field) and not in the ``exempt_nets`` parameter (comma-separated names).
+Scope: fully routed signal nets (not power, ground or plane nets) that no length or timing entry owns
+(the set ROUTE-DETOUR leaves out as well): a differential pair, a matched group (whether or not it states a
+limit), a net class with a length, delay or skew field, a clock that is matched or limited, a CON-NET-LEN
+entry (its ``net``, or the net of its ``from`` and ``to`` pins when both are pins on one net), and a sensor
+chain pair. Entries may name nets with glob patterns. A net class whose length field is null owns nothing. The
+``exempt_nets`` parameter (comma-separated names) adds nets.
 
 Along the net's trunk (the shortest copper path between the two pads that are furthest apart) the copper is
 cut into legs: runs of pieces that stay within 20 degrees of the first piece of the leg, on one layer.
@@ -32,7 +35,8 @@ from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import mm_to_nm
 from copperlint.rules.base import FixAction, Param, Priority, RuleContext, Tier, Violation
 from copperlint.rules.builtin import _paths as pp
-from copperlint.rules.builtin._intent import approved, as_map
+from copperlint.rules.builtin._intent import approved
+from copperlint.rules.builtin._length_owner import length_owned_nets
 from copperlint.rules.builtin._prox import as_list, fmt_mm
 from copperlint.rules.builtin._routing_only import RoutingOnly
 from copperlint.rules.builtin._soft_common import courtyard_l0
@@ -71,8 +75,6 @@ PARAMS: Mapping[str, Param] = {
         "comma-separated net names that are matched outside the intent; empty by default",
     ),
 }
-
-_LENGTH_FIELDS = ("length", "delay", "skew")
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,33 +154,17 @@ def _regions(legs: Sequence[_Leg], max_amp: int, min_rev: int) -> list[tuple[int
     return out
 
 
-def _exempt(intent: Mapping[str, Any], names: set[str], ctx: RuleContext) -> set[str]:
-    """Nets named by a length or timing entry of the approved intent, or by the ``exempt_nets`` parameter."""
-
-    def add(item: object) -> None:
-        text = str(item)
-        names_here = [text] if text in names else text.split("+")
-        out.update(n for n in names_here if n in names)
-
-    out: set[str] = set()
-    for entry in approved(intent, "diff_pairs"):
-        add(entry.get("p"))
-        add(entry.get("n"))
-    for entry in approved(intent, "matched_groups"):
-        for item in as_list(entry.get("nets")):
-            add(item)
+def _exempt(static: BoardStatic, intent: Mapping[str, Any], names: set[str], ctx: RuleContext) -> set[str]:
+    """Nets a length or timing entry owns (the shared definition, every matched group counted), a sensor
+    chain pair, or the ``exempt_nets`` parameter."""
+    out = length_owned_nets(static, intent, ctx, RULE_ID, all_groups=True)
     for entry in approved(intent, "sensor_chains"):
-        add(entry.get("p"))
-        add(entry.get("n"))
-    for entry in approved(intent, "constraints"):
-        if entry.get("kind") == "CON-NET-LEN" and entry.get("net") is not None:
-            add(entry.get("net"))
-    for entry in approved(intent, "net_classes"):
-        if any(any(w in str(k) for w in _LENGTH_FIELDS) for k in as_map(entry)):
-            for item in as_list(entry.get("nets")):
-                add(item)
+        for item in (entry.get("p"), entry.get("n")):
+            text = str(item)
+            out.update(n for n in ([text] if text in names else text.split("+")) if n in names)
     for item in str(ctx.param("exempt_nets", PARAMS)).split(","):
-        add(item.strip())
+        text = item.strip()
+        out.update(n for n in ([text] if text in names else text.split("+")) if n in names)
     return out
 
 
@@ -188,7 +174,7 @@ def _evaluate(
     model = ctx.copper if isinstance(ctx.copper, CopperModel) else CopperModel(static, placement, routing)
     kinds = {str(n.get("name")): str(n.get("kind")) for n in as_list(ctx.facts.get("nets"))}
     names = {n.name for n in static.nets}
-    skip = _exempt(intent, names, ctx)
+    skip = _exempt(static, intent, names, ctx)
     classed = {
         str(x)
         for e in approved(intent, "net_classes")

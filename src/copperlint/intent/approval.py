@@ -169,6 +169,8 @@ def parse_policy(name: str, doc: Mapping[str, Any]) -> Policy:
             raise ApprovalError([f"auto_approve[{i}]: kinds must be a non-empty list of entry kinds"])
         if "fact_overrides" in rk:
             raise ApprovalError([f"auto_approve[{i}]: fact_overrides are always approved by a person"])
+        if "net_signals" in rk:
+            raise ApprovalError([f"auto_approve[{i}]: net_signals are always approved by a person"])
         by = frozenset(str(b) for b in as_list(r.get("by")))
         if not by or "human" in by:
             raise ApprovalError([f"auto_approve[{i}]: by must name machine provenance (ai, auto, skill)"])
@@ -354,8 +356,9 @@ def approve_by_policy(
     for ref, e in entries_by_ref(doc).items():
         if status_of(e.entry) != "proposed" or ref not in clean:
             continue
-        # a fact override and a HARD case allowed or required are a person's decision, whatever the policy
-        if e.kind == "fact_overrides" or (
+        # a fact override, a net signal record and a HARD case allowed or required are a person's decision,
+        # whatever the policy
+        if e.kind in ("fact_overrides", "net_signals") or (
             e.kind == "limits" and ("allowance" in e.entry or e.entry.get("param") in ("allow", "required"))
         ):
             continue

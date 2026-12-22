@@ -1,5 +1,5 @@
 ---
-translates: 8bd6fa5f4ba3
+translates: 41f5c09ec00b
 ---
 
 # 설계 의도 (Design intent)
@@ -70,6 +70,28 @@ SOFT 룰입니다.
 | `CON-NET-VIAS` | 넷당 최대 비아 수 |
 
 제약 조건과 한계값에는 `citations`(문서 해시, 페이지, 인용문)를 붙일 수 있어, 수치의 출처를 추적할 수 있습니다.
+
+## 넷 신호 (Net signals)
+
+`net_signals`는 넷별 속도와 노이즈 정보를 담아, 이후의 검사와 라우터가 넷이 얼마나 빠른지, 얼마나 많은 노이즈를
+견디는지 알 수 있게 합니다. 각 레코드는 `nets`(이름 또는 글롭)를 지정하고 아래 필드 중 일부를 정수로 적습니다.
+
+| 필드 | 단위 | 의미 |
+| --- | --- | --- |
+| `role` | | `aggressor`(빠른 엣지를 구동), `victim`(조용한 경로 필요), `both` |
+| `edge_rise_ps` | ps | 부하와 전원 조건에서 넷의 가장 빠른 10-90 % 엣지 |
+| `toggle_khz` | kHz | 가장 높은 클록, 비트 또는 토글 속도. 0은 정적 |
+| `bandwidth_khz` | kHz | victim: 깨끗하게 유지해야 하는 신호 대역 |
+| `swing_mv` | mV | aggressor: 엣지의 전압 변화폭 |
+| `noise_tolerance_uv` | uV | victim: 넷이 견디는 최대 결합 노이즈. 컨버터 입력이면 0.5 LSB |
+
+적지 않은 필드는 0이 아니라 알 수 없음으로 취급합니다. 모든 숫자에는 `basis`(`datasheet`, `intent`, `heuristic`)가
+필요하고, `datasheet`와 `intent`에는 `cite`도 필요합니다. 데이터시트의 페이지나 표, 또는 숫자의 출처인 설계 의도
+항목의 id입니다. victim의 `bandwidth_khz`와 `noise_tolerance_uv`는 데이터시트에서만 가져오며 추정하지 않습니다.
+이 값이 없는 victim은 노이즈를 견디지 못하는 것으로 봅니다. 플래너는 카테고리별 대략의 기본값을 `heuristic`으로
+표시해 레코드를 제안하고, 사람이 다른 항목과 똑같이 승인하며, 승인된 레코드만 읽힙니다. 넷 클래스와 모순되는
+레코드(`clock` 넷의 victim, `analog` 넷의 빠른 aggressor)는 설계 의도 검사에서 경고가 됩니다. 아직 이 레코드를 읽는
+룰은 없으므로, 레코드는 설계 의도 해시만 바꾸고 린트 리포트는 바꾸지 않습니다.
 
 ## 그 밖의 섹션
 

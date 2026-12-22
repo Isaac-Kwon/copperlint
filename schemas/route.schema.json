@@ -113,7 +113,8 @@
                 "refused": {"$ref": "#/$defs/count"},
                 "end": {"enum": ["stall", "units", "empty", "max_steps"]}
               }
-            }
+            },
+            "zone_relaxed": {"description": "Only with `partition_zones`: committed connections whose path enters a cell walled for their net (listed in `partition_zones.relaxed`). A connection that cannot reach its pin with its walls closed, finds no path with them, or runs out of its per-search cap is routed once more with the walls as a search price, so a wall does not leave it open (a spent unit budget still can, as without zones); the lint reports what it then costs (PART-AD, AN-DIG-UNDER).", "$ref": "#/$defs/count"}
           }
         },
         "counts": {
@@ -130,6 +131,8 @@
             "vias": {"$ref": "#/$defs/count"},
             "fanout_vias": {"description": "Of `vias`: the dog-bone vias of plane nets.", "$ref": "#/$defs/count"},
             "zones": {"$ref": "#/$defs/count"},
+            "force_closed": {"description": "Length of `body.force_closed`.", "$ref": "#/$defs/count"},
+            "needs_sim": {"description": "Length of `body.needs_sim`.", "$ref": "#/$defs/count"},
             "joins": {
               "type": "object",
               "required": ["thermal", "solid", "trace"],
@@ -176,6 +179,115 @@
                   }
                 }
               }
+            }
+          }
+        },
+        "force_closed": {
+          "description": "HARD findings of the routed copy that are new or larger than on the input: connections the router closed although a HARD rule breaks. Reporting only; the lint report holds the finding.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["net", "rule", "finding", "magnitude_nm", "rise_nm", "connections", "refs"],
+            "additionalProperties": false,
+            "properties": {
+              "net": {"type": ["string", "null"], "description": "The routed net the finding names; null when it names no net this run routed."},
+              "rule": {"type": "string"},
+              "finding": {"type": "string", "description": "The violation id in the lint report."},
+              "magnitude_nm": {"type": "integer", "minimum": 0},
+              "rise_nm": {"type": "integer", "minimum": 0},
+              "connections": {"$ref": "#/$defs/count"},
+              "refs": {"type": "array", "maxItems": 16, "items": {"type": "string"}}
+            }
+          }
+        },
+        "partition_zones": {
+          "description": "Only when the router kept nets out of partition zones (`--zones cost` or `wall`, or the intent's `routing[].params.zone_mode`) and at least one zone was built. Partition zones are the approved analog / digital partitions PART-AD judges, with its region; body zones are the courtyards AN-DIG-UNDER judges. A net foreign to a zone is walled there (`wall`) or pays a search price (`cost`); the key carries the reported cost. Pairs that cannot be walled are priced and listed in `cost_only` with the reason.",
+          "type": "object",
+          "required": ["mode", "zone_mult", "zones", "relations", "walled_pairs", "priced_pairs", "cost_only", "notes"],
+          "additionalProperties": false,
+          "properties": {
+            "mode": {"enum": ["cost", "wall"]},
+            "zone_mult": {"description": "Search price of a priced cell in thousandths of a step.", "type": "integer", "minimum": 0},
+            "zones": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "kind", "cells", "gate_cells", "window_cells", "layer_mask"],
+                "additionalProperties": false,
+                "properties": {
+                  "id": {"type": "string", "description": "Partition id, or `body:<part key>`."},
+                  "kind": {"enum": ["partition", "body"]},
+                  "cells": {"$ref": "#/$defs/count"},
+                  "gate_cells": {"$ref": "#/$defs/count"},
+                  "window_cells": {"$ref": "#/$defs/count"},
+                  "layer_mask": {"description": "Grid layers the zone is on (bit per track layer).", "type": "integer", "minimum": 0}
+                }
+              }
+            },
+            "relations": {
+              "type": "object",
+              "required": ["own", "crossing", "foreign", "none"],
+              "additionalProperties": false,
+              "properties": {
+                "own": {"$ref": "#/$defs/count"},
+                "crossing": {"$ref": "#/$defs/count"},
+                "foreign": {"$ref": "#/$defs/count"},
+                "none": {"$ref": "#/$defs/count"}
+              }
+            },
+            "walled_pairs": {"$ref": "#/$defs/count"},
+            "priced_pairs": {"$ref": "#/$defs/count"},
+            "cost_only": {
+              "description": "(net, zone) pairs priced instead of walled, and why: `pin_inside` (a pad of the net lies in the walled cells), `no_window` (a crossing net and a zone with no crossing window), `speed` (below `zone_wall_min_speed`), `net_limit` (the net has a limit of its own).",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["net", "zone", "reason"],
+                "additionalProperties": false,
+                "properties": {
+                  "net": {"type": "string"},
+                  "zone": {"type": "string"},
+                  "reason": {"enum": ["pin_inside", "no_window", "speed", "net_limit"]}
+                }
+              }
+            },
+            "relaxed": {
+              "description": "The connections counted in `stats.zone_relaxed`, in commit order: the net and the first zone whose wall its path enters.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["net", "zone"],
+                "additionalProperties": false,
+                "properties": {
+                  "net": {"type": "string"},
+                  "zone": {"type": "string"}
+                }
+              }
+            },
+            "notes": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "needs_sim": {
+          "description": "Coupled runs the lint passes on the routed copy (MS-DIG-AWAY, MS-CLK-ADC analog_near, NOISE-3W) that are close to their allowance or on a net a `net_signals` record marks sensitive: they need a circuit simulation. Information only; the router does not read it. Lengths in nm. Sorted by (rule, victim, aggressor, layers, id).",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "rule", "victim", "aggressor", "layers", "coupled_nm", "allow_nm", "gap_nm", "widths_nm", "at_nm", "reasons"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string", "description": "The item id in the lint report."},
+              "rule": {"enum": ["MS-DIG-AWAY", "MS-CLK-ADC", "NOISE-3W"]},
+              "victim": {"type": "string"},
+              "aggressor": {"type": "string"},
+              "link": {"type": "string"},
+              "layers": {"type": "array", "items": {"type": "string"}},
+              "coupled_nm": {"type": "integer", "minimum": 1},
+              "allow_nm": {"type": "integer", "minimum": 0},
+              "gap_nm": {"type": "integer", "minimum": 0},
+              "widths_nm": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 0}},
+              "at_nm": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer"}},
+              "reasons": {"type": "array", "minItems": 1, "items": {"enum": ["near_allowance", "sensitive_victim"]}},
+              "records": {"type": "array", "items": {"type": "string"}}
             }
           }
         },

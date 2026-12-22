@@ -7,7 +7,7 @@
     ],
     "params": {
       "max_coupled_mm": {
-        "source": "(heuristic) clock length allowed inside the gap before the pair is reported (a pin fan-out or a short crossing)",
+        "source": "(heuristic) clock length allowed inside the gap before the pair is reported (a pin fan-out or a short crossing); stays heuristic until per-net bandwidth / noise records give a basis",
         "value": 1.0
       },
       "max_length_mm": {
@@ -19,15 +19,19 @@
         "value": 0
       },
       "min_gap_mm": {
-        "source": "(heuristic) edge gap the clock keeps from analog and other digital copper on its layer; TI ADC3421 / ADC34J2x put the clock pin perpendicular to the analog inputs for the same reason, without a number",
+        "source": "(heuristic) edge gap the clock keeps from analog and other digital copper on its layer; TI ADC3421 / ADC34J2x put the clock pin perpendicular to the analog inputs for the same reason, without a number; stays heuristic until per-net bandwidth / noise records give a basis",
         "value": 0.5
+      },
+      "sim_margin_ratio": {
+        "source": "(heuristic) share of the allowance below it within which a coupled run is listed as needs simulation; 0 lists only a run at the allowance and every coupled run of a sensitive victim, 1 lists every coupled run; stays heuristic until per-net bandwidth / noise records give a basis",
+        "value": 0.2
       }
     },
     "priority": "P1",
     "reason": "no approved clocks entry of kind sample (an entry with a converter clock pin)",
     "status": "not_applicable",
     "tier": "SOFT",
-    "version": 1,
+    "version": 2,
     "weight": 9.0
   },
   "violations": []

@@ -11,3 +11,10 @@ def test_would_raise_hard_is_a_conflict_refusal_not_a_server_error() -> None:
     assert err.http_status == 409
     assert err.retryable is False
     assert err.to_dict()["error"]["code"] == "would_raise_hard"
+
+
+def test_variants_refusals_are_conflicts() -> None:
+    for c in ("copper_held", "nothing_placed"):
+        err = ServiceError(c, "a variants set cannot start")
+        assert err.http_status == 409 and err.retryable is False
+    assert ServiceError("no_plan", "no plan").http_status == 404

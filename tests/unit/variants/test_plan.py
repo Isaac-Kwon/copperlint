@@ -4,6 +4,7 @@ from copperlint.solver.variants.plan import (
     BOARD,
     Request,
     check_request,
+    cut_index,
     dedup,
     default_strategies,
     max_runs,
@@ -62,3 +63,18 @@ def test_dedup_keeps_first_n_distinct() -> None:
     kept, dropped = dedup(ordered, 3)
     assert [k[0] for k in kept] == ["a", "c", "d"]
     assert dropped == [("b", "a"), ("f", "c")]
+
+
+def test_cut_index_ends_the_set_at_the_nth_distinct_run() -> None:
+    hashes = ["h1", None, "h1", "h2", "h3", "h4", "h2"]
+    assert cut_index(hashes, 3) == 5  # h1, h2 and h3: runs 0..4 make the set
+    assert cut_index(hashes, 4) == 6
+    assert cut_index(hashes, 5) is None
+    assert cut_index([None, None], 2) is None
+
+
+def test_cut_index_does_not_depend_on_runs_past_the_end() -> None:
+    # what a second batch adds past the n-th distinct run is not part of the set (1 vs 4 workers)
+    one_at_a_time = ["h1", "h1", "h2"]
+    four_at_a_time = [*one_at_a_time, "h3"]
+    assert cut_index(one_at_a_time, 2) == cut_index(four_at_a_time, 2) == 3

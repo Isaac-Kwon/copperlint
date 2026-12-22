@@ -157,6 +157,12 @@ def coverage(catalog: Sequence[CatalogEntry]) -> dict[str, int | float]:
     return {"catalog_rows": rows, "checked": checked, "manual": manual, "ratio": ratio}
 
 
+UNLABELLED_VERSION: Final = "0.0.0"
+"""The ``RuleSet.version`` of a rule set built for something other than a lint report (the router's zone
+builder reads its rules): the version only labels reports and the state hash, so this one never reaches
+either."""
+
+
 @dataclass(frozen=True)
 class RuleSet:
     """Everything that defines how a run scores: rules, catalogue, priority weights and unit scales.
@@ -181,6 +187,22 @@ class RuleSet:
         if not re.match(r"^\d+\.\d+\.\d+$", self.version):
             raise RegistryError("ruleset version must look like 1.2.3")
         validate_overrides(self.param_overrides, self.rules)
+
+    def __reduce__(self) -> tuple[Any, tuple[Any, ...]]:
+        """Pickle support (a worker process gets the rule set of a run): the read-only mappings travel as
+        plain dicts and come back read-only."""
+        return (
+            _ruleset_from_plain,
+            (
+                self.version,
+                self.rules,
+                self.catalog,
+                self.profile,
+                dict(self.priority_weights),
+                dict(self.unit_scale),
+                {r: dict(v) for r, v in self.param_overrides.items()},
+            ),
+        )
 
     @property
     def state_version(self) -> str:
@@ -211,3 +233,24 @@ class RuleSet:
         unit_scale: Mapping[str, UnitScale] | None = None,
     ) -> RuleSet:
         return cls(version, registry.rules(), catalog, unit_scale=unit_scale or MappingProxyType({}))
+
+
+def _ruleset_from_plain(
+    version: str,
+    rules: tuple[Rule, ...],
+    catalog: tuple[CatalogEntry, ...],
+    profile: str,
+    priority_weights: dict[str, float],
+    unit_scale: dict[str, UnitScale],
+    param_overrides: dict[str, dict[str, ParamValue]],
+) -> RuleSet:
+    """``RuleSet.__reduce__``'s rebuild: the same rule set, its mappings read-only again."""
+    return RuleSet(
+        version,
+        rules,
+        catalog,
+        profile,
+        MappingProxyType(priority_weights),
+        MappingProxyType(unit_scale),
+        MappingProxyType({r: MappingProxyType(v) for r, v in param_overrides.items()}),
+    )

@@ -134,3 +134,70 @@ def test_nearest_site_and_region_hooks_are_asked(tmp_path: Path) -> None:
     _run(asm, 8)
     assert modes and all(isinstance(m, str) for m in modes)
     assert {"one", "two"} <= set(asked)
+
+
+def test_the_floor_memo_keeps_no_time_capped_candidates() -> None:
+    from types import SimpleNamespace
+
+    memo = StageMemo()
+    memo.put_floor("cut", (SimpleNamespace(time_capped=True),))
+    assert memo.get_floor("cut") is None and len(memo) == 0
+    memo.put_floor("ok", (SimpleNamespace(time_capped=False),))
+    assert memo.get_floor("ok") is not None and len(memo) == 1 and memo.hits == 1
+
+
+def _to_floor(asm: Assembler) -> dict[str, Any]:
+    for _ in range(6):
+        card = asm.card()
+        if card["status"] != "ready" or card["phase"] == "floor":
+            return card
+        asm.answer(card["step_id"], "accept", source="person")
+    return asm.card()
+
+
+def test_floor_skip_drops_the_best_clean_site_and_renumbers(tmp_path: Path) -> None:
+    _, plain = _asm(tmp_path, "s0")
+    _, hooked = _asm(tmp_path, "s1", hooks=StrategyHooks(floor_skip=lambda c: 1 if c.id == "one" else 0))
+    a, b = _to_floor(plain), _to_floor(hooked)
+    assert a["phase"] == b["phase"] == "floor" and a["step_id"] == b["step_id"]
+
+    def site(c: dict[str, Any]) -> tuple[Any, ...]:
+        return (tuple(c["at_mm"]), c["rot_deg"])
+
+    clean = [i for i, c in enumerate(a["candidates"]) if c["new_hard"] == 0 and c["d"]["hard"] <= 0]
+    assert clean
+    rest = [site(c) for i, c in enumerate(a["candidates"]) if i != clean[0]]
+    assert [site(c) for c in b["candidates"]][: len(rest)] == rest
+    assert [c["i"] for c in b["candidates"]] == list(range(len(b["candidates"])))
+
+
+def test_a_board_variant_lifts_every_root_and_places_it_again(tmp_path: Path) -> None:
+    from copperlint.daemon import variants as dv
+    from copperlint.solver.place.geom import outline_box
+    from copperlint.solver.variants.plan import Run
+
+    be, asm = _asm(tmp_path, "lift")
+    assert asm.auto(200)["stopped"] == "done"
+    snap, doc = be.snapshot(), be.read_plan()
+    start = dv.prepare_scope(snap, doc, "board")
+    assert start.roots == ("one", "two") and start.kept == ()
+    prog = start.doc["progress"]
+    assert prog["redo_scope"] == "board" and set(prog["redo"]) == {"one", "two"}
+    assert not {"compact", "fill", "refine"} & set(prog)
+    x1 = outline_box(snap.placement.outline)[2]
+    idx = snap.static.index
+    for cid in start.roots:
+        body, was = prog["bodies"][cid], cast(Any, doc)["progress"]["bodies"][cid]
+        rows = [idx[k] for k in body["rel"]]
+        assert all(int(start.snap.placement.x[r]) > x1 for r in rows)  # beside the outline
+        dx = int(start.snap.placement.x[rows[0]]) - int(snap.placement.x[rows[0]])
+        assert body["frame"] == [was["frame"][0] + dx, *was["frame"][1:]]  # the body moved with them
+    assert start.snap.state_hash != snap.state_hash
+    memo = StageMemo()
+    for kind in ("floor_order", "seed", "rotations", "nearest_site"):
+        res = dv.run_one(start, Run(0, kind, (("round", 0),), 7), {"state_hash": "x"}, memo, lambda: False)
+        assert res.status == "ready", res.error
+        assert res.final is not None
+        assert all(int(res.final.x[idx[k]]) <= x1 for c in start.roots for k in prog["bodies"][c]["rel"])
+        assert res.statuses in ({}, {"one": "placed", "two": "placed"})
+    assert memo.hits > 0  # the strategies that keep the plan's seed share floor results

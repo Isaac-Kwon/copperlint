@@ -1,5 +1,5 @@
 ---
-translates: ad71ff588a1f
+translates: 8cdb0d9e0cb4
 ---
 
 # Router une copie
@@ -82,6 +82,29 @@ aussi `via_cost`, `iterations` et `budget`. Deux entrées approuvées qui donnen
 différentes sont une erreur. `--include-proposed` utilise aussi les entrées proposées, mais n'en tire jamais un
 raccordement plein. Le [schéma de l'intention](../schemas/intent.schema.json) décrit tous les champs.
 
+## Zones de partition
+
+Avec des `partitions` approuvées dans l'intention de conception, le routeur peut tenir chaque net hors des partitions
+qui lui sont étrangères, lues comme le lint les lit : la région que mesure `PART-AD`, et les corps des convertisseurs,
+des références et des composants analogiques de frontière que protège `AN-DIG-UNDER`.
+
+- `--zones wall` ferme ces cellules aux nets étrangers. Quand une connexion n'a pas d'autre chemin, ou que sa recherche
+  épuise sa limite par recherche, elle est routée une fois de plus à travers le mur : le mur ne la laisse donc pas
+  ouverte (un budget d'unités épuisé le peut encore, comme sans zones). Le résultat la compte dans
+  `stats.zone_relaxed` et la liste avec son net sous `partition_zones.relaxed`.
+- `--zones cost` ajoute plutôt un prix à chaque pas vers une telle cellule (`zone_mult` dans les `params` de routage, en
+  millièmes d'un pas de base).
+- `--zones off` route sans zones. Sans l'option, le paramètre de routage `zone_mode` décide ; sa valeur par défaut est
+  `off`.
+
+Certaines paires reçoivent un prix même en mode `wall`, par exemple un net qui a un pad dans la partition. Le résultat
+les liste avec la raison sous `partition_zones.cost_only`, et le résumé les affiche. Les nets traités en plan de masse
+ne reçoivent ni mur ni prix, et les zones ne couvrent que les couches de pistes. Une carte sans partitions ne construit
+aucune zone : son résultat est le même qu'avec `--zones off`. Quand une carte a des partitions mais qu'aucune zone
+n'est construite (par exemple `PART-AD` est désactivée, ou chaque net ne fait que traverser une frontière), une note du
+résultat dit pourquoi. Les traversées d'une frontière de partition ne sont pas
+encore murées ni tarifées : aucune règle ne les signale.
+
 ## Zones et `kicad-cli`
 
 Le routeur prévoit les zones des plans de masse mais ne les remplit pas. Lorsque `kicad-cli` est trouvé, les zones de la
@@ -106,6 +129,10 @@ Le code de sortie est 2 pour une erreur d'utilisation ou d'entrée, 1 lorsque `-
 DRC, et 0 sinon. **Un code de sortie 0 ne signifie pas que tous les nets sont routés** : vérifiez le résumé ou le fichier
 de résultat.
 
+Le routeur peut fermer une connexion même si cela enfreint une règle HARD, par exemple un chemin plus long que la limite de longueur. Chaque connexion de ce type figure sous `force_closed` dans le fichier de résultat et s'affiche comme `FORCE-CLOSED` dans le résumé ; le rapport de lint de la copie contient le constat.
+
+Le fichier de résultat liste aussi, sous `needs_sim`, les tronçons couplés que `MS-DIG-AWAY`, `MS-CLK-ADC` et `NOISE-3W` laissent passer parce qu'ils restent dans leur tolérance, mais près de celle-ci, ou sur un réseau que son enregistrement `net_signals` approuvé marque comme sensible. Le lint ne les juge pas : vérifiez-les dans une simulation de circuit. Le résumé les affiche sous `NEEDS SIMULATION`. La liste utilise les paramètres par défaut des règles (la commande route n'a pas de `--param`) : un lint avec des paramètres modifiés peut donc lister d'autres tronçons. Elle est purement informative et ne modifie jamais un constat ni un coût.
+
 ## Options
 
 | Option | Signification |
@@ -116,6 +143,7 @@ de résultat.
 | `--pour-layers LAYER[,...]` | couches de plan (par défaut : la dernière couche de cuivre) |
 | `--layers LAYER[,...]` | couches de pistes (par défaut : les couches des entrées de routage, sinon toutes) |
 | `--include-proposed` | utiliser aussi les entrées de routage proposées |
+| `--zones off\|cost\|wall` | zones de partition (par défaut : le `zone_mode` de l'intention, sinon `off`) |
 | `--refill`, `--no-refill` | remplir de nouveau les zones de la copie avec `kicad-cli` (par défaut : activé lorsqu'il est trouvé) |
 | `--verify-drc` | comparer le DRC de l'entrée et de la copie |
 | `--lint` | vérifier avant et après |

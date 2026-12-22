@@ -1,5 +1,5 @@
 ---
-translates: 8bd6fa5f4ba3
+translates: 41f5c09ec00b
 ---
 
 # Design Intent
@@ -73,6 +73,30 @@ freigegebene Einträge prüft:
 
 Randbedingungen und Grenzwerte können `citations` enthalten (Dokument-Hash, Seite, Zitat), sodass sich eine Zahl bis zur Quelle
 zurückverfolgen lässt.
+
+## Netzsignale
+
+`net_signals` enthält Geschwindigkeits- und Rauschangaben je Netz, damit spätere Prüfungen und der Router wissen, wie
+schnell ein Netz schaltet und wie viel Rauschen es verträgt. Jeder Eintrag nennt `nets` (Namen oder Glob-Muster) und
+gibt einige der folgenden Felder an, alle als ganze Zahlen:
+
+| Feld | Einheit | Bedeutung |
+| --- | --- | --- |
+| `role` | | `aggressor` (treibt schnelle Flanken), `victim` (braucht einen ruhigen Pfad) oder `both` |
+| `edge_rise_ps` | ps | schnellste 10-90-%-Flanke des Netzes an seiner Last und Versorgung |
+| `toggle_khz` | kHz | höchste Takt-, Bit- oder Schaltrate; 0 bedeutet statisch |
+| `bandwidth_khz` | kHz | Victim: das Signalband, das sauber bleiben muss |
+| `swing_mv` | mV | Aggressor: der Spannungshub einer Flanke |
+| `noise_tolerance_uv` | uV | Victim: das größte eingekoppelte Rauschen, das das Netz verträgt; bei einem Wandlereingang ein halbes LSB |
+
+Ein fehlendes Feld ist unbekannt, nie null. Jede Zahl braucht eine `basis` (`datasheet`, `intent` oder `heuristic`),
+und `datasheet` sowie `intent` brauchen zusätzlich eine `cite`: das Datenblatt mit Seite oder Tabelle oder die ID des
+Intent-Eintrags, aus dem die Zahl stammt. `bandwidth_khz` und `noise_tolerance_uv` eines Victims stammen nur aus einem
+Datenblatt und werden nie geschätzt; ein Victim ohne sie gilt als nicht tolerant. Der Planer schlägt Einträge mit
+groben Standardwerten je Kategorie vor, die als `heuristic` markiert sind; eine Person genehmigt sie wie jeden anderen
+Eintrag, und nur genehmigte Einträge werden gelesen. Ein Eintrag, der einer Netzklasse widerspricht (ein Victim an einem
+`clock`-Netz, ein schneller Aggressor an einem `analog`-Netz), ist in der Intent-Prüfung eine Warnung. Noch liest keine
+Regel diese Einträge; sie ändern den Intent-Hash und sonst nichts im Lint-Bericht.
 
 ## Weitere Abschnitte
 

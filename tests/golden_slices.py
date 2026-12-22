@@ -33,12 +33,16 @@ def lint_body_of(board: Path) -> dict[str, Any]:
 
 
 def rule_slice(body: dict[str, Any], rule_id: str) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "rule": rule_id,
         "ruleset_entry": body["ruleset"]["rules"][rule_id],
         "by_rule": body["summary"]["by_rule"].get(rule_id),
         "violations": [v for v in body["violations"] if v["rule"] == rule_id],
     }
+    listed = [n for n in body.get("needs_sim", []) if n["rule"] == rule_id]
+    if listed:  # only when non-empty, so the slices of every other rule keep their bytes
+        out["needs_sim"] = listed
+    return out
 
 
 def slice_bytes(slice_: dict[str, Any]) -> bytes:

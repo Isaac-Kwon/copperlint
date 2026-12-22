@@ -38,10 +38,10 @@ from copperlint.rules.builtin._con import (
     PoseOf,
     Val,
     choice,
-    endpoint,
     mm,
     mm_field,
     over_cost,
+    pin_pair,
     pin_text,
     skip,
     usable_entries,
@@ -144,20 +144,7 @@ class ConNetLen(ConRule):
         stage = choice(entry, "stage", STAGES, "auto")
         d = entry.data
         if d.get("from") is not None or d.get("to") is not None:
-            ra, pa, pin_a = endpoint(static, intent, d.get("from"), "from")
-            rb, pb, pin_b = endpoint(static, intent, d.get("to"), "to")
-            if pa is None or pb is None or pin_a is None or pin_b is None:
-                raise FieldError("from and to must be pins")
-            if ra == rb:
-                raise FieldError("from and to are on the same part")
-            nets = {static.footprints[ra].pads[i].net for i in pa} | {
-                static.footprints[rb].pads[i].net for i in pb
-            }
-            if len(nets) != 1 or None in nets:
-                raise FieldError("from and to are not on one net")
-            net = str(next(iter(nets)))
-            if d.get("net") is not None and d.get("net") != net:
-                raise FieldError(f"from and to are on {net}, not {d.get('net')}")
+            ra, pa, pin_a, rb, pb, pin_b, net = pin_pair(static, intent, d)
             fp_, tp_ = tuple((ra, i) for i in pa), tuple((rb, i) for i in pb)
             rows = (ra, rb)
             pads = fp_ + tp_

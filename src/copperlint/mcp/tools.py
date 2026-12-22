@@ -960,6 +960,39 @@ def _stale_routing(
     return frozenset(v["id"] for v in hits), note
 
 
+SIM_ROWS = 10
+"""Needs-simulation items on the first page of ``get_lint_report``; the count says how many there are."""
+
+
+SIM_KEYS = ("id", "rule", "victim", "aggressor", "layers", "coupled_mm", "allow_mm", "gap_mm", "reasons")
+SIM_SHORT_KEYS = ("id", "rule", "victim", "aggressor")
+SIM_MORE = "the full list is in the report: body.needs_sim"
+
+
+def _needs_sim(body: Mapping[str, Any]) -> tuple[list[JsonDict], int]:
+    """The first ``SIM_ROWS`` coupled runs the band rules pass but do not judge, and how many there are.
+    Rows keep ``id`` (and ``link`` where the row has one) so that an agent can cite one."""
+    items = list(body.get("needs_sim", []))
+    keys = tuple(k for k in SIM_KEYS if k != "id")
+    rows: list[JsonDict] = []
+    for n in items[:SIM_ROWS]:
+        row: JsonDict = {"id": n["id"], **{k: n[k] for k in keys}}
+        if "link" in n:
+            row["link"] = n["link"]
+        rows.append(row)
+    return rows, len(items)
+
+
+def _short_sim_rows(rows: Sequence[Mapping[str, Any]]) -> list[JsonDict]:
+    out: list[JsonDict] = []
+    for r in rows:
+        row: JsonDict = {k: r[k] for k in SIM_SHORT_KEYS}
+        if "link" in r:
+            row["link"] = r["link"]
+        out.append(row)
+    return out
+
+
 def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     sid = s.sid
@@ -1000,13 +1033,16 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     if filters.get("actionable_only"):
         rows = [v for v in rows if is_fixable(v)]
     if not cursor and args.get("view") == "summary":
-        return {
+        brief: JsonDict = {
             "session": sid,
             "state_hash": state_hash,
             "violations": [],
             "page": {"total": len(rows), "returned": 0, "next_cursor": None},
             "overview": _overview(body, rows),
         }
+        if body.get("needs_sim"):
+            brief["needs_sim_total"] = len(body["needs_sim"])
+        return brief
     rows.sort(key=lambda v: not is_fixable(v))  # fixable by placement first; stable, so report order inside
     total = len(rows)
     rows = rows[offset:]
@@ -1025,6 +1061,8 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             since = _since(args["since_hash"], report, base)
 
     ctx: JsonDict = {"hint": HINT_LIMIT, "fixes": None, "summary": summary, "since": since}
+    sim_rows, sim_total = _needs_sim(body) if first else ([], 0)
+    ctx["needs_sim"] = sim_rows
     ctx["group_fixes"] = group_fixes(rows) if first else []
     groups = _crystal_groups(s)
     stale_ids, stale_note = _stale_routing(s.info(), body["violations"])
@@ -1058,6 +1096,12 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             out["since"] = ctx["since"]
         if ctx["group_fixes"]:
             out["group_fixes"] = ctx["group_fixes"]
+        if sim_total:
+            out["needs_sim_total"] = sim_total
+            if ctx["needs_sim"]:
+                out["needs_sim"] = ctx["needs_sim"]
+            if len(ctx["needs_sim"]) < sim_total:
+                out["needs_sim_more"] = SIM_MORE
         if first and stale_note is not None:
             out["stale_routing"] = stale_note
         return out
@@ -1106,6 +1150,9 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         trim_notes,
         lambda: ctx.update(group_fixes=[]),
         names_only,
+        lambda: ctx.update(needs_sim=_short_sim_rows(ctx["needs_sim"])),
+        lambda: ctx.update(needs_sim=ctx["needs_sim"][:3]),
+        lambda: ctx.update(needs_sim=[]),
     ]
     limit = int(filters["top"])
     out: JsonDict = {}
