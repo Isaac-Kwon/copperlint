@@ -383,6 +383,9 @@ class StubSession:
     def variants_route_doc(self, scope: str, vid: str) -> JsonDict:
         _nope("placement variants")
 
+    def variants_svg(self, scope: str, vid: str, opts: Mapping[str, Any]) -> str:
+        _nope("placement variants")
+
     def variants_preview(self, args: Mapping[str, Any], actor: str) -> JsonDict:
         _nope("placement variants")
 

@@ -750,6 +750,9 @@ class FakeBoard:
     def variants_route_doc(self, scope: str, vid: str) -> JsonDict:
         raise ServiceError("not_implemented", "the fake board has no variants")
 
+    def variants_svg(self, scope: str, vid: str, opts: Mapping[str, Any]) -> str:
+        raise ServiceError("not_implemented", "the fake board has no variants")
+
     def variants_preview(self, args: Mapping[str, Any], actor: str) -> JsonDict:
         raise ServiceError("not_implemented", "the fake board has no variants")
 

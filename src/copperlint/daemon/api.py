@@ -1083,18 +1083,33 @@ def _variants_run(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json(_sess(s, m).variants_run(args, ACTOR))
 
 
+def _variants_svg(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    opts = {k: req.q1(k) in ("1", "true") for k in ("tracks", "congestion", "ratsnest", "diff")}
+    svg = _sess(s, m).variants_svg(req.q1("scope") or "board", m["vid"], opts)
+    return Response(200, svg.encode("utf-8"), "image/svg+xml; charset=utf-8", csp=SVG_CSP)
+
+
+_SET_ID = re.compile(r"vs-[0-9a-f]{10}")
+_VARIANT_ID = re.compile(r"va-[0-9a-f]{10}")
+
+
 def _variants_route(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     doc = req.json_object()
-    args = {"scope": _variants_scope(doc), "id": _opt_str(doc, "id")}
-    return Response.json(_sess(s, m).variants_route(args, ACTOR))
+    vid = _opt_str(doc, "id")
+    if vid is None or not _VARIANT_ID.fullmatch(vid):
+        raise ServiceError("invalid_arguments", "id must be a variant id (va- and ten hex digits)")
+    return Response.json(_sess(s, m).variants_route({"scope": _variants_scope(doc), "id": vid}, ACTOR))
 
 
 def _variants_pick_args(doc: dict[str, Any]) -> dict[str, Any]:
     vid = _opt_str(doc, "id")
-    if vid is None:
-        raise ServiceError("invalid_arguments", "id names the variant")
+    if vid is None or not _VARIANT_ID.fullmatch(vid):
+        raise ServiceError("invalid_arguments", "id must be a variant id (va- and ten hex digits)")
+    set_id = _opt_str(doc, "set")
+    if set_id is not None and not _SET_ID.fullmatch(set_id):
+        raise ServiceError("invalid_arguments", "set must be a variants set id (vs- and ten hex digits)")
     return {
-        "scope": _variants_scope(doc), "id": vid, "set": _opt_str(doc, "set"),
+        "scope": _variants_scope(doc), "id": vid, "set": set_id,
         "expected_state_hash": _expected_hash(doc),
     }  # fmt: skip
 
@@ -1745,6 +1760,7 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/assembly/step/apply", _assembly_step_apply, "window"),
     _r("GET", S + "/variants", _variants_get),
     _r("GET", S + "/variants/{vid}/route", _variants_route_get),
+    _r("GET", S + "/variants/{vid}/board.svg", _variants_svg),
     _r("POST", S + "/variants/run", _variants_run, "window"),
     _r("POST", S + "/variants/route", _variants_route, "window"),
     _r("POST", S + "/variants/preview", _variants_preview, "window"),

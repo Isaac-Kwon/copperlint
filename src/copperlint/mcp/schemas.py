@@ -931,7 +931,7 @@ TOOLS: tuple[ToolDef, ...] = (
                 "patterns_held": _STRS,
                 "pattern_notes": _STRS,
             },
-            ["job", "mode", "mode_reason", "time_cap_s", "movable", "held"],
+            ["job", "movable", "held"],
         ),
         writes=True,
     ),
@@ -1282,7 +1282,8 @@ TOOLS = TOOLS + (
         "cluster (members {ref, sid, tie, via, slack_mm}, paged; ids: full ids), proposal (the unwritten "
         "draft as plan rows, with a diff), ties (the proposer's schematic ties, paged), tree (plan and parts "
         "as one tree, loose parts by sheet; works without a plan), hand (hand groups), variants (placement "
-        "candidates: the rank table, then each one's moves, paged; cluster = a subcircuit's set).",
+        "candidates: the rank table; cursor = a variant id or label pages its moves; cluster = a "
+        "subcircuit's set).",
         _in(
             {
                 "kind": {

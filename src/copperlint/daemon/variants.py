@@ -21,12 +21,15 @@ import dataclasses
 import hashlib
 import json
 import os
+import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
+
+import numpy as np
 
 from copperlint import _native
 from copperlint.assembling import (
@@ -38,7 +41,7 @@ from copperlint.assembling import (
     StrategyHooks,
 )
 from copperlint.core.model import Placement, fab_hash, intent_hash
-from copperlint.core.units import nm_to_mm
+from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.session_locks import answer_lock
 from copperlint.intent.assembly import edits
@@ -76,6 +79,8 @@ MESSAGE_MAX: Final = 80
 """Longest KiCad commit message of a pick."""
 LOCK_WAIT_S: Final = 5.0
 _ANSWER_ACTOR: Final = "variants"
+SET_ID: Final = re.compile(r"vs-[0-9a-f]{10}")
+VARIANT_ID: Final = re.compile(r"va-[0-9a-f]{10}")
 LOCKED_CODES: Final = ("locked", "held", "hand_group")
 
 
@@ -229,17 +234,50 @@ def run_one(
     if done == 0:
         return fail("nothing in this scope is placed, so there is nothing to place again")
     work.setdefault("progress", {})["seed"] = run.seed
+    inside: set[int] | None = None
+    sub: set[str] | None = None
+    if scope != vplan.BOARD:
+        # a cluster's set moves only that cluster's subtree: the rest of the plan is left out of the run and
+        # its rows are frozen, so no step can place or move them
+        sub = subtree_ids(work, scope)
+        inside = scope_rows(work, sub, base.static)
+        for c in work["clusters"]:
+            if c["id"] not in sub and c.get("status", "todo") != "placed":
+                c["status"] = "skipped"
+        outside = frozenset(set(range(len(base.static.footprints))) - inside)
+        base = dataclasses.replace(base, frozen=base.frozen | outside)
     mem = MemBackend(base, work)
     asm = Assembler(mem, stage_memo=memo, hooks=hooks_for(run.kind, run.seed))
+    ran: dict[str, Any] = {"stopped": "max_steps", "time_capped": []}
     try:
-        res = asm.auto(MAX_AUTO_STEPS, cancelled=cancelled)
+        if sub is None:
+            ran = asm.auto(MAX_AUTO_STEPS, cancelled=cancelled)
+        else:
+            for _ in range(MAX_AUTO_STEPS):
+                if _scope_done(mem.doc, sub):
+                    ran["stopped"] = "done"
+                    break
+                step = asm.auto(1, cancelled=cancelled)
+                ran["time_capped"] += step.get("time_capped", [])
+                if step["stopped"] not in ("max_steps", "done"):
+                    ran["stopped"] = step["stopped"]
+                    break
+                if step["stopped"] == "done":
+                    ran["stopped"] = "done"
+                    break
     except AssemblyError as exc:
         return fail(f"{exc.code}: {exc.message}")
-    if res["stopped"] != "done":
-        return fail(f"the run stopped: {res['stopped']}")
-    capped = bool(res.get("time_capped"))
+    if ran["stopped"] != "done":
+        return fail(f"the run stopped: {ran['stopped']}")
+    capped = bool(ran.get("time_capped"))
     moves = diff_moves(base, mem.snap.placement)
+    if inside is not None:
+        keys = {base.static.footprints[r].key for r in inside}
+        moves = {k: v for k, v in moves.items() if k in keys}
     bodies, statuses = plan_delta(doc, mem.doc)
+    if sub is not None:
+        bodies = {k: v for k, v in bodies.items() if k in sub}
+        statuses = {k: v for k, v in statuses.items() if k in sub}
     return RunResult(
         run,
         vid,
@@ -251,6 +289,31 @@ def run_one(
         bodies,
         statuses,
     )
+
+
+def subtree_ids(doc: Mapping[str, Any], cid: str) -> set[str]:
+    out = {cid}
+    while True:
+        more = {c["id"] for c in doc["clusters"] if c.get("parent") in out} - out
+        if not more:
+            return out
+        out |= more
+
+
+def scope_rows(doc: Mapping[str, Any], sub: set[str], static: Any) -> set[int]:
+    """Rows of the members of the clusters in ``sub``."""
+    rows: set[int] = set()
+    for c in doc["clusters"]:
+        if c["id"] in sub:
+            for m in c.get("members", []):
+                r = static.index.get(m["id"] if isinstance(m, Mapping) else m)
+                if r is not None:
+                    rows.add(r)
+    return rows
+
+
+def _scope_done(doc: Mapping[str, Any], sub: set[str]) -> bool:
+    return all(c.get("status", "todo") in ("placed", "skipped") for c in doc["clusters"] if c["id"] in sub)
 
 
 def diff_moves(base: Snapshot, after: Placement) -> dict[str, tuple[int, int, int]]:
@@ -358,7 +421,14 @@ class VariantService:
         return Path(tmp) / "variants"
 
     def _folder(self, set_id: str) -> Path:
-        return self._root() / set_id
+        """The set's folder; the id is checked and the path must stay inside the session's variants folder."""
+        if not SET_ID.fullmatch(set_id):
+            raise ServiceError("invalid_arguments", "not a variants set id")
+        root = self._root().resolve()
+        folder = (root / set_id).resolve()
+        if folder.parent != root:
+            raise ServiceError("invalid_arguments", "not a variants set id")
+        return folder
 
     def _index(self, scope: str, set_id: str | None = None) -> JsonDict | None:
         sid = set_id or self._latest.get(scope)
@@ -367,6 +437,8 @@ class VariantService:
         return _read(self._folder(sid) / "index.json")
 
     def _variant(self, set_id: str, vid: str) -> JsonDict | None:
+        if not VARIANT_ID.fullmatch(vid):
+            raise ServiceError("unknown_variant", f"no variant {vid!r}", http_status=404)
         return _read(self._folder(set_id) / f"{vid}.json")
 
     # -- the base a set stands on
@@ -502,14 +574,15 @@ class VariantService:
         fulls: dict[str, FullRoute] = {}
         order = vrank.rank([cand(r) for r in by_vid.values()], req.route_top_k)
         board_file = self._board_file()
+        on_disk = board_file is not None and _file_matches(board_file, snap)  # else no full route: not fresh
         for item in order[: req.route_top_k]:
             vid = item.candidate.id
-            if item.candidate.status != "ready" or cancelled() or board_file is None:
+            if item.candidate.status != "ready" or cancelled() or board_file is None or not on_disk:
                 continue
             try:
                 full = full_preview(
                     board_file, by_vid[vid].moves, self._root().parent, vid,
-                    fab=None, intent=snap.intent, seed=by_vid[vid].run.seed,
+                    fab=self._fab_spec(snap), intent=snap.intent, seed=by_vid[vid].run.seed,
                 )  # fmt: skip
             except (PreviewError, OSError, ValueError, AssemblyError):
                 continue
@@ -553,6 +626,10 @@ class VariantService:
         _write(folder / "index.json", index)
         return index
 
+    def _fab_spec(self, snap: Any) -> str | None:
+        spec = getattr(self.s, "_fab_spec", None)
+        return spec if isinstance(spec, str) else fab_spec(snap)
+
     def _board_file(self) -> Path | None:
         p = getattr(self.s, "_board_path", None)
         return None if p is None else Path(p)
@@ -591,6 +668,8 @@ class VariantService:
         return out
 
     def _route_of(self, set_id: str, vid: str) -> JsonDict | None:
+        if not VARIANT_ID.fullmatch(vid):
+            return None
         return _read(self._folder(set_id) / f"{vid}.route.json")
 
     def _show(self, idx: JsonDict, variant: str, out: JsonDict, cur: Mapping[str, Any]) -> JsonDict:
@@ -645,6 +724,60 @@ class VariantService:
         stale = vm.route_stale(doc["base"], self._current())
         return {**doc, "stale": stale}
 
+    def board_svg(self, scope: str, vid: str, opts: Mapping[str, Any]) -> str:
+        """The board with one variant's poses (``GET variants/<id>/board.svg``). ``tracks`` and ``congestion``
+        draw the routing preview, ``ratsnest`` the airwires, ``diff`` marks the moved parts."""
+        from copperlint.render.svg import GhostRoute, HeatGrid, RenderOptions, VariantMarks, render_svg
+
+        idx = self._index(scope)
+        if idx is None or not any(r["id"] == vid for r in idx["variants"]):
+            raise ServiceError("unknown_variant", f"no variant {vid!r}", http_status=404)
+        v = self._variant(idx["set"], vid)
+        if v is None:
+            raise ServiceError("unknown_variant", f"no variant {vid!r}", http_status=404)
+        snap = self.s.assembly_snapshot()
+        poses = tuple(
+            (str(m["id"]), *vm.move_pose(m)) for m in v["moves"] if str(m["id"]) in snap.static.index
+        )
+        route = self._route_of(idx["set"], vid)
+        ghost = heat = marks = None
+        if route is not None and opts.get("tracks") and route["full"] is not None:
+            f = route["full"]
+            ghost = GhostRoute(
+                layers=tuple(f["layers"]),
+                tracks=tuple(
+                    (
+                        int(t[0]),
+                        mm_to_nm(t[1]),
+                        mm_to_nm(t[2]),
+                        mm_to_nm(t[3]),
+                        mm_to_nm(t[4]),
+                        mm_to_nm(t[5]),
+                    )
+                    for t in f["tracks"]
+                ),
+                vias=tuple((mm_to_nm(x), mm_to_nm(y), mm_to_nm(d)) for x, y, d in f["vias"]),
+            )
+        if route is not None and opts.get("congestion"):
+            heat = HeatGrid.from_rudy(route["rudy"])
+        if opts.get("diff"):
+            opens = ()
+            if route is not None and route["full"] is not None:
+                opens = tuple(
+                    (mm_to_nm(o[1]), mm_to_nm(o[2]), mm_to_nm(o[3]), mm_to_nm(o[4]))
+                    for o in route["full"]["open"]
+                )
+            marks = VariantMarks(opens=opens, moved=tuple(p[0] for p in poses))
+        return render_svg(
+            snap.static,
+            snap.placement,
+            snap.routing,
+            (),
+            RenderOptions(
+                poses=poses, ghost_tracks=ghost, heat=heat, marks=marks, ratsnest=bool(opts.get("ratsnest"))
+            ),
+        )
+
     # -- full route of one variant
 
     def route(self, args: Mapping[str, Any], actor: str) -> JsonDict:
@@ -655,6 +788,8 @@ class VariantService:
             raise ServiceError("not_found", "there is no variants set for this scope", http_status=404)
         if vm.stale_reason(idx["base"], self._current()) is not None:
             raise ServiceError("stale_state", "the board or the plan changed since this set", retryable=True)
+        if not any(r["id"] == vid for r in idx["variants"]):
+            raise ServiceError("unknown_variant", f"no variant {vid!r}", http_status=404)
         v = self._variant(idx["set"], vid)
         if v is None:
             raise ServiceError("unknown_variant", f"no variant {vid!r}", http_status=404)
@@ -665,12 +800,19 @@ class VariantService:
             raise ServiceError("unavailable", "the session has no board file to route a copy of")
         moves = {m["id"]: vm.move_pose(m) for m in v["moves"]}
         snap = self.s.assembly_snapshot()
+        if not _file_matches(board, snap):
+            raise ServiceError(
+                "board_unsaved",
+                "the board file differs from the board as it is now; save it in KiCad, then route again",
+                details={"source": "file", "fresh": False},
+            )
 
         def body(job: Any) -> tuple[str, JsonDict]:
             try:
                 full = full_preview(
-                    board, moves, self._root().parent, vid, intent=snap.intent, seed=int(v["seed"])
-                )
+                    board, moves, self._root().parent, vid, fab=self._fab_spec(snap), intent=snap.intent,
+                    seed=int(v["seed"]),
+                )  # fmt: skip
             except (PreviewError, OSError, ValueError) as exc:
                 raise ServiceError("route_failed", str(exc)[:300]) from exc
             cp = coarse_preview(
@@ -689,7 +831,7 @@ class VariantService:
 
     def _check(
         self, args: Mapping[str, Any], actor: str
-    ) -> tuple[JsonDict, JsonDict, JsonDict, dict[int, Pose], str]:
+    ) -> tuple[JsonDict, JsonDict, JsonDict, dict[int, Pose], str, Any]:
         """Steps 1 to 3 of a pick. Returns (index, row, variant doc, poses by row, current state hash)."""
         if not actor.startswith("human:"):
             raise ServiceError("person_only", "only a person picks a variant, in the window", http_status=403)
@@ -713,7 +855,7 @@ class VariantService:
                 retryable=True,
                 details={"reason": reason or "state", "current_state_hash": cur["state_hash"]},
             )
-        row = next((r for r in idx["variants"] if r["id"] == vid), None)
+        row = next((r for r in idx["variants"] if r["id"] == vid), None)  # known rows only, then files
         v = None if row is None else self._variant(idx["set"], vid)
         if row is None or v is None:
             raise ServiceError("unknown_variant", f"no variant {vid!r} in this set", http_status=404)
@@ -722,7 +864,7 @@ class VariantService:
                 "variant_failed", str(v.get("error") or "this variant did not finish"), http_status=409
             )
         poses = self._free_poses(snap, v["moves"])
-        return idx, row, v, poses, cur["state_hash"]
+        return idx, row, v, poses, cur["state_hash"], snap
 
     def _free_poses(self, snap: Snapshot, moves: Sequence[Mapping[str, Any]]) -> dict[int, Pose]:
         """Rows and poses of ``moves``; any part that is locked, held or in a hand group refuses the whole."""
@@ -758,7 +900,7 @@ class VariantService:
 
     def preview(self, args: Mapping[str, Any], actor: str) -> JsonDict:
         """What a pick would do: the moves, the score change and the HARD it would add. Nothing is applied."""
-        idx, row, _v, poses, state = self._check(args, actor)
+        idx, row, _v, poses, state, _snap = self._check(args, actor)
         view = self.s.preview_poses(poses, state)
         return {
             "kind": "variant_preview", "applied": False, "set": idx["set"], "id": row["id"],
@@ -776,7 +918,7 @@ class VariantService:
                 self.asm.lock.release()
 
     def _pick_locked(self, args: Mapping[str, Any], actor: str, login: str | None) -> JsonDict:
-        idx, row, v, poses, state = self._check(args, actor)
+        idx, row, v, poses, state, snap = self._check(args, actor)
         view = self.s.preview_poses(poses, state)
         if view["would_raise_hard"]:
             raise ServiceError(
@@ -788,8 +930,9 @@ class VariantService:
                     "new_hard": view["new_hard"],
                 },
             )
+        release = sorted(r for r in poses if r in snap.parked)  # parked parts it places end their hold
         label = f"copperlint: variant {row['label']}"[:MESSAGE_MAX]
-        commit = self.s.assembly_commit(poses, label, (), state, actor)
+        commit = self.s.assembly_commit(poses, label, release, state, actor)
         base: JsonDict = {
             "kind": "variant_pick", "set": idx["set"], "id": row["id"], "label": row["label"],
             "moved": len(poses), "txn": commit.txn,
@@ -839,6 +982,27 @@ class VariantService:
 
     def _now(self) -> str:
         return _utc()
+
+
+def fab_spec(snap: Any) -> str | None:
+    """The fab profile the session lints with, as the path or name the router loads (None: the default)."""
+    proj = snap.intent.get("project") if hasattr(snap.intent, "get") else None
+    spec = proj.get("fab_profile") if isinstance(proj, Mapping) else None
+    return spec if isinstance(spec, str) else None
+
+
+def _file_matches(board: Path, snap: Any) -> bool:
+    """The board file holds the poses of the snapshot: a copy patched from it is the board as it is now."""
+    from copperlint.io.kicad_file.reader import parse_board
+
+    try:
+        read = parse_board(board.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - unreadable or unparsable: not the same board
+        return False
+    a, b = read.placement, snap.placement
+    if [f.key for f in read.static.footprints] != [f.key for f in snap.static.footprints]:
+        return False
+    return all(np.array_equal(getattr(a, f), getattr(b, f)) for f in ("x", "y", "rot", "side"))
 
 
 def _utc() -> str:

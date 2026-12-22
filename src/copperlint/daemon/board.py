@@ -3793,6 +3793,10 @@ class BoardSession:
         self._require_board()
         return {"session": self.sid, **self._assembly().variants().route(args, actor)}
 
+    def variants_svg(self, scope: str, vid: str, opts: Mapping[str, Any]) -> str:
+        self._require_board()
+        return str(self._assembly().variants().board_svg(scope, vid, opts))
+
     def variants_route_doc(self, scope: str, vid: str) -> JsonDict:
         return self._assembly().variants().route_doc(scope, vid)
 

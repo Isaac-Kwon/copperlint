@@ -18,7 +18,7 @@ def test_run_placer_with_variants_starts_a_job_and_applies_nothing(env: Env) -> 
     c = env.client()
     env.open_board(c)
     out = c.ok("run_placer", variants=4)
-    assert out["job"] == "job-9" and out["mode"] == "improve"
+    assert out["job"] == "job-9" and "mode" not in out
     args, actor = env.board.variant_runs[-1]
     assert args == {"n": 4, "scope": "board"} and actor.startswith("agent:")
     assert env.board.placer_calls == [] and env.board.commits_pushed == 0

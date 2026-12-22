@@ -119,7 +119,10 @@ def coarse_preview(
 
 
 def _scratch_folder(board: Path, tmp_dir: Path, vid: str) -> Path:
-    folder = (Path(tmp_dir) / "variants" / vid).resolve()
+    root = (Path(tmp_dir) / "variants").resolve()
+    folder = (root / vid).resolve()
+    if folder.parent != root:  # the write allowlist: only a folder directly inside the session's scratch
+        raise PreviewError(f"{vid!r} is not a variant id")
     if folder == board.resolve().parent:
         raise PreviewError("the scratch folder must not be the board's own folder")
     folder.mkdir(parents=True, exist_ok=True)
