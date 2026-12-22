@@ -180,7 +180,7 @@ def run(
         "layers": layers,
         "native": _native.NATIVE is not None,
     }
-    if spec.set == "public":
+    if spec.set in ("public", "public-guard"):
         record["human"] = human_routing(board)
         stripped, _ = strip_copper(board.read_bytes().decode("utf-8"), [n.name for n in read.static.nets])
         board.write_bytes(stripped.encode("utf-8"))
@@ -221,7 +221,9 @@ def run(
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--name", required=True)
-    ap.add_argument("--set", required=True, choices=("synthetic", "synthetic4", "public"), dest="set_")
+    ap.add_argument(
+        "--set", required=True, choices=("synthetic", "synthetic4", "public", "public-guard"), dest="set_"
+    )
     ap.add_argument("--board", type=Path, required=True)
     ap.add_argument("--project", type=Path)
     ap.add_argument("--intent", type=Path)

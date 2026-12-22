@@ -1,5 +1,5 @@
 ---
-translates: f9982d502a4b
+translates: 83eb917b6c79
 ---
 
 # Routing di una copia
@@ -99,9 +99,11 @@ Alcune coppie ricevono un prezzo anche in modalità `wall`, per esempio un net c
 risultato le elenca con il motivo sotto `partition_zones.cost_only`, e il riepilogo le stampa. I net in pour non
 ricevono né muro né prezzo, e le zone stanno solo sugli strati delle piste. Una scheda senza partizioni non costruisce
 alcuna zona, quindi il suo risultato è lo stesso che con `--zones off`. Quando una scheda ha partizioni ma non viene
-costruita alcuna zona (per esempio `PART-AD` è disattivata, o ogni net attraversa soltanto un confine), una nota nel
-risultato dice perché. Gli attraversamenti di un confine di partizione
-non ricevono ancora né muro né prezzo: nessuna regola li segnala.
+costruita alcuna zona (per esempio `PART-AD` è disattivata), una nota nel
+risultato dice perché. Mentre `PART-CROSS` è attiva, un net di segnale che deve
+attraversare un confine di partizione è tenuto anche fuori dalla fascia di confine all'esterno delle finestre di
+attraversamento. Non su una partizione con massa divisa senza `region_mm`, perché lì `PART-CROSS` misura gli
+attraversamenti sul contorno della zona di rame.
 
 ### Chi cede il passo
 

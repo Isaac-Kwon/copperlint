@@ -12,11 +12,14 @@ Three kinds of finding, each with a cost term of the 08 form:
   when it is a member of a partition of the other kind or (complement mode: an analog partition and no
   digital partition at all) when it shares no non-plane net with any member and belongs to no analog
   partition. Depth = penetration depth, the maximum over the region's hulls. Cost ``1 + depth / L0``.
-* net: a non-plane net with no pin on a member or a boundary part and, when a partition of the other kind
-  exists, at least one pin on that kind's members (every other pin on unassigned parts), whose connection
-  runs inside the region for more than ``min_net_inside_mm``. The connection is the net's tracks and arcs
-  when the net is fully routed (frozen: placement moves do not move copper) and else the MST of its pads,
-  the same tree as CROSS. Cost ``1 + length / L0``.
+* net: a non-plane net with no pin on a member or a boundary part of the partition and, when a partition of
+  the other kind exists, at least one pin on that kind's members and none on this kind's (every other pin on
+  unassigned parts or on boundary parts of other partitions), whose connection runs inside the region for
+  more than ``min_net_inside_mm``. Only the partition's own boundary parts make a net local to it: a digital
+  net that ends at an isolator listed as a boundary part of the digital partition alone is still foreign to
+  the analog partition (since version 2). The connection is the net's tracks and arcs when the net is fully
+  routed (frozen: placement moves do not move copper) and else the MST of its pads, the same tree as CROSS.
+  Cost ``1 + length / L0``.
 * boundary: for a boundary part, ``d = max(distance from its courtyard to the region outline, gap to the
   regions of the other kind)``; ``d`` is 0 for a part that straddles the outline and touches the other
   side. Fires when ``d > boundary_tol_mm``; cost ``(d - tol) / tol``. The below-tolerance gradient is
@@ -540,7 +543,7 @@ def _frozen_copper(routing: Routing) -> dict[str, list[Seg]]:
 
 
 @dataclass(frozen=True, slots=True)
-class _Layout:
+class ZoneLayout:
     """What the partitions of an intent look like on one placement: the part of ``build_state`` that does
     not read copper, shared by the rule and the exports below."""
 
@@ -563,17 +566,19 @@ class _Layout:
 def is_foreign(
     rows: Sequence[int],
     members: frozenset[int] | set[int],
-    boundary_all: frozenset[int] | set[int],
+    boundary: frozenset[int] | set[int],
     members_of_kind: Mapping[str, set[int]],
     kind: str,
     complement: bool,
 ) -> bool:
-    """Whether a net whose pins sit on ``rows`` is foreign to a partition of ``kind`` with ``members``.
+    """Whether a net whose pins sit on ``rows`` is foreign to a partition of ``kind`` with ``members`` and
+    its own boundary parts ``boundary``.
 
-    No pin on a member or any boundary part, and either (complement mode) no pin on a member of the kind,
-    or at least one pin on the other kind's members and none on this kind's.
+    No pin on a member or a boundary part of this partition, and either (complement mode) no pin on a member
+    of the kind, or at least one pin on the other kind's members and none on this kind's. A pin on a boundary
+    part of another partition does not make the net local here.
     """
-    if any(r in members or r in boundary_all for r in rows):
+    if any(r in members or r in boundary for r in rows):
         return False
     if any(r in members_of_kind[kind] for r in rows):
         return False
@@ -582,7 +587,7 @@ def is_foreign(
 
 def _layout(
     static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
-) -> _Layout:
+) -> ZoneLayout:
     ctx = with_overrides(ctx, static, intent, PARAMS)
     pose = poses(placement)
     fps = static.footprints
@@ -682,6 +687,7 @@ def _layout(
         complement = complement_mode and kind == "analog"
         other_kind = _OTHER[kind]
         mem_set = set(mem)
+        bound_set = set(bound)
         if complement:
             mem_nets = {n for r in mem for n in row_nets_l.get(r, ())}
             eligible = [
@@ -695,7 +701,7 @@ def _layout(
         foreign: list[str] = []
         for n in sorted(net_rows):
             rows = net_rows[n]
-            if is_foreign(rows, mem_set, boundary_all, members_of_kind, kind, complement):
+            if is_foreign(rows, mem_set, bound_set, members_of_kind, kind, complement):
                 foreign.append(n)
         specs.append(
             Spec(
@@ -729,7 +735,7 @@ def _layout(
             continue
         regions.append(derive_region(placed, polys, link_gap))
 
-    return _Layout(
+    return ZoneLayout(
         ctx,
         pose,
         polys,
@@ -857,20 +863,6 @@ def net_cost(length: int, l0: int) -> float:
     return 1.0 + length_cost(length, l0)
 
 
-ZoneLayout = _Layout
-"""What the partitions look like on one placement (specs, regions, pads of the nets). Built once by
-``zone_layout`` and handed to ``relations_of`` and ``mst_inside``, so one router call reads the intent and
-logs the rule's unknowns once."""
-
-
-def zone_layout(
-    static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
-) -> ZoneLayout:
-    """The layout PART-AD judges; ``ctx`` collects the rule's unknowns (give a throw-away one to keep them
-    out of a run's report)."""
-    return _layout(static, placement, intent, ctx)
-
-
 def zone_regions(
     static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
 ) -> tuple[tuple[Spec, Region | None], ...]:
@@ -888,6 +880,19 @@ def foreign_nets(
     return {sp.pid: sp.foreign for sp in lay.specs}
 
 
+def zone_layout(
+    static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
+) -> ZoneLayout:
+    """The partitions, regions and routable nets as the rule reads them (``ctx`` should be PART-AD's: its
+    parameters and per-instance values are read from it, and its unknowns are the rule's)."""
+    return _layout(static, placement, intent, ctx)
+
+
+def copper_segments(routing: Routing) -> dict[str, list[Seg]]:
+    """Per net, the centreline segments of its tracks and arcs (arcs flattened) the ``net:`` finding reads."""
+    return _frozen_copper(routing)
+
+
 def net_relations(
     static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
 ) -> dict[str, dict[str, Relation]]:
@@ -896,7 +901,7 @@ def net_relations(
 
 
 def relations_of(lay: ZoneLayout) -> dict[str, dict[str, Relation]]:
-    """``net_relations`` of a layout built before."""
+    """``net_relations`` of a layout already built."""
     out: dict[str, dict[str, Relation]] = {}
     for sp in lay.specs:
         rel: dict[str, Relation] = {}
@@ -1123,7 +1128,7 @@ def _bound(s: PartState, move: Move) -> float:
 class PartAd:
     id = "PART-AD"
     tier: Tier = "SOFT"
-    version = 1
+    version = 2
     default_priority: Priority | None = Priority.P1
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset()

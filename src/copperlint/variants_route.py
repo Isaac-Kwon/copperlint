@@ -39,7 +39,7 @@ from copperlint.pipeline import (
     load_intent,
 )
 from copperlint.placing import check_output_path
-from copperlint.routing import forced_count, route_file
+from copperlint.routing import forced_count, route_file, sim_rows_nm
 from copperlint.rules.engine import lint
 from copperlint.rules.report import score_key
 from copperlint.solver.place.config import PlaceConfig
@@ -53,6 +53,8 @@ MAX_TRACKS: Final = 20_000
 MAX_OPEN: Final = 2_000
 MAX_FORCED: Final = 50
 """Force-closed entries kept in a route document; the rest is counted in ``force_closed_more``."""
+MAX_SIM: Final = 50
+"""Needs-simulation entries kept in a route document; the rest is counted in ``needs_sim_more``."""
 
 __all__ = [
     "CoarsePreview",
@@ -271,6 +273,10 @@ def full_preview(
     doc["force_closed"] = forced[:MAX_FORCED]
     if len(forced) > MAX_FORCED:
         doc["force_closed_more"] = len(forced) - MAX_FORCED
+    sims = sim_rows_nm(rep["body"])
+    doc["needs_sim"] = sims[:MAX_SIM]
+    if len(sims) > MAX_SIM:
+        doc["needs_sim_more"] = len(sims) - MAX_SIM
     metrics: dict[str, Any] = {
         "force_closed": forced_count(forced),
         "completion": completion,

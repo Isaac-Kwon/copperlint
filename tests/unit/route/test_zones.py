@@ -45,8 +45,8 @@ LAYERS = (0, 1)
 def crossing_rule(
     monkeypatch: pytest.MonkeyPatch, own: frozenset[str] = frozenset(), w_q16: int = 3 * 65536
 ) -> None:
-    """Pretend a crossing rule is registered (none is): weight 3, no crossing allowed, ``own`` nets with a
-    limit of their own."""
+    """Stand in for the crossing rule: weight 3, no crossing allowed, ``own`` nets with a limit of their
+    own."""
     monkeypatch.setattr(zmod, "_crossing_rule", lambda *a, **k: zmod._Cross(w_q16, 0, lambda n: n in own))
 
 
@@ -394,7 +394,10 @@ def test_a_net_with_a_crossing_limit_of_its_own_is_priced_not_walled(monkeypatch
     assert any("net N1" in n and "limit of its own" in n for n in plan.notes)
 
 
-def test_without_a_crossing_rule_there_is_no_gate_wall_and_the_weight_word_is_zero() -> None:
+def test_without_a_crossing_rule_there_is_no_gate_wall_and_the_weight_word_is_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(zmod, "CROSSING_RULE", "NO-SUCH-RULE")
     _static, _pl, _it, _nets, plan = build(mixed_board)
     assert plan is not None
     assert all(n.wall_gate == 0 and n.price_gate == 0 for n in plan.nets)

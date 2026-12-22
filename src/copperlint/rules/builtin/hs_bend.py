@@ -10,7 +10,8 @@ The interior angle is 180 degrees for a straight run. Two kinds, one finding per
 * ``acute``: interior angle below 90 degrees on any signal net (an acid trap for etchant and a fab
   warning); switch off for non-scope nets with ``acute_all_nets`` = 0;
 * ``right``: interior angle at or below ``max_angle_deg`` (90 by default) on a fast net, the same scope as
-  STUB (high-speed and clock net classes, differential pairs, fast-signal names).
+  STUB (high-speed and clock net classes, differential pairs, fast-signal names, and nets an approved
+  ``net_signals`` record gives an edge of at most ``scope_max_rise_ps``).
 
 The 90 degree test is exact integer math (the dot product of the two outward vectors is not negative).
 Routed-only: placement moves do not move copper, so ``delta_cost`` is zero. Cost is the count of corners.
@@ -31,6 +32,7 @@ from copperlint.rules.base import FixAction, Param, Priority, RuleContext, Tier,
 from copperlint.rules.builtin._hs_scope import hs_scope
 from copperlint.rules.builtin._prox import as_list
 from copperlint.rules.builtin._routing_only import RoutingOnly
+from copperlint.rules.builtin._signal import SCOPE_MAX_RISE_PARAM
 from copperlint.rules.registry import REGISTRY
 
 RULE_ID = "HS-BEND"
@@ -57,6 +59,7 @@ PARAMS: Mapping[str, Param] = {
         "every signal net, not only fast ones; candidate (unverified) source",
         minimum=0.0,
     ),
+    "scope_max_rise_ps": SCOPE_MAX_RISE_PARAM,
 }
 
 Pt = tuple[int, int]
@@ -202,7 +205,7 @@ def _evaluate(
     static: BoardStatic, placement: Placement, routing: Routing, intent: Mapping[str, Any], ctx: RuleContext
 ) -> tuple[list[_Corner], list[str], int]:
     model = ctx.copper if isinstance(ctx.copper, CopperModel) else CopperModel(static, placement, routing)
-    scope = hs_scope(static, intent, ctx)
+    scope = hs_scope(static, intent, ctx, float(ctx.param("scope_max_rise_ps", PARAMS)))
     kinds = {str(n.get("name")): str(n.get("kind")) for n in as_list(ctx.facts.get("nets"))}
     min_seg = mm_to_nm(float(ctx.param("min_segment_mm", PARAMS)))
     max_mdeg = round(float(ctx.param("max_angle_deg", PARAMS)) * 1000)
@@ -225,7 +228,7 @@ def _evaluate(
 class HsBend(RoutingOnly):
     id = RULE_ID
     tier: Tier = "SOFT"
-    version = 1
+    version = 2
     default_priority: Priority | None = Priority.P3
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset({"tracks"})

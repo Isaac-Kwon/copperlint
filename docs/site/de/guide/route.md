@@ -1,5 +1,5 @@
 ---
-translates: f9982d502a4b
+translates: 83eb917b6c79
 ---
 
 # Eine Kopie routen
@@ -103,8 +103,9 @@ Manche Paare erhalten auch im Modus `wall` nur einen Preis, zum Beispiel ein Net
 Ergebnis listet sie mit dem Grund unter `partition_zones.cost_only`, und die Zusammenfassung gibt sie aus. Gepourte
 Netze erhalten weder Wand noch Preis, und die Zonen liegen nur auf den Leiterbahnlagen. Ein Board ohne Partitionen baut
 keine Zone, sein Ergebnis ist also dasselbe wie mit `--zones off`. Hat ein Board Partitionen, aber es entsteht keine
-Zone (zum Beispiel ist `PART-AD` aus, oder jedes Netz quert nur eine Grenze), sagt eine Notiz im Ergebnis, warum. Querungen einer Partitionsgrenze werden noch weder
-gesperrt noch bepreist: Keine Regel meldet sie.
+Zone (zum Beispiel ist `PART-AD` aus), sagt eine Notiz im Ergebnis, warum. Solange `PART-CROSS` läuft, wird ein Signalnetz, das eine
+Partitionsgrenze queren muss, auch vom Grenzband außerhalb der Querungsfenster ferngehalten. Auf einer Partition mit
+geteilter Masse ohne `region_mm` nicht, weil `PART-CROSS` diese Querungen an der Kontur der Fläche misst.
 
 ### Wer ausweicht
 

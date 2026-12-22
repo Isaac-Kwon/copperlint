@@ -93,8 +93,9 @@ and analog boundary parts that `AN-DIG-UNDER` protects.
 Some pairs get a price even in `wall` mode, for example a net with a pad inside the partition. The result lists them
 with the reason under `partition_zones.cost_only`, and the summary prints them. Poured nets get no wall and no price,
 and the zones lie on the track layers only. A board without partitions builds no zone, so its result is the same
-as with `--zones off`. When a board has partitions but no zone is built (for example `PART-AD` is off, or every net
-only crosses a boundary), a note in the result says why. Crossings of a partition boundary are not walled or priced yet: no rule reports them.
+as with `--zones off`. When a board has partitions but no zone is built (for example `PART-AD` is off), a note in the result says why. While `PART-CROSS` runs, a signal net that must cross a partition boundary is also kept off the
+boundary band outside the crossing windows. On a split-ground partition without `region_mm` it is not, because
+`PART-CROSS` measures those crossings on the pour's outline.
 
 ### Who gives way
 

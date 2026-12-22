@@ -1,8 +1,10 @@
 """RET-VIA: a fast signal changes layer without a return (ground) via beside it.
 
-A signal via on a scope net (a via where the net's copper reaches two or more copper layers) moves the
-signal from the reference plane next to its upper layer to the one next to its lower layer. The return
-current has to follow, through a via of the reference nets (or a ground net) that connects the planes:
+Scope nets are the classified fast nets plus nets an approved ``net_signals`` record gives an edge of at
+most ``scope_max_rise_ps``. A signal via on a scope net (a via where the net's copper reaches two or more
+copper layers) moves the signal from the reference plane next to its upper layer to the one next to its
+lower layer. The return current has to follow, through a via of the reference nets (or a ground
+net) that connects the planes:
 
 * ``ref_net_change``: the two ends are referenced to planes of different nets (for example GND and a supply);
 * ``ref_layer_change``: same reference net, different plane layers.
@@ -27,6 +29,7 @@ from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.rules.base import FixAction, Limit, Param, Priority, RuleContext, Tier, Violation
 from copperlint.rules.builtin import _return_common as rc
 from copperlint.rules.builtin._routing_only import RoutingOnly
+from copperlint.rules.builtin._signal import SCOPE_MAX_RISE_PARAM, record_scope
 from copperlint.rules.params import net_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
@@ -74,6 +77,7 @@ PARAMS: Mapping[str, Param] = {
         "candidates and nets with a clock / SPI / serial-converter name; all_signals adds every signal net",
         choices=("classified", "all_signals"),
     ),
+    "scope_max_rise_ps": SCOPE_MAX_RISE_PARAM,
 }
 
 
@@ -118,7 +122,12 @@ def _scope(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
     """Sorted names of the nets the rule judges (``ctx`` with the overrides applied). The one definition: the
     rule's run and the router's prices both read it."""
     plane = rc.plane_nets(ctx, static)
-    return rc.scope_nets(static, intent, ctx, plane, str(ctx.param("scope", PARAMS)))
+    return sorted(
+        {
+            *rc.scope_nets(static, intent, ctx, plane, str(ctx.param("scope", PARAMS))),
+            *(record_scope(static, intent, ctx, float(ctx.param("scope_max_rise_ps", PARAMS))) - plane),
+        }
+    )
 
 
 def judged_nets(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> list[str]:
@@ -253,7 +262,7 @@ def cases(
 class RetVia(RoutingOnly):
     id = RULE_ID
     tier: Tier = "SOFT"
-    version = 1
+    version = 2
     default_priority: Priority | None = Priority.P2
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset({"tracks", "vias", "zones"})

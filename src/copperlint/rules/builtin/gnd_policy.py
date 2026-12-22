@@ -41,7 +41,7 @@ import numpy as np
 
 from copperlint.copper import CopperModel
 from copperlint.copper.kernels import Pt, Ring, isqrt_round, point_segment_dist2, segment_polygon_intervals
-from copperlint.core.model import BoardStatic, Placement, Polygon, Routing
+from copperlint.core.model import BoardStatic, Footprint, Placement, Polygon, Routing
 from copperlint.core.units import div_round, mm_to_nm, nm_to_mm
 from copperlint.rules.base import (
     FixAction,
@@ -53,10 +53,10 @@ from copperlint.rules.base import (
     Violation,
 )
 from copperlint.rules.builtin._intent import approved
-from copperlint.rules.builtin._mixed import read_ground_domains
+from copperlint.rules.builtin._mixed import GroundDomain, read_ground_domains
 from copperlint.rules.builtin._prox import facts_nets, fmt_mm
 from copperlint.rules.builtin._routing_only import RoutingOnly
-from copperlint.rules.builtin._soft_common import convex_hull, courtyard_l0, poses
+from copperlint.rules.builtin._soft_common import Pose, convex_hull, courtyard_l0, poses
 from copperlint.rules.builtin.part_ad import Region, cy_polys, make_region, partition_entries
 from copperlint.rules.params import with_overrides
 from copperlint.rules.registry import REGISTRY
@@ -180,7 +180,7 @@ def _read_parts(
                     (fps[r].ref,),
                     (fps[r].key,),
                 )
-        windows = tuple(p for r in bound_rows for p in cy_polys(fps[r], pose[r]))
+        windows = courtyard_windows(fps, pose, bound_rows)
         raw: Any = e.get("region_mm")
         region: Region | None = None
         if isinstance(raw, list) and len(cast("list[object]", raw)) >= 3:
@@ -211,6 +211,14 @@ def _read_parts(
 
 Window = tuple[tuple[int, int, int, int], Ring]
 """A bridge window: its courtyard polygon's box grown by the margin, and the polygon."""
+
+
+def courtyard_windows(
+    fps: Sequence[Footprint], pose: Sequence[Pose], rows: Sequence[int]
+) -> tuple[Polygon, ...]:
+    """The courtyards (both sides, projected) of the parts ``rows``: grown by ``bridge_margin`` they are the
+    windows where the planes may meet."""
+    return tuple(p for r in rows for p in cy_polys(fps[r], pose[r]))
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,6 +269,28 @@ def in_windows(windows: Windows, p: Pt) -> bool:
     return windows.contains(p)
 
 
+def approved_policies(intent: Mapping[str, Any]) -> dict[str, str]:
+    """The ``ground_policy`` of each approved partition, by id (the first approved entry of an id)."""
+    out: dict[str, str] = {}
+    for e in approved(intent, "partitions"):
+        out.setdefault(str(e.get("id")), str(e.get("ground_policy")))
+    return out
+
+
+def window_rows(
+    boundary: Sequence[int], kind: str, policy: str | None, domains: Sequence[GroundDomain]
+) -> tuple[int, ...]:
+    """The parts whose courtyards open a partition's crossing windows, sorted: its own boundary parts and, on
+    a ``solid_partitioned`` partition only, the bridge parts of every ground-domain entry with a domain of
+    the partition's kind (a split pour opens only at the boundary parts; without a policy no pour opens)."""
+    rows = set(boundary)
+    if policy == "solid_partitioned":
+        for gd in domains:
+            if any(role == kind for _, role in gd.roles):
+                rows.update(gd.bridge_rows)
+    return tuple(sorted(rows))
+
+
 def bridge_margin(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> int:
     """The window margin ``bridge_margin_mm`` in nm, with the intent's overrides."""
     ctx = with_overrides(ctx, static, intent, PARAMS)
@@ -279,9 +309,10 @@ def bridge_windows(
     ``bridge_margin`` they are the windows.
 
     Every partition PART-AD judges (analog / digital, approved, proposed ones too when asked) has an entry,
-    whether or not it has a ground policy or a region: its ``boundary_components``, then the bridge parts
-    (``bridge.parts``) of every approved ``ground_domains`` entry that has a domain whose role is the
-    partition's kind. A partition with no such part has an empty tuple. Unknowns (a name that resolves to
+    whether or not it has a ground policy or a region: the parts :func:`window_rows` gives (its
+    ``boundary_components``, and on a ``solid_partitioned`` partition the ``bridge.parts`` of every approved
+    ``ground_domains`` entry that has a domain whose role is the partition's kind), the same windows
+    PART-CROSS judges by. A partition with no such part has an empty tuple. Unknowns (a name that resolves to
     nothing, a part without courtyard) go to ``ctx``.
     """
     ctx = with_overrides(ctx, static, intent, PARAMS)
@@ -291,8 +322,7 @@ def bridge_windows(
     out: dict[str, tuple[Polygon, ...]] = {}
     missing: set[int] = set()
 
-    def courtyards(rows: Sequence[int]) -> list[Polygon]:
-        polys: list[Polygon] = []
+    def courtyards(rows: Sequence[int]) -> tuple[Polygon, ...]:
         for r in rows:
             if not (fps[r].courtyard_mount or fps[r].courtyard_opposite) and r not in missing:
                 missing.add(r)
@@ -302,18 +332,22 @@ def bridge_windows(
                     (fps[r].ref,),
                     (fps[r].key,),
                 )
-            polys.extend(cy_polys(fps[r], pose[r]))
-        return polys
+        return courtyard_windows(fps, pose, rows)
 
+    policies = approved_policies(intent)
     for e in partition_entries(intent, include_proposed):
         pid = str(e.get("id"))
-        kind = str(e.get("kind"))
-        rows = list(_rows(static, intent, ctx, e, "boundary_components", pid))
-        for gd in domains:
-            if any(role == kind for _, role in gd.roles):
-                rows.extend(r for r in gd.bridge_rows if r not in rows)
-        out[pid] = tuple(courtyards(rows))
+        bound = _rows(static, intent, ctx, e, "boundary_components", pid)
+        out[pid] = courtyards(window_rows(bound, str(e.get("kind")), policies.get(pid), domains))
     return out
+
+
+def policy_regions(
+    static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
+) -> dict[str, tuple[str, Region]]:
+    """Per partition id (those with a ground policy and a region), its policy and the region this rule walks:
+    ``region_mm``, else the convex hull of its components' courtyards (the outline the pour splits along)."""
+    return {p.pid: (p.policy, p.region) for p in _read_parts(static, placement, intent, ctx)}
 
 
 # --------------------------------------------------------------------------- boundary walk

@@ -58,7 +58,9 @@ def test_cost_mode_prices_the_pairs_wall_mode_walls() -> None:
     wall = _route(zones="wall").partition_zones
     cost = _route(zones="cost").partition_zones
     assert wall is not None and cost is not None
-    assert cost.summary()["priced_pairs"] == wall.summary()["walled_pairs"] > 0
+    # every pair wall mode walls or prices (a crossing net of a zone without a window) cost mode prices
+    assert wall.summary()["walled_pairs"] > 0
+    assert cost.summary()["priced_pairs"] == wall.summary()["walled_pairs"] + wall.summary()["priced_pairs"]
     assert cost.summary()["walled_pairs"] == 0
 
 

@@ -1,5 +1,5 @@
 ---
-translates: 9b653b77e1cc
+translates: f5c2d10c88ff
 ---
 
 # Platzierungsvarianten
@@ -35,7 +35,7 @@ Ein Satz, der nicht erzeugt werden kann, sagt sofort warum, und es entsteht kein
 ## Die Tabelle lesen
 
 Jede Zeile ist ein Kandidat: **Rank**, **Name**, **Strategy**, HARD, SOFT, **Moved** (Bauteile), **Open (coarse)** und
-bei gerouteten Kandidaten **Routed** (Fertigstellung), **Vias** und **Open**. Ein Klick auf eine Spalte sortiert danach.
+bei gerouteten Kandidaten **Routed** (Fertigstellung), **Vias** und **Open**. Ein Klick auf eine Spalte sortiert danach. Die erste Zeile, kursiv, ist die Referenz: das Board, wie es jetzt ist, auf dieselbe Weise bewertet. Es ist der Standardlauf, mit dem jeder Kandidat verglichen wird; es hat keinen Rang und kann nicht gewählt werden. Über der Tabelle steht, welche Gruppen fest blieben (nicht neu platziert, mit dem Grund); jede andere Gruppe des Bereichs wurde variiert.
 
 Die Rangfolge setzt zuerst weniger HARD-Befunde, dann deren Größe, dann die grobe Zahl offener Verbindungen, dann SOFT.
 Die grobe Zahl ist eine Schätzung. Ein auf einer Kopie gerouteter Kandidat wird unter den gerouteten nach dem Lint dieser
@@ -59,7 +59,7 @@ Schalter für die Bilder:
 nur eine Vorschau: Die Bahnen werden nie auf Ihre Platine angewendet, und die Kopie bleibt nicht neben ihr liegen. Die Kopie wird von der Platine so erstellt, wie sie jetzt in Ihrer Sitzung vorliegt, daher zählen nicht gespeicherte Verschiebungen und Bahnen mit.
 
 Hat der Router eine Verbindung geschlossen, obwohl eine HARD-Regel verletzt wird, sagt das eine Warnung unter dem Bild
-und nennt die ersten fünf.
+und nennt die ersten fünf. Das Routing-Dokument eines Kandidaten listet unter `needs_sim` außerdem die gekoppelten Strecken, die `MS-DIG-AWAY`, `MS-CLK-ADC` und `NOISE-3W` durchlassen, aber nicht beurteilen (dieselben Einträge wie in der Ergebnisdatei von route; die ersten 50, der Rest wird in `needs_sim_more` gezählt). Prüfen Sie sie in einer Schaltungssimulation. Das Fenster zeigt die Anzahl unter dem Bild, mit den ersten Einträgen.
 
 ## Tasten
 

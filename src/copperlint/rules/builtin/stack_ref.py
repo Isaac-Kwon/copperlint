@@ -14,8 +14,9 @@ at least ``min_run_mm`` of a judged net the rule looks at the two layers beside 
   side is enough to pass.
 
 A plane zone that is hatched or has no fill leaves the layer unknown, not a finding. Judged nets: nets of an
-approved ``net_classes`` entry that sets an impedance target or the kind ``high_speed``; ``scope``
-``classified`` adds what RET-VIA judges (fast-signal names, differential pair candidates, clock classes).
+approved ``net_classes`` entry that sets an impedance target or the kind ``high_speed``, and nets an approved
+``net_signals`` record gives an edge of at most ``scope_max_rise_ps``; ``scope`` ``classified`` adds what
+RET-VIA judges (fast-signal names, differential pair candidates, clock classes).
 
 Layer stacking, not placement: routing-stage, SOFT, ``delta_cost`` is zero. Moves do not change copper.
 """
@@ -38,6 +39,7 @@ from copperlint.rules.builtin._delay import model_of
 from copperlint.rules.builtin._intent import approved
 from copperlint.rules.builtin._prox import as_list, as_map
 from copperlint.rules.builtin._routing_only import RoutingOnly
+from copperlint.rules.builtin._signal import SCOPE_MAX_RISE_PARAM, record_scope
 from copperlint.rules.registry import REGISTRY
 
 RULE_ID: Final = "STACK-REF"
@@ -78,6 +80,7 @@ PARAMS: Mapping[str, Param] = {
         "kind high_speed; classified = also the fast-signal, pair and clock nets RET-VIA judges",
         choices=("controlled", "classified"),
     ),
+    "scope_max_rise_ps": SCOPE_MAX_RISE_PARAM,
 }
 
 
@@ -105,6 +108,7 @@ def _controlled(
             out.update(str(n) for n in as_list(e.get("nets")) if str(n) in known)
     if mode == "classified":
         out.update(rc.scope_nets(static, intent, ctx, plane, "classified"))
+    out.update(record_scope(static, intent, ctx, float(ctx.param("scope_max_rise_ps", PARAMS))))
     return frozenset(out - plane)
 
 
@@ -247,7 +251,7 @@ def _analyse(
 class StackRef(RoutingOnly):
     id = RULE_ID
     tier: Tier = "SOFT"
-    version = 1
+    version = 2
     default_priority: Priority | None = Priority.P2
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset({"tracks", "zones"})

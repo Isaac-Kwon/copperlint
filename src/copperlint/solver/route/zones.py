@@ -6,7 +6,8 @@ that model and nothing else, so the router's zones and the lint's findings canno
 * ``partition`` zones: the approved analog / digital partitions with the region PART-AD judges them by
   (``part_ad.zone_layout``), the relation of every net to each (``own``, ``crossing``, ``foreign``, ``none``:
   PART-AD's own foreign list and its pin test), and the crossing windows (``gnd_policy.bridge_windows``:
-  boundary components and ground-domain bridge parts, grown by ``bridge_margin_mm``).
+  boundary components, and ground-domain bridge parts on ``solid_partitioned`` partitions, grown by
+  ``bridge_margin_mm``; PART-CROSS's windows, ``gnd_policy.window_rows``).
 * ``body`` zones: the courtyards of the AN-DIG-UNDER subjects, closed to the digital nets not attached to
   them (``an_dig_under.subjects`` / ``foreign_digital_nets``).
 
@@ -23,7 +24,8 @@ Rules are read as the lint engine reads them: the caller passes the engine's ``a
 builder takes each rule's weight, its parameters (ruleset overrides included) and its per-instance overrides
 from it. A partition zone is built only for a PART-AD that runs, a body zone only for an AN-DIG-UNDER that
 runs (a rule that only lacks tracks, which routing is about to make, counts as running). Crossing nets get a
-gate wall or price only when a crossing rule is registered; none is yet.
+gate wall or price only while the crossing rule (PART-CROSS) runs, and not on a split-ground partition
+without ``region_mm``: the rule measures that one on the pour's outline, which is not the zone's region.
 
 Per (net, zone) the net gets a mask bit in one of four masks: ``wall_in`` (closed on the interior),
 ``wall_gate`` (closed on the gate band), ``price_in`` / ``price_gate`` (a search price instead of a wall).
@@ -644,6 +646,7 @@ def build_zones(
         gnd.bridge_windows(static, placement, intent, gnd_ctx, include_proposed=include) if use_ad else {}
     )
     margin = gnd.bridge_margin(static, intent, gnd_ctx)
+    policies = gnd.approved_policies(intent)
 
     # ---- pad cells of each net, for the pin-inside rule
     fps = static.footprints
@@ -689,11 +692,19 @@ def build_zones(
         gate = gate_mask(inside) & ~wmask
         rel_of[sp.pid] = {n: r for n, r in per.items() if n in wanted}
         foreign_of[sp.pid] = tuple(n for n in sp.foreign if n in wanted)
-        crossing_of[sp.pid] = tuple(
+        crossing = tuple(
             n
             for n, r in per.items()
             if cross is not None and r == "crossing" and n in wanted and kinds.get(n) == "signal"
         )
+        if crossing and policies.get(sp.pid) == "split_at_boundary" and sp.fixed is None:
+            # the crossing rule measures a split partition on the pour's outline, which is not this region
+            notes.append(
+                f"zone {sp.pid}: a split ground without region_mm is crossed on the pour's outline, not on "
+                "this region; its crossing nets are neither walled nor priced"
+            )
+            crossing = ()
+        crossing_of[sp.pid] = crossing
         mst_of[sp.pid] = mst.get(sp.pid, {})
         add(
             Zone(

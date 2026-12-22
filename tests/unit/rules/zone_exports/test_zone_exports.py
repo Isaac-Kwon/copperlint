@@ -7,7 +7,7 @@ from mixed_support import BoardSpec as MixedBoard
 from mixed_support import PadSpec as MixedPad
 from mixed_support import PartSpec as MixedPart
 from mixed_support import entry, facts_of, finish, trk
-from part_ad_support import BOARDS, _complement_board, mixed_board
+from part_ad_support import BOARDS, _complement_board, isolator_board, mixed_board
 from routed_board_builder import BoardSpec, PadSpec, PartSpec, poly, rect, zone
 from soft_board_builder import MM, prepared, simple_facts
 
@@ -46,7 +46,8 @@ def test_net_relations_on_the_two_kind_board() -> None:
     assert rel["ANA"] == {
         "N1": "crossing", "N2": "own", "N3": "foreign", "N4": "crossing", "N5": "own", "N7": "foreign",
     }  # fmt: skip
-    assert rel["DIG"]["N5"] == "none"  # on analog parts and a boundary part only: no pin on the digital side
+    # an analog member and ANA's boundary part B1: B1 is not DIG's, so the net is foreign to DIG
+    assert rel["DIG"]["N5"] == "foreign"
     assert rel["DIG"]["N3"] == "crossing"
     # a net the lint calls foreign is foreign here, and nothing else is
     foreign = pa.foreign_nets(static, pl, it, part_ad_ctx(static))
@@ -68,6 +69,27 @@ def test_is_foreign_is_the_rule_test() -> None:
     assert not pa.is_foreign([5, 6], {1, 2}, {9}, kinds, "analog", False)  # unassigned parts only
     assert pa.is_foreign([5, 6], {1, 2}, {9}, kinds, "analog", True)  # complement mode
     assert not pa.is_foreign([1, 5], {1, 2}, {9}, kinds, "analog", True)
+    # a boundary part of another partition does not make the net local
+    assert pa.is_foreign([3, 9], {1, 2}, set(), kinds, "analog", False)
+    assert pa.is_foreign([5, 9], {1, 2}, set(), kinds, "analog", True)
+
+
+@pytest.mark.parametrize(
+    ("boundary_of", "ana", "dig"),
+    [
+        (("DIG",), "foreign", "own"),  # an isolator on the digital side only: the net is foreign to ANA
+        (("ANA",), "crossing", "crossing"),  # ANA's own boundary part: the net is local to ANA
+        (("ANA", "DIG"), "crossing", "own"),
+    ],
+)
+def test_relations_follow_the_partition_own_boundary_parts(
+    boundary_of: tuple[str, ...], ana: str, dig: str
+) -> None:
+    static, pl, it = isolator_board(boundary_of)
+    rel = pa.net_relations(static, pl, it, part_ad_ctx(static))
+    assert (rel["ANA"]["SPI"], rel["DIG"]["SPI"]) == (ana, dig)
+    foreign = pa.foreign_nets(static, pl, it, part_ad_ctx(static))
+    assert ("SPI" in foreign["ANA"]) is (ana == "foreign")
 
 
 def test_net_cost() -> None:
@@ -186,7 +208,11 @@ def test_bridge_windows_cover_partitions_without_ground_policy_or_region() -> No
 
 def test_bridge_windows_add_the_ground_domain_bridge_parts_by_role() -> None:
     static, pl = _bridge_board()
-    parts = [_part("ana", "analog", ["U1"]), _part("dig", "digital", ["U2"], boundary_components=[])]
+    solid = {"ground_policy": "solid_partitioned"}
+    parts = [
+        _part("ana", "analog", ["U1"], **solid),
+        _part("dig", "digital", ["U2"], boundary_components=[], **solid),
+    ]
     ctx = RuleContext("GND-POLICY", 1.0, {}, facts=simple_facts(static))
     wins = gp.bridge_windows(static, pl, {"partitions": parts, "ground_domains": [_bridge(["FB1"])]}, ctx)
     assert (
@@ -197,17 +223,21 @@ def test_bridge_windows_add_the_ground_domain_bridge_parts_by_role() -> None:
     )
     assert wins["ana"] == () and len(wins["dig"]) == 1
     both = {
-        "partitions": [_part("ana", "analog", ["U1"], boundary_components=["FB1"])],
+        "partitions": [_part("ana", "analog", ["U1"], boundary_components=["FB1"], **solid)],
         "ground_domains": [_bridge(["FB1"])],
     }
     assert len(gp.bridge_windows(static, pl, both, ctx)["ana"]) == 1  # one part, one window
+    for more in ({}, {"ground_policy": "split_at_boundary"}):  # no pour opens at a bridge part there
+        it = {"partitions": [_part("ana", "analog", ["U1"], **more)], "ground_domains": [_bridge(["FB1"])]}
+        assert gp.bridge_windows(static, pl, it, ctx)["ana"] == ()
 
 
 def test_relations_none_in_complement_mode_and_own_on_a_boundary_part() -> None:
     static, pl, it = mixed_board()
-    # B1 is a boundary part of ANA: N5 sits on A2 (member) and B1 (boundary), so it is own to ANA, none to DIG
+    # B1 is a boundary part of ANA: N5 sits on A2 (member) and B1 (boundary), so it is own to ANA; B1 is not
+    # DIG's, so to DIG it is an analog net, foreign
     rel = pa.net_relations(static, pl, it, part_ad_ctx(static))
-    assert rel["ANA"]["N5"] == "own" and rel["DIG"]["N5"] == "none"
+    assert rel["ANA"]["N5"] == "own" and rel["DIG"]["N5"] == "foreign"
     static, pl, it = _complement_board()
     one = pa.net_relations(static, pl, it, part_ad_ctx(static))["ANA"]
     assert set(one.values()) <= {

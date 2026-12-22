@@ -1,7 +1,8 @@
 """RET-PATH: a fast signal runs over a hole, split or slot in its reference plane.
 
 Scope nets are the ones classed high-speed, clock or sensitive (intent net classes) plus differential pair
-candidates and crystal nets from the facts; plane nets are never in scope. A track piece on layer L is judged
+candidates and crystal nets from the facts, plus nets an approved ``net_signals`` record gives an edge of at
+most ``scope_max_rise_ps``; plane nets are never in scope. A track piece on layer L is judged
 against the adjacent copper layers that qualify as a reference (plane copper over at least a share of the
 board, a known fill). A point counts as referenced when any qualifying adjacent layer has plane copper under
 it. Uncovered stretches ("void runs") are joined along a track path, classified by the plane copper at their
@@ -43,6 +44,7 @@ from copperlint.rules.base import (
 )
 from copperlint.rules.builtin._intent import approved, as_map
 from copperlint.rules.builtin._routing_only import RoutingOnly
+from copperlint.rules.builtin._signal import SCOPE_MAX_RISE_PARAM, record_scope
 from copperlint.rules.params import net_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
@@ -80,6 +82,7 @@ PARAMS: Mapping[str, Param] = {
         "candidates and crystal nets; all_signals adds every signal net",
         choices=("classified", "all_signals"),
     ),
+    "scope_max_rise_ps": SCOPE_MAX_RISE_PARAM,
 }
 
 
@@ -135,6 +138,7 @@ def _scope_nets(
                 ctx.unknown("other", f"net class {entry.get('id', '')}: net {name} is not on the board")
     if mode == "all_signals":
         found.update(n for n, k in kinds.items() if k == "signal")
+    found |= record_scope(static, intent, ctx, float(ctx.param("scope_max_rise_ps", PARAMS)))
     return sorted(n for n in found if n not in plane)
 
 
@@ -551,7 +555,7 @@ def _analyse(
 class RetPath(RoutingOnly):
     id = RULE_ID
     tier: Tier = "SOFT"
-    version = 1
+    version = 2
     default_priority: Priority | None = Priority.P2
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset({"tracks", "zones"})

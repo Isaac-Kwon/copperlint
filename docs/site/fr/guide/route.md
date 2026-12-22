@@ -1,5 +1,5 @@
 ---
-translates: f9982d502a4b
+translates: 83eb917b6c79
 ---
 
 # Router une copie
@@ -103,9 +103,11 @@ Certaines paires reçoivent un prix même en mode `wall`, par exemple un net qui
 les liste avec la raison sous `partition_zones.cost_only`, et le résumé les affiche. Les nets traités en plan de masse
 ne reçoivent ni mur ni prix, et les zones ne couvrent que les couches de pistes. Une carte sans partitions ne construit
 aucune zone : son résultat est le même qu'avec `--zones off`. Quand une carte a des partitions mais qu'aucune zone
-n'est construite (par exemple `PART-AD` est désactivée, ou chaque net ne fait que traverser une frontière), une note du
-résultat dit pourquoi. Les traversées d'une frontière de partition ne sont pas
-encore murées ni tarifées : aucune règle ne les signale.
+n'est construite (par exemple `PART-AD` est désactivée), une note du
+résultat dit pourquoi. Tant que `PART-CROSS` s'exécute, un net de signal qui doit
+traverser une frontière de partition est aussi tenu hors de la bande de frontière en dehors des fenêtres de traversée.
+Pas sur une partition à masse séparée sans `region_mm`, car `PART-CROSS` y mesure les traversées sur le contour de la
+zone de cuivre.
 
 ### Qui cède le passage
 

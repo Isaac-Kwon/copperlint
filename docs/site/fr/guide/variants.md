@@ -1,5 +1,5 @@
 ---
-translates: 9b653b77e1cc
+translates: f5c2d10c88ff
 ---
 
 # Variantes de placement
@@ -36,7 +36,7 @@ Un ensemble qui ne peut pas être créé le dit tout de suite, et aucun candidat
 ## Lire le tableau
 
 Chaque ligne est un candidat : **Rank**, **Name**, **Strategy**, HARD, SOFT, **Moved** (composants), **Open (coarse)** et,
-pour les candidats routés, **Routed** (taux), **Vias** et **Open**. Un clic sur une colonne trie selon elle.
+pour les candidats routés, **Routed** (taux), **Vias** et **Open**. Un clic sur une colonne trie selon elle. La première ligne, en italique, est la référence : la carte telle qu'elle est maintenant, notée de la même façon. C'est l'exécution par défaut à laquelle chaque candidat est comparé ; elle n'a pas de rang et ne peut pas être choisie. Au-dessus du tableau figurent les groupes laissés fixes (non replacés, avec la raison) ; tous les autres groupes du périmètre ont été variés.
 
 Le classement place d'abord le moins de constats HARD, puis leur ampleur, puis le nombre approximatif de liaisons
 ouvertes, puis SOFT. Ce nombre approximatif est une estimation. Un candidat routé sur une copie est reclassé parmi les
@@ -60,7 +60,7 @@ Boutons d'affichage :
 qu'un aperçu : les pistes ne sont jamais appliquées à votre carte et la copie n'est pas gardée à côté d'elle. La copie est faite à partir de la carte telle qu'elle est maintenant dans votre session, donc les déplacements et pistes non enregistrés comptent.
 
 Si le routeur a fermé une connexion alors qu'une règle HARD est enfreinte, un avertissement sous l'image l'indique et
-liste les cinq premières.
+liste les cinq premières. Le document de routage d'un candidat énumère aussi, sous `needs_sim`, les tronçons couplés que `MS-DIG-AWAY`, `MS-CLK-ADC` et `NOISE-3W` laissent passer sans les juger (les mêmes entrées que le fichier de résultat de route ; les 50 premières, le reste est compté dans `needs_sim_more`). Vérifiez-les dans une simulation de circuit. La fenêtre affiche le nombre sous l'image, avec les premiers.
 
 ## Touches
 

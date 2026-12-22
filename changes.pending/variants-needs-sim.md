@@ -1,0 +1,1 @@
+- Variants: the route document of a candidate (`GET variants/<id>/route`) now carries `needs_sim` (the first 50 items, the rest counted in `needs_sim_more`), computed from that candidate's routed copy.

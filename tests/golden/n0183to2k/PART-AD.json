@@ -32,7 +32,7 @@
     "reason": "no analog partition in the approved intent",
     "status": "not_applicable",
     "tier": "SOFT",
-    "version": 1,
+    "version": 2,
     "weight": 9.0
   },
   "violations": []

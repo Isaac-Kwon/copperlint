@@ -1,10 +1,11 @@
 ---
-translates: e5f5cca0fbe7
+translates: 3c33b1de39f2
 ---
 
 # Piani di massa: lint, pour e refill
 
-Cinque regole di lint della fase di routing giudicano il rame di massa di una scheda instradata, e due comandi,
+Cinque regole di lint della fase di routing giudicano il rame di massa di una scheda instradata, una sesta le piste che
+attraversano il contorno di una partizione, e due comandi,
 `copperlint pour` e `copperlint refill`, scrivono i pour di massa in una copia separata della scheda. Le regole, con tutti i
 parametri, sono nel [riferimento delle regole](../rules/index.md).
 
@@ -21,6 +22,7 @@ le regole giudicano quindi solo schede instradate. Una zona tratteggiata o senza
 | `STITCH` | Pour di massa su due strati di rame che si sovrappongono ma non sono uniti da abbastanza via. Segnala il punto più lontano da una via di collegamento o da un pin passante e l'area oltre il limite. |
 | `EMC-EDGE-STITCH` | Una recinzione di via mancante sul bordo della scheda, dove i pour di massa di due strati lo raggiungono. |
 | `GND-POLICY` | Un piano di massa che non segue il `ground_policy` di una partizione approvata (vedi sotto). |
+| `PART-CROSS` | Una pista che attraversa il contorno di una partizione analogica o digitale approvata fuori dalle sue finestre di attraversamento (vedi sotto). Sono giudicate le piste di segnale, di alimentazione e di massa; il pour stesso spetta a `GND-POLICY`. |
 
 `EMC-EDGE-STITCH` gira solo se la scheda indica `max_freq_mhz` (il passo è allora un ventesimo della lunghezza d'onda su
 FR-4, `er` 4,2) o `pitch_mm`; senza nessuno dei due risponde «non applicabile». `GND-POLICY` richiede una partizione
@@ -109,6 +111,29 @@ rame chiamate `copperlint:split:*`, larghe `--split-gap-mm` (predefinito 1), las
 massa, vanno indicati entrambi con `--net`; il net di massa proprio della partizione ottiene allora una zona propria sulla
 partizione.
 
+## Attraversare il contorno di una partizione: `PART-CROSS`
+
+Le piste hanno le stesse finestre della massa. Un net con un pin dentro una partizione analogica o digitale e un pin fuori
+può attraversare il contorno della partizione solo entro `bridge_margin_mm` (1 mm) dal courtyard di un componente di
+`boundary_components` o, su una partizione `solid_partitioned`, di un componente ponte di una voce `ground_domains`
+approvata. Su una partizione `split_at_boundary` il pour si apre solo ai componenti di confine: solo loro aprono una
+finestra, e il contorno è quello lungo cui il pour è diviso. `PART-CROSS` segnala:
+
+- ogni attraversamento fuori dalle finestre (costo: il numero);
+- più di `max_crossings` (2) attraversamenti di un net nelle finestre, un limite impostabile per net o per partizione;
+- su una partizione analogica, un net di segnale di componenti fuori da ogni partizione il cui rame vi entra;
+- su un contorno `region_mm` disegnato o su una partizione divisa, un net che resta sui componenti della partizione ma esce
+  dal contorno e vi rientra.
+
+Una pista che attraversa e torna indietro entro `min_excursion_mm` (0,5) di rame, come un angolo tagliato, non conta. Dove
+due partizioni condividono un contorno, un attraversamento lì è giudicato una volta sola, rispetto alle finestre di
+entrambe, e segnalato una volta sola con entrambi gli id. I net che PART-AD segnala (un net digitale che passa nella regione
+analogica) restano a PART-AD.
+
+Elencate il convertitore, gli isolatori e i componenti del filtro di alimentazione come `boundary_components` di entrambe le
+partizioni che collegano: ogni linea che deve attraversare ha allora una finestra su ciascun lato, e anche un pour diviso si
+apre lì. Una partizione senza alcuna finestra ma attraversata è segnalata una volta come sconosciuta.
+
 ## Il file dei risultati
 
 Accanto alla copia, `COPY.pour.json` (o `--result FILE`) ha `schema: copperlint/pour@0`. Elenca ogni zona, area di divieto e via
@@ -123,6 +148,9 @@ restano come rilievi di lint da correggere. Vedi gli [schemi](../schemas/index.m
 - I pour sono scritti solo in una copia separata. Non c'è un commit dal vivo dei pour in KiCad; la scheda aperta non viene
   toccata.
 - Le zone esistenti restano come sono. Uno strato con una zona propria a priorità 0 non viene riempito.
+- `PART-CROSS` misura una partizione senza `region_mm` (e senza massa divisa) rispetto alla regione di PART-AD: gli
+  inviluppi dei gruppi dei suoi componenti. Una pista che passa tra due gruppi attraversa anche quel contorno. Disegnate
+  `region_mm` per una partizione i cui attraversamenti contano.
 - Soglie, passi di griglia e di recinzione sono valori predefiniti euristici: un punto di partenza da sovrascrivere per
   scheda o per net, non un'approvazione.
 - Riempimento e cucitura richiedono `kicad-cli`: impostate `COPPERLINT_KICAD_CLI`, mettetelo nel `PATH` o lasciate
