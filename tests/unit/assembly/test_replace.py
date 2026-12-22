@@ -197,8 +197,48 @@ def test_the_restage_answer_drops_the_staged_body(tmp_path: Path) -> None:
     assert st[card["cluster"]["id"]] == "todo"
     doc = be.read_plan()
     assert doc is not None and card["cluster"]["id"] not in doc["progress"]["bodies"]
-    assert doc["progress"]["redo"][card["cluster"]["id"]]["how"] == "stage"
+    assert "redo" not in doc["progress"]  # a first run: nothing was placed before, so the floor stays free
     assert asm.card()["phase"] in ("stage", "floor")
+
+
+def test_restage_after_a_replace_counts_the_redo(tmp_path: Path) -> None:
+    be, asm, key = _two_roots(tmp_path)
+    _replace(be, "two")
+    card = asm.card()
+    assert card["step_id"] == "fl:two:1" and card["redo"] == "floor"
+    asm.answer(card["step_id"], "restage", source="person")
+    doc = be.read_plan()
+    assert doc is not None and doc["progress"]["redo"] == {"two": {"how": "stage", "n": 2}}
+    assert asm.card()["step_id"] == "st:two:1"
+
+
+def test_a_replaced_block_with_children_rebases_the_root_body(tmp_path: Path) -> None:
+    be, asm, key = _board(tmp_path)
+    _plan(
+        be,
+        key,
+        [
+            ("top", None, []),
+            ("mid", "top", []),
+            ("m1", "mid", ["C1", "C2"]),
+            ("m2", "mid", ["C3", "C4"]),
+            ("c", None, ["R1", "R2"]),
+        ],
+    )
+    _run_until_placed(asm, be, ("top", "mid", "m1", "m2", "c"))
+    before = _poses(be)
+    _, rows = _replace(be, "mid")
+    assert rows[0]["ok"] and rows[0]["redo"] == "stage"
+    _run_until_placed(asm, be, ("top", "mid", "m1", "m2"))
+    after = _poses(be)
+    mine = {key[r] for r in ("C1", "C2", "C3", "C4")}
+    assert {k: v for k, v in after.items() if k not in mine} == {
+        k: v for k, v in before.items() if k not in mine
+    }
+    asm.card()  # a load repairs nothing: the run's own moves were stored in the root's body
+    doc = be.read_plan()
+    assert doc is not None and "redo" not in doc["progress"]
+    assert not doc["progress"].get("held") and not doc["progress"]["bodies"]["top"].get("dropped")
 
 
 def test_replace_is_refused_where_it_does_not_fit(tmp_path: Path) -> None:

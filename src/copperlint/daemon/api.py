@@ -519,7 +519,7 @@ def _overlay_clear(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
 
 ASM_KINDS = ("card", "summary", "plan", "cluster", "proposal", "tree", "hand")
 ASM_STARTS = ("proposal", "empty", "sheets")
-ASM_ANSWERS = ("accept", "choose", "retry", "split", "skip", "merge_into", "auto", "let_ai")
+ASM_ANSWERS = ("accept", "choose", "retry", "split", "skip", "merge_into", "auto", "let_ai", "restage")
 ASM_PARTS = ("slots", "regions", "bodies")
 ASM_OPS_MAX = 200
 STALE_ANSWER = ("stale_step", "stale_plan", "stale_state")

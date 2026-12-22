@@ -130,6 +130,9 @@ class BodyRequest:
     """Fences of the settles: the members' regions and those of any part an eviction may move."""
     sites_only: tuple[Frame, ...] = ()
     """When set, the only frames tried (those that fit), such as the lattice site of a channel."""
+    quarter_order: tuple[int, ...] = (0, 1, 2, 3)
+    """The quarter turns from the lead's rotation the sites try, in this order (a strategy hook: it changes
+    which sites come first, never what a site scores)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -290,7 +293,7 @@ def _sites(
     body = req.body
     sides = {r: int(placement.side[r]) for r in body.rows}
     lead_rot = int(placement.rot[body.lead_row])
-    rots = [(lead_rot + q * 90_000) % FULL_TURN_MDEG for q in range(4)]
+    rots = [(lead_rot + q * 90_000) % FULL_TURN_MDEG for q in req.quarter_order]
     rots += sorted({f[2] for f in req.sites_only} - set(rots))
     grid, (gox, goy) = grid_of(static, obj.intent)
     gap = dfa_base_gap(obj, fab)
