@@ -282,7 +282,10 @@ def test_the_token_does_not_read_person_moves_from_the_log(win: Window) -> None:
     got = win.run.request("GET", win.url("/log"))  # the daemon token alone
     assert got.status == 200
     kinds = {e["event"] for e in got.json()["events"]}
-    assert kinds and not kinds & {"person_move", "correction_answer"}
+    assert kinds and not kinds & {"person_move", "correction_answer", "correction_undo"}
+    # hidden events never hide the ones after them: a page of one still returns a visible event
+    tail = win.run.request("GET", win.url("/log?limit=1&after_seq=0")).json()["events"]
+    assert len(tail) == 1 and tail[0]["event"] not in ("person_move", "correction_answer")
 
 
 def test_later_needs_a_person_name_too(win: Window) -> None:
