@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from part_ad_support import _complement_board, entry, mixed_board
+from part_ad_support import _complement_board, entry, mixed_board, ranked_board
 from soft_board_builder import MM, simple_facts
 
 import copperlint.rules.builtin  # noqa: F401
@@ -24,14 +24,17 @@ from copperlint.rules.registry import REGISTRY, RuleSet
 from copperlint.solver.route import zones as zmod
 from copperlint.solver.route.grid import Grid
 from copperlint.solver.route.zones import (
+    YIELD_TAG,
     ZONES_TAG,
     build_zones,
     gate_mask,
     insert_section,
     polygon_mask,
+    quiet_first,
     ring_spans,
     to_runs,
     window_mask,
+    yield_permille,
 )
 
 GRID = Grid(-4 * MM, -8 * MM, 100_000, 260, 200)
@@ -153,14 +156,22 @@ def test_the_gate_band_cannot_be_jumped_by_a_king_move() -> None:
 def test_zone_params_defaults_and_values() -> None:
     assert read_zone_params({}) == (ZoneParams(), ())
     assert ZoneParams().mode == "off" and ZoneParams().zone_mult == DEFAULT_ZONE_MULT
+    assert ZoneParams().commit_order == "plan"
     zp, errors = read_zone_params(
-        {"zone_mode": "wall", "zone_wall_min_speed": 2, "yield_by_speed": "slower", "zone_mult": 4000}
+        {
+            "zone_mode": "wall",
+            "zone_wall_min_speed": 2,
+            "yield_by_speed": "slower",
+            "zone_mult": 4000,
+            "yield_commit_order": "quiet_first",
+        }
     )
-    assert (zp.mode, zp.wall_min_speed, zp.yield_by_speed, zp.zone_mult) == (
+    assert (zp.mode, zp.wall_min_speed, zp.yield_by_speed, zp.zone_mult, zp.commit_order) == (
         "wall",
         2,
         "slower",
         4000,
+        "quiet_first",
     ) and not errors
 
 
@@ -174,6 +185,7 @@ def test_zone_params_defaults_and_values() -> None:
         {"zone_mult": -1},
         {"zone_mult": 1 << 25},
         {"zone_mult": 1.5},
+        {"yield_commit_order": "factor"},
     ],
 )
 def test_bad_zone_params_are_reported_and_keep_their_default(bad: dict[str, Any]) -> None:
@@ -602,3 +614,119 @@ def test_the_wall_test_matches_the_kernels_reading(monkeypatch: pytest.MonkeyPat
     quiet = build(mixed_board)[4]
     assert quiet is not None
     assert all(quiet.wall_masks(i)[1] == 0 for i in range(len(quiet.nets)))
+
+
+# --------------------------------------------------------------------------- yield by speed
+
+YIELD_TABLE = {
+    # rank:          quiet slow  medium fast
+    "analog_first": (500, 2000, 1500, 1000),
+    "faster": (500, 1000, 1500, 2000),
+    "slower": (2000, 1500, 1000, 500),
+    "off": (1000, 1000, 1000, 1000),
+}
+
+
+def test_the_yield_permille_table_of_the_four_orders() -> None:
+    for order, row in YIELD_TABLE.items():
+        assert tuple(yield_permille(order, rank) for rank in range(4)) == row, order
+    assert ZoneParams().yield_by_speed == "analog_first"
+    for order in ("analog_first", "faster"):
+        assert yield_permille(order, 0) == min(YIELD_TABLE[order]), "a quiet net is last: never the payer"
+
+
+def test_a_fixture_with_one_net_per_rank_gets_the_factor_of_its_rank() -> None:
+    static, pl, it = ranked_board()
+    nets = sorted(n.name for n in static.nets)
+    rank = {"N7": 3, "N4": 2, "N3": 1, "N1": 0, "GND": 0}
+    for order, row in YIELD_TABLE.items():
+        plan = build_zones(
+            static, pl, it, grid=GRID, layers=LAYERS, nets=nets, facts=simple_facts(static),
+            params=ZoneParams(mode="wall", yield_by_speed=order),
+        )  # fmt: skip
+        assert plan is not None and plan.yield_by_speed == order
+        assert plan.summary()["yield_by_speed"] == order
+        if order == "off":
+            assert plan.yields == () and plan.yield_section() == []
+            continue
+        factor = dict(zip(nets, plan.yields, strict=True))
+        for net, r in rank.items():
+            assert factor[net] == row[r], (order, net)
+        section = plan.yield_section()
+        assert section[0] == YIELD_TAG and section[1] == len(section) - 2
+        pairs = list(zip(section[2::2], section[3::2], strict=True))
+        assert pairs == [(i, f) for i, f in enumerate(plan.yields) if f != 1000]
+        # a call on some nets numbers them in call order
+        some = [nets.index("N7"), nets.index("N3")]
+        body = [v for i, net in enumerate(("N7", "N3")) if factor[net] != 1000 for v in (i, factor[net])]
+        assert plan.yield_section(some) == [YIELD_TAG, len(body), *body]
+
+
+def test_the_yield_section_needs_a_zone_and_reordering_keeps_each_nets_factor() -> None:
+    static, pl, it = ranked_board()
+    nets = sorted(n.name for n in static.nets)
+    plan = build_zones(
+        static, pl, it, grid=GRID, layers=LAYERS, nets=nets, facts=simple_facts(static),
+        params=ZoneParams(mode="wall"),
+    )  # fmt: skip
+    assert plan is not None
+    back = list(reversed(nets))
+    again = plan.reordered(back)
+    assert [n.net for n in again.nets] == back
+    assert dict(zip(back, again.yields, strict=True)) == dict(zip(nets, plan.yields, strict=True))
+    from dataclasses import replace
+
+    assert replace(plan, zones=()).yield_section() == [], "no zone: no section"
+    even = replace(plan, yields=tuple(1000 for _ in nets))
+    assert even.yield_section() == [YIELD_TAG, 0], "every factor 1000: an empty section"
+
+
+def test_without_speed_information_digital_nets_share_one_factor() -> None:
+    static, pl, it = mixed_board()
+    nets = sorted(n.name for n in static.nets)
+    plan = build_zones(
+        static, pl, it, grid=GRID, layers=LAYERS, nets=nets, facts=simple_facts(static),
+        params=ZoneParams(mode="wall"),
+    )  # fmt: skip
+    assert plan is not None
+    factor = dict(zip(nets, plan.yields, strict=True))
+    assert {factor[n] for n in ("N3", "N4", "N7", "N8")} == {2000}, "every digital net ranks slow"
+    assert {factor[n] for n in ("N1", "N2", "GND")} == {500}
+
+
+def test_each_net_carries_its_yield_rank_and_source_and_a_conflict_net_gets_a_note() -> None:
+    """``mixed_board`` with a converter on D1 whose analog pin is N3 (digital by partition): N3 ranks 0 with
+    its claim as the source, never gives way, and the plan says so in a note; the per-net table names rank,
+    factor and source."""
+    static, pl, it = mixed_board()
+    adc = {"id": "ADC", "part": "D1", "analog_pins": ["D1.1"], "digital_pins": ["D1.2"]}
+    it = {**it, "data_converters": [{**adc, "provenance": {"source": "test"}, "status": "approved"}]}
+    nets = sorted(n.name for n in static.nets)
+    plan = build_zones(
+        static, pl, it, grid=GRID, layers=LAYERS, nets=nets, facts=simple_facts(static),
+        params=ZoneParams(mode="wall"),
+    )  # fmt: skip
+    assert plan is not None
+    why = plan.yield_of()
+    assert why["N3"] == (0, 500, "conflict:converter:ADC")
+    assert why["N4"] == (2, 1500, "converter:ADC")
+    assert why["N1"] == (0, 500, "quiet")
+    assert any(n.startswith("net N3: the intent claims it analog (converter:ADC)") for n in plan.notes)
+    again = plan.reordered(list(reversed(nets)))
+    assert again.yield_of() == why
+    off = build_zones(
+        static, pl, it, grid=GRID, layers=LAYERS, nets=nets, facts=simple_facts(static),
+        params=ZoneParams(mode="wall", yield_by_speed="off"),
+    )  # fmt: skip
+    assert off is not None and off.yield_of() == {} and off.ranks == () and off.sources == ()
+    assert not any("claims it analog" in n for n in off.notes)
+
+
+def test_quiet_first_moves_only_the_nets_that_never_give_way() -> None:
+    """Inside each tier the nets below 1000 come first; every other net keeps its plan place (no sort by
+    factor: a medium net stays ahead of a slow one when the plan puts it there)."""
+    tiers = [1, 1, 1, 3, 3, 3, 3]
+    factors = [2000, 500, 1000, 1500, 2000, 500, 1000]
+    assert quiet_first(tiers, factors) == [1, 0, 2, 5, 3, 4, 6]
+    assert quiet_first(tiers, [1000] * 7) == list(range(7))
+    assert quiet_first([], []) == []

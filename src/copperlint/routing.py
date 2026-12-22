@@ -59,6 +59,7 @@ from copperlint.solver.route.joins import (
     via_joins,
 )
 from copperlint.solver.route.plan import POUR
+from copperlint.solver.route.zones import ZonePlan
 from copperlint.solver.wire import WireRules
 from copperlint.tools.label_miner import ProjectNets, parse_project
 from copperlint.wiring import (
@@ -108,7 +109,7 @@ def _stage_units(result: RouteResult) -> dict[str, int]:
     return {n: int(result.units.get(n, 0)) for n in STAGES[:4]}
 
 
-__all__ = ["ROUTE_SCHEMA", "RouteOutcome", "route_file", "summary_text"]
+__all__ = ["ROUTE_SCHEMA", "RouteOutcome", "partition_zones_json", "route_file", "summary_text"]
 
 
 @dataclass(slots=True)
@@ -530,6 +531,7 @@ def route_file(
         vias=sizes,
         default_via=_via_rule(project, "", fab_doc)[:2],
         zones=options.zones,
+        yield_by_speed=options.yield_by_speed,
     )
     ruleset = default_ruleset()
 
@@ -554,7 +556,7 @@ def route_file(
     wall = time.monotonic() - t0
     stage_units = _stage_units(result)
     joins_units = 0
-    repair_relaxed: list[tuple[str, str]] = []
+    repair_relaxed: list[tuple[str, str, str]] = []
     repair_s = 0.0
     budget_units: int = result.costs["budget"]
     notes = [*result.notes, *joined.notes]
@@ -842,8 +844,9 @@ def route_file(
         body["planes"] = _planes_json(result)
         body["counts"]["fanout_vias"] = sum(n["fanout_vias"] for n in nets)
     if result.partition_zones is not None:
-        relaxed = [{"net": net, "zone": zone} for net, zone in (*result.relaxed, *repair_relaxed)]
-        body["partition_zones"] = {**result.partition_zones.summary(), "relaxed": relaxed}
+        body["partition_zones"] = partition_zones_json(
+            result.partition_zones, (*result.relaxed, *repair_relaxed)
+        )
     if stitching is not None:
         body["stitching"] = stitching
     if after_drc is not None:
@@ -926,6 +929,33 @@ def sim_line(e: Mapping[str, Any]) -> str:
     )
 
 
+def partition_zones_json(plan: ZonePlan, relaxed: Sequence[tuple[str, str, str]]) -> dict[str, Any]:
+    """route@0 ``body.partition_zones``: the plan's summary, the relaxed connections ``(net, zone, cause)`` in
+    commit order, and per net with one of them its counts by cause and, with a yield order, the yield rank,
+    factor and rank source that made it a net that may give way or not."""
+    per_net: dict[str, Counter[str]] = {}
+    for net, _zone, cause in relaxed:
+        per_net.setdefault(net, Counter())[cause] += 1
+    why = plan.yield_of()
+    rows: list[dict[str, Any]] = []
+    for net, c in sorted(per_net.items()):
+        row: dict[str, Any] = {
+            "net": net,
+            "relaxed": sum(c.values()),
+            "yielded": c["yield"],
+            "unzoned": c["unzoned"],
+        }
+        if net in why:
+            rank, factor, source = why[net]
+            row.update(rank=rank, factor=factor, source=source)
+        rows.append(row)
+    return {
+        **plan.summary(),
+        "relaxed": [{"net": net, "zone": zone, "cause": cause} for net, zone, cause in relaxed],
+        "per_net": rows,
+    }
+
+
 def summary_text(doc: Mapping[str, Any]) -> str:
     b = doc["body"]
     c = b["counts"]
@@ -968,8 +998,11 @@ def summary_text(doc: Mapping[str, Any]) -> str:
         )
         for c in pz["cost_only"]:
             lines.append(f"  zone {c['zone']}: net {c['net']} priced, not walled ({c['reason']})")
+        why = {"yield": " (it gave way)", "unzoned": " (routed once more without its zones)"}
         for r in pz.get("relaxed", []):
-            lines.append(f"  zone {r['zone']}: net {r['net']} routed through the wall")
+            lines.append(
+                f"  zone {r['zone']}: net {r['net']} routed through the wall{why.get(r.get('cause'), '')}"
+            )
     for n in b["nets"]:
         if n["status"] not in ("routed", "poured"):
             lines.append(

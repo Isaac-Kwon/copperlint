@@ -1,5 +1,5 @@
 ---
-translates: b71be740c795
+translates: 4296d1bd284b
 ---
 
 # Eine Kopie routen
@@ -106,6 +106,36 @@ keine Zone, sein Ergebnis ist also dasselbe wie mit `--zones off`. Hat ein Board
 Zone (zum Beispiel ist `PART-AD` aus, oder jedes Netz quert nur eine Grenze), sagt eine Notiz im Ergebnis, warum. Querungen einer Partitionsgrenze werden noch weder
 gesperrt noch bepreist: Keine Regel meldet sie.
 
+### Wer ausweicht
+
+Wo die Zonen noch zwei Netze dieselben Zellen wollen lassen, sagt `--yield` (oder der Routing-Parameter
+`yield_by_speed`), welches ausweicht, nach dem Geschwindigkeitsrang jedes Netzes (quiet, slow, medium, fast):
+
+- `analog_first` (Standard): Ruhige Netze weichen nie aus. Das sind die analogen, Referenz-, Hi-Z-, Guard-, Masse-
+  und Versorgungsnetze, die Netze zwischen einem Quarz und seinem IC und jedes Netz, das der Plan als analog
+  kennzeichnet (eine Sensorkette, ein symmetrisches Paar, ein analoger oder Referenz-Pin eines Wandlers, eine
+  Netzklasse analog oder sensitive), unabhängig von ihrer Geschwindigkeit. Digitale Netze weichen aus, das
+  langsamere zuerst, sodass ein schnelles Netz am wenigsten abknickt.
+- `faster`: Das schnelle Netz weicht zuerst aus; ruhige Netze nie.
+- `slower`: Das ruhige Netz weicht zuerst aus; schnelle Netze nie.
+- `off`: Keines wird bevorzugt.
+
+Ein Netz, das nie ausweicht, wird nie dafür ausgewählt, seine Wände für ein anderes Netz aufzugeben. Hat es gar
+keinen Umweg, routen es die gelockerte Wiederholung oder das erneute Routen ohne Zonen trotzdem durch seine Wände,
+und die Routing-Hinweise sagen das. Sonst wird es bevorzugt, ohne dass ihm der kürzere Weg zugesichert ist: Eine geteilte Zelle kostet es weniger als die anderen, eine
+Rip-up-Runde routet es vor den gescheiterten Netzen, die ausweichen dürfen, und bleibt es offen, nimmt die Suche es
+zuerst. Hat das andere Netz keinen Umweg, kann es sich trotzdem bewegen. Die Netze werden in der Reihenfolge des
+Plans festgeschrieben; der Routing-Parameter `yield_commit_order: quiet_first` schreibt die Netze, die nie
+ausweichen, in ihrer Gruppe zuerst fest.
+
+Mit `--zones wall` wird, wenn die überbelegten Zellen nicht mehr weniger werden, ein ummauertes Netz, das ausweichen
+darf und dessen Weg mehr als drei Iterationen in Folge überbelegte Zellen auf oder neben seiner Wand belegt hat,
+durch seine Wände geroutet (das in der Reihenfolge vorderste;
+bei Gleichstand das im Plan spätere). Ein ummauertes Netz mit einer offenen Verbindung wird noch einmal ohne seine
+Zonen geroutet. Das Ergebnis listet solche Verbindungen unter `partition_zones.relaxed` mit der Ursache `yield` oder
+`unzoned`, und `partition_zones.per_net` zählt sie pro Netz mit dem Rang des Netzes, seinem Faktor und dem Grund für
+den Rang; `params.costs` enthält den Faktor jedes Rangs. Die Reihenfolge wirkt nur, wenn eine Zone gebaut wird.
+
 ## Zonen und `kicad-cli`
 
 Der Router plant die Pour-Zonen, füllt sie aber nicht. Wenn `kicad-cli` gefunden wird, werden die Zonen der Kopie neu
@@ -145,6 +175,7 @@ Die Ergebnisdatei listet außerdem unter `needs_sim` die gekoppelten Abschnitte,
 | `--layers LAYER[,...]` | Leiterbahn-Lagen (Standard: die Lagen der Routing-Einträge, sonst alle) |
 | `--include-proposed` | auch vorgeschlagene Routing-Einträge verwenden |
 | `--zones off\|cost\|wall` | Partitionszonen (Standard: `zone_mode` des Intents, sonst `off`) |
+| `--yield analog_first\|faster\|slower\|off` | wer ausweicht, wo die Zonen einen Konflikt lassen (Standard: `yield_by_speed` des Intents, sonst `analog_first`) |
 | `--refill`, `--no-refill` | Zonen der Kopie mit `kicad-cli` neu füllen (Standard: an, wenn es gefunden wird) |
 | `--verify-drc` | DRC von Eingabe und Kopie vergleichen |
 | `--lint` | vor und nach dem Routing prüfen |

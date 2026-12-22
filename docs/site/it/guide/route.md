@@ -1,5 +1,5 @@
 ---
-translates: b71be740c795
+translates: 4296d1bd284b
 ---
 
 # Routing di una copia
@@ -103,6 +103,37 @@ costruita alcuna zona (per esempio `PART-AD` è disattivata, o ogni net attraver
 risultato dice perché. Gli attraversamenti di un confine di partizione
 non ricevono ancora né muro né prezzo: nessuna regola li segnala.
 
+### Chi cede il passo
+
+Dove le zone lasciano ancora due net a volere le stesse celle, `--yield` (o il parametro di routing `yield_by_speed`)
+dice quale cede, secondo il rango di velocità di ogni net (quiet, slow, medium, fast):
+
+- `analog_first` (predefinito): i net quieti non cedono mai. Sono i net analogici, di riferimento, hi-Z, di guardia,
+  di massa e di alimentazione, i net tra un quarzo e il suo integrato, e ogni net che il piano segna come analogico
+  (una catena di sensore, una coppia simmetrica, un pin analogico o di riferimento di un convertitore, una classe di
+  net analog o sensitive), qualunque sia la loro velocità. I net digitali cedono, il più lento per primo, così un net
+  veloce viene piegato il meno possibile.
+- `faster`: cede per primo il net veloce; i net quieti mai.
+- `slower`: cede per primo il net quieto; i net veloci mai.
+- `off`: nessuno ha la precedenza.
+
+Un net che non cede mai non viene mai scelto per cedere i suoi muri a un altro net. Se non ha alcun giro
+alternativo, la ricerca allentata o il nuovo instradamento senza zone lo fanno comunque passare attraverso i suoi
+muri, e le note dell'instradamento lo dicono. Altrove ha la precedenza,
+senza che gli sia promesso il percorso più corto: una cella condivisa gli costa meno che agli altri, un giro di
+rip-up lo instrada prima dei net falliti che possono cedere, e se resta aperto la ricerca lo prende per primo.
+Quando l'altro net non ha un giro alternativo, può comunque spostarsi. I net vengono fissati nell'ordine del piano;
+il parametro di routing `yield_commit_order: quiet_first` fissa per primi, nel loro gruppo, i net che non cedono
+mai.
+
+Con `--zones wall`, quando le celle sovrautilizzate smettono di diminuire, un net murato che può cedere e il cui
+percorso ha occupato celle sovrautilizzate sul suo muro o accanto per più di tre iterazioni di fila viene
+instradato attraverso i suoi muri (il primo nell'ordine; a parità, il più tardo
+nel piano). Un net murato rimasto con una connessione aperta viene instradato ancora una volta senza le sue zone. Il
+risultato elenca tali connessioni sotto `partition_zones.relaxed` con la causa `yield` o `unzoned`, e
+`partition_zones.per_net` le conta per net con il rango del net, il suo fattore e il motivo di quel rango;
+`params.costs` contiene il fattore di ogni rango. L'ordine agisce solo quando viene costruita una zona.
+
 ## Zone e `kicad-cli`
 
 Il router pianifica le zone di pour ma non le riempie. Quando trova `kicad-cli`, le zone della copia vengono riempite di nuovo (su una
@@ -139,6 +170,7 @@ Il file dei risultati elenca anche, sotto `needs_sim`, i tratti accoppiati che `
 | `--layers LAYER[,...]` | strati delle piste (predefinito: quelli delle voci di routing, altrimenti tutti) |
 | `--include-proposed` | usa anche le voci di routing proposte |
 | `--zones off\|cost\|wall` | zone di partizione (predefinito: lo `zone_mode` dell'intent, altrimenti `off`) |
+| `--yield analog_first\|faster\|slower\|off` | chi cede dove le zone lasciano un conflitto (predefinito: lo `yield_by_speed` dell'intent, altrimenti `analog_first`) |
 | `--refill`, `--no-refill` | riempi di nuovo le zone della copia con `kicad-cli` (predefinito: attivo quando viene trovato) |
 | `--verify-drc` | confronta il DRC di input e copia |
 | `--lint` | analizza prima e dopo il routing |

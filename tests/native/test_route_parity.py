@@ -12,6 +12,7 @@ pytest.importorskip("copperlint_native")
 
 from hypothesis import given, settings  # noqa: E402
 from hypothesis import strategies as st  # noqa: E402
+from lns_helpers import nets_at  # noqa: E402
 
 from copperlint import _native  # noqa: E402
 from copperlint.solver.route import maze  # noqa: E402
@@ -22,6 +23,10 @@ from copperlint.solver.route.obstacles import BLOCKED, RuleClass, stencils  # no
 pytestmark = pytest.mark.native
 
 PITCH = 205_000
+
+
+def _ints(stream: bytes | bytearray) -> list[int]:
+    return np.frombuffer(stream, dtype=np.int64).tolist()  # pyright: ignore[reportUnknownMemberType]
 
 
 @st.composite
@@ -143,7 +148,7 @@ def test_v2_with_full_shares_is_v1(args: tuple[Any, ...]) -> None:
     assert two is not None
     budget = int(args[-1][10])
     if budget == 0 or np.frombuffer(two, dtype=np.int64)[6] < budget:  # word 6: negotiate units
-        assert two[8 * 24 :] == one[8 * 5 :]  # 24 header words
+        assert two[8 * nets_at(_ints(two)) :] == one[8 * 5 :]  # the header words
     unlimited = args[-1].copy()
     unlimited[10] = 0
     call_one = (*args[:-1], unlimited)
@@ -151,7 +156,7 @@ def test_v2_with_full_shares_is_v1(args: tuple[Any, ...]) -> None:
     call_u = (*args[:-1], np.array([*unlimited, *V2_DEFAULTS], dtype=np.int64), np.zeros(0, dtype=np.int64))
     two_u = route_grid2_py(*call_u)  # pyright: ignore[reportCallIssue]
     assert one_u is not None and two_u is not None
-    assert two_u[8 * 24 :] == one_u[8 * 5 :]
+    assert two_u[8 * nets_at(_ints(two_u)) :] == one_u[8 * 5 :]
     assert _native.NATIVE.route_grid(*args) == one
 
 
@@ -231,6 +236,7 @@ def warm_and_force(first: bytes | bytearray, zones: list[int] | None = None) -> 
     body: list[int] = []
     at = 6 + w[5] + 1 + w[6 + w[5]]  # past the unit block and the key block
     at += 1 + w[at]  # past the term-state block
+    at += 1 + w[at]  # past the yield block
     for net in range(w[4]):
         n_conn = w[at + 1]
         body += [net, n_conn]
@@ -319,3 +325,265 @@ def test_v2_zones_with_warm_and_force_native_equals_python(args: tuple[Any, ...]
         assert _native.NATIVE.route_grid2(*warm) is None
         return
     assert _native.NATIVE.route_grid2(*warm) == want
+
+
+@st.composite
+def yield_aux(draw: st.DrawFn, n_nets: int) -> list[int]:
+    """A random ``NET_YIELD`` section: per net a factor of the kernel's range or none (1000)."""
+    body: list[int] = []
+    for net in range(n_nets):
+        factor = draw(st.sampled_from([1000, 1000, 250, 500, 999, 1500, 2000, 4000]))
+        if factor != 1000:
+            body += [net, factor]
+    return [5, len(body), *body]
+
+
+@st.composite
+def kernel_input_yield(draw: st.DrawFn) -> tuple[tuple[Any, ...], list[int]]:
+    """A zones input with a ``NET_YIELD`` section (also returned), sometimes with iterations enough to
+    stall."""
+    args = draw(kernel_input_zones())
+    params = args[-2].copy()
+    params[8] = draw(st.sampled_from([int(params[8]), 12, 30]))
+    section = draw(yield_aux(args[12].shape[0]))
+    return (*args[:-2], params, np.array([*args[-1].tolist(), *section], dtype=np.int64)), section
+
+
+def gave_way(stream: bytes | bytearray) -> list[int]:
+    """The yield block of a format 2 stream: the nets that gave way."""
+    w = np.frombuffer(stream, dtype=np.int64).tolist()  # pyright: ignore[reportUnknownMemberType]
+    at = 6 + w[5] + 7
+    at += 1 + w[at]
+    return w[at + 1 : at + 1 + w[at]]
+
+
+@settings(deadline=None, max_examples=200, derandomize=True)
+@given(kernel_input_yield())
+def test_v2_yield_native_equals_python(case: tuple[tuple[Any, ...], list[int]]) -> None:
+    """Per-net present prices, the stall rule (a net gives way or negotiation stops), the LNS blame order
+    and the yield block: byte-equal, LNS off and on, cost and wall mode."""
+    args, section = case
+    want = route_grid2_py(*args)
+    assert want is not None
+    assert _native.NATIVE.route_grid2(*args) == want
+    gave = gave_way(want)
+    assert gave == sorted(set(gave))
+    factor = dict(zip(section[2::2], section[3::2], strict=True))
+    assert all(factor.get(net, 1000) >= 1000 for net in gave), "a factor below 1000 never gives way"
+
+
+@settings(deadline=None, max_examples=100, derandomize=True)
+@given(kernel_input_yield())
+def test_v2_yield_with_warm_and_force_native_equals_python(case: tuple[tuple[Any, ...], list[int]]) -> None:
+    """A warm start (no negotiation, so nobody gives way) with zones and yields: byte-equal."""
+    args, _ = case
+    first = route_grid2_py(*args)
+    assert first is not None
+    warm: tuple[Any, ...] = (*args[:-1], np.array(warm_and_force(first, args[-1].tolist()), dtype=np.int64))
+    want = route_grid2_py(*warm)  # type: ignore[arg-type]
+    if want is None:
+        assert _native.NATIVE.route_grid2(*warm) is None
+        return
+    assert _native.NATIVE.route_grid2(*warm) == want
+    assert gave_way(want) == []
+
+
+def walled_tree_case(seed: int, yields: bool) -> tuple[Any, ...]:
+    """1-3 nets of 2-4 pins on a 7 x 5 grid of 1-3 layers (blocked cells per layer, blocked via sites, a pin
+    on one or two layers, sometimes a via halo), one walled zone on some layers: the stage-1 flood of a net
+    often starts from a tree that holds a walled state. With ``yields`` a random ``NET_YIELD`` section."""
+    import random
+
+    from copperlint.solver.route.grid import DIRS
+
+    rng = random.Random(seed)
+    nx, ny = 7, 5
+    n = nx * ny
+    nl = rng.randint(1, 3)
+    sizes = [rng.randint(2, 4) for _ in range(rng.randint(1, 3))]
+    cells = rng.sample(range(n), sum(sizes))
+    density = rng.choice([0.1, 0.25, 0.4])
+    blk = [BLOCKED if rng.random() < density and c % n not in cells else 0 for c in range(nl * n)]
+    via_p = rng.choice([0.0, 0.3, 0.7])
+    via = [BLOCKED if rng.random() < via_p else 0 for _ in range(n)]
+    off: list[int] = []
+    idx = np.zeros((4, 1, 1, 9, 2), dtype=np.int64)
+    for d, (dx, dy) in enumerate(DIRS):
+        idx[0, 0, 0, d] = (len(off) // 2, 2)
+        off += [0, 0, dx, dy]
+    if rng.random() < 0.5:
+        halo = [v for dx in (-1, 0, 1) for dy in (-1, 0, 1) for v in (dx, dy)]
+        idx[3, 0, 0, 8] = (len(off) // 2, 9)
+        off += halo
+    rows: list[tuple[int, int, int]] = []
+    pin_ptr, net_ptr = [0], [0]
+    at = 0
+    for size in sizes:
+        for c in cells[at : at + size]:
+            for layer in sorted(rng.sample(range(nl), rng.randint(1, min(2, nl)))):
+                rows.append((layer, c, 0))
+            pin_ptr.append(len(rows))
+        at += size
+        net_ptr.append(net_ptr[-1] + size)
+    n_nets = len(sizes)
+    density = rng.choice([0.2, 0.4, 0.6])
+    inside = [c for c in range(n) if rng.random() < density]
+    runs: list[int] = []
+    for c in inside:
+        if runs and runs[-2] + runs[-1] == c:
+            runs[-1] += 1
+        else:
+            runs += [c, 1]
+    body = [1, 2, 8000, PITCH, rng.randint(1, (1 << nl) - 1), len(runs) // 2, *runs, 0, 0]
+    body += [65536, 0, 0, 1_000_000, 0, 0]
+    for _ in range(n_nets):
+        body += [rng.choice([1, 1, 0]), 0, 0, 0, 0]
+    aux = [4, len(body), *body]
+    if yields:
+        ys = [v for net in range(n_nets) for v in (net, rng.choice([250, 500, 1500, 2000, 4000]))]
+        aux += [5, len(ys), *ys]
+    params = [1000, 1414, 200, 1000, 8000, 500, 1500, 200, rng.choice([6, 30]), 2_000_000, 0, 0]
+    params += [1_000_000, 1_000_000, 0, 0, 2, 600, 500, 800, 0, 0, 4, 64, 65536, 15, 10_000, 0, 0, 0, 0, 0]
+    return (
+        nx,
+        ny,
+        nl,
+        1,
+        np.array(blk, dtype=np.uint32).reshape(1, nl, ny, nx),
+        np.array(via, dtype=np.uint32).reshape(1, ny, nx),
+        np.array([1000] * nl, dtype=np.int64),
+        np.array(off, dtype=np.int32).reshape(-1, 2),
+        idx,
+        np.array(rows, dtype=np.int64).reshape(-1, 3),
+        np.array(pin_ptr, dtype=np.int64),
+        np.array(net_ptr, dtype=np.int64),
+        np.array([(0, i + 1, 0, 0) for i in range(n_nets)], dtype=np.int64).reshape(-1, 4),
+        np.arange(n_nets, dtype=np.int64),
+        np.zeros((2, 1, nl + 1, ny, nx), dtype=np.uint16),
+        np.array(params, dtype=np.int64),
+        np.array(aux, dtype=np.int64),
+    )
+
+
+@settings(deadline=None, max_examples=200, derandomize=True)
+@given(st.integers(0, 2**32 - 1), st.booleans())
+def test_v2_walled_trees_native_equals_python(seed: int, yields: bool) -> None:
+    """Several nets of several pins on several layers in one walled zone, with and without yields: the
+    stage-1 flood from a tree with walled states, the relaxed retry and the stall rule are byte-equal."""
+    args = walled_tree_case(seed, yields)
+    want = route_grid2_py(*args)
+    assert want is not None
+    assert _native.NATIVE.route_grid2(*args) == want
+
+
+def contested_case(seed: int) -> tuple[tuple[Any, ...], list[int] | None, list[int]]:
+    """2-4 two-pin nets from the left to the right edge of a 9..13 x 4..7 grid of 1-2 layers and 1-2 rule
+    classes, a zone over every row but one or two (between the outer columns), most nets walled from it, so
+    the walled nets contest the free rows; sometimes blocked cells and via sites, a via halo, a permuted
+    order, random yield factors, 6 / 12 / 30 iterations, a bounded budget, LNS on. Returns the call, the
+    factors (None without a yield section) and the wall bits."""
+    import random
+
+    from copperlint.solver.route.grid import DIRS
+
+    rng = random.Random(seed)
+    nx, ny = rng.randint(9, 13), rng.randint(4, 7)
+    n = nx * ny
+    nl = rng.randint(1, 2)
+    nk = rng.choice([1, 1, 2])
+    m = rng.randint(2, min(4, ny))
+    off: list[int] = []
+    idx = np.zeros((4, nk, nk, 9, 2), dtype=np.int64)
+    halo = rng.random() < 0.3
+    for a in range(nk):
+        for b in range(nk):
+            for d, (dx, dy) in enumerate(DIRS):
+                idx[0, a, b, d] = (len(off) // 2, 2)
+                off += [0, 0, dx, dy]
+            if halo:
+                idx[3, a, b, 8] = (len(off) // 2, 9)
+                off += [v for dx in (-1, 0, 1) for dy in (-1, 0, 1) for v in (dx, dy)]
+    left, right = rng.sample(range(ny), m), rng.sample(range(ny), m)
+    rows: list[tuple[int, int, int]] = []
+    pin_ptr, net_ptr = [0], [0]
+    pins: set[int] = set()
+    for k in range(m):
+        for c in (left[k] * nx, right[k] * nx + nx - 1):
+            pins.add(c)
+            for layer in sorted(rng.sample(range(nl), rng.randint(1, nl))):
+                rows.append((layer, c, 0))
+            pin_ptr.append(len(rows))
+        net_ptr.append(net_ptr[-1] + 2)
+    dens = rng.choice([0.0, 0.0, 0.05])
+    blk = np.zeros((nk, nl, ny, nx), dtype=np.uint32)
+    for layer in range(nl):
+        for c in range(n):
+            if c not in pins and rng.random() < dens:
+                blk[:, layer, c // nx, c % nx] = BLOCKED
+    via = np.zeros((nk, ny, nx), dtype=np.uint32)
+    for c in range(n):
+        if rng.random() < rng.choice([0.0, 0.3]):
+            via[:, c // nx, c % nx] = BLOCKED
+    free = set(rng.sample(range(ny), rng.randint(1, 2)))
+    runs: list[int] = []
+    for y in range(ny):
+        if y not in free:
+            runs += [y * nx + 1, nx - 2]
+    lmask = (1 << nl) - 1 if rng.random() < 0.7 else rng.randint(1, (1 << nl) - 1)
+    body = [1, 2, rng.choice([8000, 500]), PITCH, lmask, len(runs) // 2, *runs, 0, 0]
+    body += [65536, 0, 0, 1_000_000, 0, 0]
+    walls = [1 if rng.random() < 0.8 else 0 for _ in range(m)]
+    for k in range(m):
+        body += [walls[k], 0, 0, 0, 0]
+    aux = [4, len(body), *body]
+    ys = [rng.choice([250, 500, 999, 1000, 1500, 2000, 2000, 4000]) for _ in range(m)]
+    with_y = rng.random() < 0.9
+    if with_y:
+        yb = [v for k in range(m) if ys[k] != 1000 for v in (k, ys[k])]
+        aux += [5, len(yb), *yb]
+    its = rng.choice([6, 12, 30])
+    window = maze.pack_window(rng.choice([0, 2]), rng.choice([0, 1, 3]))
+    params = [1000, 1414, 200, 1000, 8000, 500, 1500, 200, its, 2_000_000, rng.choice([0, 0, 0, 3000, 30000])]
+    params += [0, rng.choice([1_000_000, 300]), rng.choice([1_000_000, 600]), 0, window]
+    params += [2, 600, 500, 800, rng.choice([0, 0, 1]), rng.randint(-5, 5), 4, 8, 65536, 15, 40, 0, 0]
+    params += [rng.choice([0, 1000]), 0, 0]
+    order = list(range(m))
+    rng.shuffle(order)
+    meta = [(rng.randrange(nk), k + 1, 0, 0) for k in range(m)]
+    args = (
+        nx,
+        ny,
+        nl,
+        nk,
+        blk,
+        via,
+        np.array([1000] * nl, dtype=np.int64),
+        np.array(off, dtype=np.int32).reshape(-1, 2),
+        idx,
+        np.array(rows, dtype=np.int64).reshape(-1, 3),
+        np.array(pin_ptr, dtype=np.int64),
+        np.array(net_ptr, dtype=np.int64),
+        np.array(meta, dtype=np.int64).reshape(-1, 4),
+        np.array(order, dtype=np.int64),
+        np.zeros((2, nk, nl + 1, ny, nx), dtype=np.uint16),
+        np.array(params, dtype=np.int64),
+        np.array(aux, dtype=np.int64),
+    )
+    return args, ys if with_y else None, walls
+
+
+@settings(deadline=None, max_examples=300, derandomize=True)
+@given(st.integers(0, 2**32 - 1))
+def test_v2_contested_rows_native_equals_python(seed: int) -> None:
+    """Walled nets contesting the rows a zone leaves free (the stop rule's cases: nets giving way, several in
+    one call, ties, early stops, bounded budgets, LNS after a give-way): byte-equal, and only a walled net
+    whose factor is at least 1000 gives way."""
+    args, ys, walls = contested_case(seed)
+    want = route_grid2_py(*args)
+    got = _native.NATIVE.route_grid2(*args)
+    assert (want is None) == (got is None)
+    if want is None:
+        return
+    assert got == want
+    gave = gave_way(want)
+    assert all(ys is not None and ys[g] >= 1000 and walls[g] for g in gave)

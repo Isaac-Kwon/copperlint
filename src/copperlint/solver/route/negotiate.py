@@ -7,12 +7,32 @@
 * per connection ``[to_pin, status, n, (layer, cell) * n, nearest_layer, nearest_cell]``.
 
 ``route_grid2_py`` takes 32 parameter words and the ``aux`` sections (WARM: the routes of an earlier round,
-FORCE: nets the exact check refused, ZONES: where each net may not go; see ``_parse_aux``) and returns format
-2: the header ``[2, iterations_run, expansions_used, overused_final, N, B, units_negotiate, units_legal,
-units_ripup, lns_steps, lns_accepts, lns_lateral, lns_refused, lns_end, best_step, zone_relaxed, 6, open,
-hard_count, hard_magnitude, soft, shape, tie, L, (term, net, mult_q16) * (L / 3)]`` (the length words let
-later tasks append fields; ``B`` is ``UNIT_WORDS``, the same for every call of a kernel version, and grows
-only by words every call writes; no term is built yet, so ``L`` is 0), then the per-net part above unchanged.
+FORCE: nets the exact check refused, ZONES: where each net may not go, NET_YIELD: who gives way; see
+``_parse_aux``) and returns format 2: the header ``[2, iterations_run, expansions_used, overused_final, N, B,
+units_negotiate, units_legal, units_ripup, lns_steps, lns_accepts, lns_lateral, lns_refused, lns_end,
+best_step, zone_relaxed, 6, open, hard_count, hard_magnitude, soft, shape, tie, L, (term, net, mult_q16) *
+(L / 3), Y, net * Y]`` (the length words let later tasks append fields; ``B`` is ``UNIT_WORDS``, the same
+for every call of a kernel version, and grows only by words every call writes; no term is built yet, so
+``L`` is 0; the yield block lists the nets that gave way in negotiation, ascending, and every call writes
+its length word ``Y``), then the per-net part above unchanged.
+
+With NET_YIELD (per net a factor in thousandths, 1000 when the section leaves it out; ``top`` the largest
+factor of the call) a net's searches pay ``pres * factor // top`` for crowded cells (F15: the nets of the top
+factor pay ``pres`` as without the section, the others less), and a net whose factor is below
+``YIELD_KEEPS`` never gives way:
+
+* negotiation under walls has a stop rule. Each walled net that may give way and has not counts the
+  iterations in a row whose overuse its route holds on or next to (4-neighbour, same layer; every track layer
+  for a via cell) a cell walled for it; any other iteration sets the count to 0. After ``YIELD_STALL``
+  iterations without a smaller overused count, of the nets whose count is above ``YIELD_STALL`` the one with
+  the largest factor gives way (on a tie the last in the order: the plan puts critical tiers and short nets
+  first), its walls becoming prices for the rest of the call, and the stall count starts again. With no such
+  net: when every
+  overused cell lies on the centre line of a walled net that never gives way and no net that gave way
+  holds one, negotiation stops (the legal pass settles the rest); otherwise it runs on;
+* the rip-up rounds route the nets that never give way before the failed nets that may;
+* the large-neighbourhood search serves the open net with the smaller factor first (plan order among equal
+  factors), and among nets with equal shared cells rips the one with the larger factor first.
 
 With ZONES a net is kept off the cells walled for it and pays F12 on the cells priced for it (``maze``); a
 connection that cannot reach its target with the walls closed (``maze.Reach``), finds no path, or ends on the
@@ -43,6 +63,7 @@ stamped in order.
 
 from __future__ import annotations
 
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -87,6 +108,8 @@ class _Outcome:
     lns: LnsStats
     zone_relaxed: int = 0
     """Routed connections that enter a cell walled for their net; 0 when the call has no zones."""
+    yielded: tuple[int, ...] = ()
+    """Nets that gave way in negotiation (their walls were prices from then on), ascending."""
 
 
 def _v2_ok(p: list[int]) -> bool:
@@ -168,7 +191,16 @@ def route_grid2_py(
 _TAG_WARM: Final = 1
 _TAG_FORCE: Final = 2
 _TAG_ZONES: Final = 4
+_TAG_YIELD: Final = 5
+YIELD_MIN: Final = 250
+YIELD_MAX: Final = 4000
+"""Bounds of a net's yield factor in thousandths (aux tag 5)."""
+YIELD_KEEPS: Final = 1000
+"""A net whose factor is below this is last in the yield order: it never gives its wall away."""
+YIELD_STALL: Final = 3
+"""Heuristic: negotiation iterations without a smaller overused set before a walled net on it gives way."""
 _MAX_ZONES: Final = 16
+_NEIGHBOURS: Final = ((1, 0), (-1, 0), (0, 1), (0, -1))
 _MAX_FACTOR: Final = 1 << 24
 PAIR_CAP: Final = 1 << 48
 """Largest cost of one (net, zone) pair in the key."""
@@ -283,19 +315,35 @@ def _bits(m: int) -> list[int]:
     return [zi for zi in range(_MAX_ZONES) if m >> zi & 1]
 
 
+def _parse_yields(body: list[int], n_nets: int) -> list[int] | None:
+    """``[(net, yield_permille) ...]``, nets strictly ascending, factors in ``YIELD_MIN..YIELD_MAX`` and not
+    1000 (a net left out has 1000). None: malformed."""
+    if len(body) % 2:
+        return None
+    out = [1000] * n_nets
+    last = -1
+    for net, v in zip(body[::2], body[1::2], strict=True):
+        if net <= last or net >= n_nets or not YIELD_MIN <= v <= YIELD_MAX or v == 1000:
+            return None
+        out[net] = v
+        last = net
+    return out
+
+
 def _parse_aux(
     aux: Ints, nx: int, n: int, nl: int, net_ptr: list[int], net_meta: list[list[int]]
-) -> tuple[_Warm | None, list[int], _Zones | None] | None:
+) -> tuple[_Warm | None, list[int], _Zones | None, list[int] | None] | None:
     """The sections ``[tag, len, payload]`` of ``aux`` (tags strictly ascending, none unknown).
 
     WARM: per net ``[net, n_conn, per conn: pin, status, n, (layer, cell) * n]``, the routes of an earlier
     round (every step a unit move on one layer or a via on one cell). FORCE: ascending net indices. ZONES:
-    see ``_parse_zones``. None: malformed."""
+    see ``_parse_zones``. NET_YIELD: see ``_parse_yields``. None: malformed."""
     data: list[int] = aux.tolist()
     n_nets = len(net_meta)
     warm: _Warm | None = None
     force: list[int] = []
     zones: _Zones | None = None
+    yields: list[int] | None = None
     at, last = 0, 0
     while at < len(data):
         if at + 2 > len(data):
@@ -356,10 +404,14 @@ def _parse_aux(
             zones = _parse_zones(body, n, nl, n_nets)
             if zones is None:
                 return None
+        elif tag == _TAG_YIELD:
+            yields = _parse_yields(body, n_nets)
+            if yields is None:
+                return None
         else:
             return None
         at = end
-    return warm, force, zones
+    return warm, force, zones, yields
 
 
 def _encode(o: _Outcome, v2: bool) -> bytearray:
@@ -383,6 +435,8 @@ def _encode(o: _Outcome, v2: bool) -> bytearray:
             6,
             *o.key,
             0,  # the term-state block: no term is built yet
+            len(o.yielded),  # the yield block: the nets that gave way
+            *o.yielded,
         ]
     else:
         out = [1, o.iterations_run, o.used_total, o.overused, n_nets]
@@ -456,7 +510,7 @@ def _route(
     parsed = _parse_aux(aux, nx, n, nl, net_ptr.tolist(), net_meta.tolist())
     if parsed is None:
         return None
-    warm, force, zones = parsed
+    warm, force, zones, yields = parsed
 
     orth, diag, bend45, bend90, via, pres0, growth, hist_add = (int(v) for v in params[:8])
     iterations, exp_search, exp_total, mode, hist_cap, pres_cap, drop_limit = (int(v) for v in params[8:15])
@@ -523,7 +577,20 @@ def _route(
         budget.give_back(stage)
         stage = budget.split(permille)
 
+    lifted: set[int] = set()
+    """Nets that gave way in negotiation: their walls are prices for the rest of the call."""
+    top = max(yields, default=1000) if yields is not None else 1000
+
     def route_net(net: int, legal: bool) -> list[_Conn]:
+        pres = space.pres
+        if yields is not None:
+            space.pres = pres * yields[net] // top  # F15: the net's own present-cost factor
+        try:
+            return _route_net(net, legal)
+        finally:
+            space.pres = pres
+
+    def _route_net(net: int, legal: bool) -> list[_Conn]:
         nonlocal used_total
         k, owner, pour = meta[net][0], meta[net][1], meta[net][2]
         pins = range(nptr[net], nptr[net + 1])
@@ -534,6 +601,8 @@ def _route(
         if not pour and len(pins):
             tree = pin_access(pins[0])
         zq = queries[net]
+        if zq is not None and net in lifted:
+            zq = zq.relaxed()
         # a trace net with walls: one flood under them tells each connection whether a target is reachable
         flood = Reach(space, k, owner, legal, zq) if zq is not None and zq.has_walls() and not pour else None
         for p in pins if pour else pins[1:]:
@@ -602,6 +671,65 @@ def _route(
 
     results: list[list[_Conn]] = [[] for _ in range(n_nets)]
     prints: list[tuple[Ints, Ints] | None] = [None] * n_nets
+
+    def touches(net: int, c: int) -> bool:
+        """The cell ``c`` (layer * n + cell, the via plane for a via) or a 4-neighbour on its layer (every
+        track layer for a via) is walled for ``net``."""
+        zq = queries[net]
+        assert zq is not None
+        layer, cell = divmod(c, n)
+        y0, x0 = divmod(cell, nx)
+        near = [cell] + [
+            (y0 + dy) * nx + x0 + dx for dx, dy in _NEIGHBOURS if 0 <= x0 + dx < nx and 0 <= y0 + dy < ny
+        ]
+        return any(
+            zq.walled(li, c2, li * n + c2) for li in (range(nl) if layer == nl else (layer,)) for c2 in near
+        )
+
+    # per net, the iterations in a row whose overuse its route holds on or next to its wall (walled nets that
+    # may give way and have not; 0 for every other net)
+    near_wall = [0] * n_nets
+
+    def count_near_wall(over: set[int], y: list[int]) -> None:
+        assert zones is not None
+        for net in range(n_nets):
+            nzs = zones.nets[net]
+            mine = prints[net]
+            if not nzs.wall_in | nzs.wall_gate or mine is None or net in lifted or y[net] < YIELD_KEEPS:
+                near_wall[net] = 0
+                continue
+            held = (c for c in (int(v) % per_class for v in mine[0]) if c in over)
+            near_wall[net] = near_wall[net] + 1 if any(touches(net, c) for c in held) else 0
+
+    def give_way(over: set[int], y: list[int]) -> bool | None:
+        """See the module docstring (the stop rule): True, a net gave way; False, negotiation stops; None,
+        it runs on."""
+        if zones is None:
+            return None
+        moving = False
+        covered: set[int] = set()
+        pick = -1
+        for net in ordered:
+            nzs = zones.nets[net]
+            mine = prints[net]
+            if not nzs.wall_in | nzs.wall_gate or mine is None:
+                continue
+            held = [c for c in (int(v) % per_class for v in mine[0]) if c in over]
+            if not held:
+                continue
+            if net in lifted:
+                moving = True
+                continue
+            if y[net] < YIELD_KEEPS:
+                covered.update(held)
+                continue
+            if (pick < 0 or y[net] >= y[pick]) and near_wall[net] > YIELD_STALL:
+                pick = net
+        if pick >= 0:
+            lifted.add(pick)
+            return True
+        return False if not moving and len(covered) == len(over) else None
+
     iterations_run = 0
     overused = 0
     if warm is not None:
@@ -616,6 +744,8 @@ def _route(
             kept[mine[1]] += 1
         space.occ = memoryview(kept)
     elif mode == 0:
+        # with NET_YIELD: the smallest overused count so far and the iterations since it
+        least, stall = -1, 0
         for it in range(1, iterations + 1):
             iterations_run = it
             stopped = False
@@ -655,6 +785,18 @@ def _route(
                 break
             if not over:
                 break
+            if yields is not None and zones is not None:
+                if least < 0 or overused < least:
+                    least, stall = overused, 0
+                else:
+                    stall += 1
+                count_near_wall(over, yields)
+                if stall >= YIELD_STALL:
+                    gave = give_way(over, yields)
+                    if gave is True:
+                        least, stall = overused, 0
+                    elif gave is False:
+                        break
             for c in over:
                 hist[c] = min(hist[c] + hist_add, hist_cap)
             space.pres = min(space.pres * growth // 1000, pres_cap)
@@ -713,6 +855,7 @@ def _route(
             route_net,
             footprint,
             net_key,
+            yields,
         )
     elif mode == 0:
         for _round in range(rounds):
@@ -724,7 +867,7 @@ def _route(
                 for s in cells:
                     hist[s] = min(hist[s] + hist_add, hist_cap)
             failed_set = set(failed)
-            order_now = failed + [net for net in order_now if net not in failed_set]
+            order_now = ripup_order(order_now, failed_set, yields)
             legal_pass(order_now, failed_set)
             open_count = sum(found.status != ROUTED for net in range(n_nets) for _pin, found in results[net])
             if open_count >= best[0]:
@@ -751,6 +894,15 @@ def _route(
         n,
         lns,
         relaxed,
+        tuple(sorted(lifted)),
+    )
+
+
+def ripup_order(order: Sequence[int], failed: Collection[int], yields: Sequence[int] | None) -> list[int]:
+    """The order of a rip-up round: the failed nets first, the rest after them, each in the old order; with
+    yield factors the nets that never give way (below ``YIELD_KEEPS``) come before every net that may."""
+    return sorted(
+        order, key=lambda net: (yields is not None and yields[net] >= YIELD_KEEPS, net not in failed)
     )
 
 

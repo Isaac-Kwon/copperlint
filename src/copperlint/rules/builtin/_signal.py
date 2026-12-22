@@ -17,8 +17,9 @@ Reading rules (one place, so lint, the router and the planner agree):
   guessed, so a victim without it is unknown, and an unknown victim is treated as intolerant
   (:func:`intolerant`).
 
-The speed rank (:func:`speed_rank`) is the order in which the router lets nets yield and the lint scopes read
-speed: 3 fast, 2 medium, 1 slow, 0 quiet. The step sizes and the per-category defaults below are HEURISTIC
+The speed rank (:func:`speed_rank`) is the order in which the lint scopes read speed: 3 fast, 2 medium,
+1 slow, 0 quiet. The router's yield order reads :func:`yield_ranked`, the speed rank with the nets that never
+give way (whatever their speed) at 0. The step sizes and the per-category defaults below are HEURISTIC
 (from memory, unverified, open question) and stay so until a person approves other values.
 """
 
@@ -35,14 +36,23 @@ from copperlint.rules.base import RuleContext
 from copperlint.rules.builtin._clock import read_clocks
 from copperlint.rules.builtin._intent import approved, as_map
 from copperlint.rules.builtin._mixed import (
+    ANALOG_KINDS,
+    DIGITAL_KINDS,
     expand_nets,
     net_domains,
     net_of,
     quiet,
     read_converters,
+    read_references,
 )
 from copperlint.rules.builtin._prox import as_list
-from copperlint.rules.builtin._return_common import SCOPE_KINDS, net_kinds, plane_nets, scope_nets
+from copperlint.rules.builtin._return_common import (
+    SCOPE_KINDS,
+    analog_nets,
+    net_kinds,
+    plane_nets,
+    scope_nets,
+)
 
 SECTION: Final = "net_signals"
 ROLES: Final = ("aggressor", "victim", "both")
@@ -309,13 +319,76 @@ def _ns_to_ps(rise_time_ns: float) -> int:
     return int((Decimal(str(rise_time_ns)) * 1000).to_integral_value())
 
 
+def _claims(
+    static: BoardStatic, intent: Mapping[str, Any], q: RuleContext, ground: frozenset[str]
+) -> tuple[dict[str, str], set[str]]:
+    """The intent's explicit analog claims (net -> the first entry that makes it: a net class of kind analog
+    or sensitive, a converter analog or reference pin, a reference output or load) and its explicit digital
+    claims (a net class of kind clock or high_speed, a converter digital or clock pin, a ``clocks`` source or
+    load); ground nets are neither. The partition inference of :func:`net_domains` is no claim here."""
+    analog: dict[str, str] = {}
+    digital: set[str] = set()
+    for k, e in enumerate(approved(intent, "net_classes")):
+        nets = expand_nets(static, e.get("nets"))
+        if e.get("kind") in ANALOG_KINDS:
+            for n in nets:
+                analog.setdefault(n, f"class:{e.get('id', f'net_classes{k}')}")
+        elif e.get("kind") in DIGITAL_KINDS:
+            digital.update(nets)
+    for c in read_converters(static, intent, q, "SIGNAL"):
+        for r in (*c.analog, *c.reference):
+            if (n := net_of(static, r)) is not None:
+                analog.setdefault(n, f"converter:{c.id}")
+        digital.update(n for r in (*c.digital, *c.clock) if (n := net_of(static, r)) is not None)
+    for rf in read_references(static, intent, q, "SIGNAL"):
+        for r in (rf.output, *rf.loads):
+            if r is not None and (n := net_of(static, r)) is not None:
+                analog.setdefault(n, f"reference:{rf.id}")
+    for clk in read_clocks(static, intent, q, "SIGNAL"):
+        digital.update(n for r in (*clk.sources, *clk.loads) if (n := net_of(static, r)) is not None)
+    return {n: v for n, v in analog.items() if n not in ground}, digital - ground
+
+
+def crystal_nets(static: BoardStatic, facts: Mapping[str, Any]) -> dict[str, str]:
+    """Net -> crystal reference of every net between a crystal and its IC, from the facts' ``crystals``: the
+    crystal's own pad nets that are not ground and reach another pad, and the nets of the clock pins it drives
+    (directly or through a series resistor). An active oscillator is an IC in the facts and is not listed."""
+    kinds = {str(as_map(n).get("name")): str(as_map(n).get("kind", "")) for n in as_list(facts.get("nets"))}
+    pads: dict[str, int] = {}
+    for fp in static.footprints:
+        for pad in fp.pads:
+            if pad.net is not None:
+                pads[pad.net] = pads.get(pad.net, 0) + 1
+    out: dict[str, str] = {}
+    for cr in as_list(facts.get("crystals")):
+        comp = as_map(as_map(cr).get("component"))
+        row = static.index.get(str(comp.get("id", "")))
+        if row is None:
+            continue
+        ref = static.footprints[row].ref
+        for pad in static.footprints[row].pads:
+            if pad.net is not None and kinds.get(pad.net) != "ground" and pads.get(pad.net, 0) >= 2:
+                out.setdefault(pad.net, ref)
+        for pin in as_list(as_map(cr).get("clock_pins")):
+            prow = static.index.get(str(as_map(pin).get("id", "")))
+            if prow is None:
+                continue
+            for pad in static.footprints[prow].pads:
+                if pad.number == str(as_map(pin).get("pad", "")) and pad.net is not None:
+                    out.setdefault(pad.net, ref)
+    return out
+
+
 def _ranked(
     static: BoardStatic,
     intent: Mapping[str, Any],
     ctx: RuleContext,
     recs: Mapping[str, SignalRec] | None,
+    *,
+    for_yield: bool = False,
 ) -> dict[str, tuple[int, str]]:
-    """``(rank, source)`` of every net: the one place the precedence of :func:`speed_rank` is written."""
+    """``(rank, source)`` of every net: the one place the precedence of :func:`speed_rank` (and, with
+    ``for_yield``, of :func:`yield_ranked`) is written."""
     q = quiet(ctx)
     if recs is None:
         recs = net_signals(static, intent, ctx)
@@ -359,17 +432,38 @@ def _ranked(
         guard.update(
             expand_nets(static, [*as_list(e.get("guarded")), *([e["guard"]] if e.get("guard") else [])])
         )
-    quiet_nets = set(dom.analog) | guard
+    # quiet beyond the mixed-signal reading: the slow-analog set RET-PATH skips (sensor chains, symmetric
+    # pairs, analog-role ground-domain nets), and a net the intent claims analog that the domains drop as a
+    # conflict with the partition inference only. A net of either kind that also has a digital claim or a
+    # speed of its own (a record edge, a clock, a class, profile, pair, converter or name row) keeps that
+    # speed in the lint and is quiet in the yield rank only.
+    claims, digital = _claims(static, intent, q, dom.ground)
+    speedy = set(digital) | set(stated) | set(fast) | set(medium) | named
+    speedy |= {n for n, r in recs.items() if r.edge_rise_ps is not None}
+    quiet_src: dict[str, str] = dict.fromkeys(sorted(set(dom.analog) | guard), "quiet")
+    both: dict[str, str] = {}
+    for n in sorted(analog_nets(static, intent, q)):
+        if n not in quiet_src:
+            (both if n in speedy else quiet_src).setdefault(n, "analog")
+    for n, why in sorted(claims.items()):
+        if n not in quiet_src:
+            (both if n in speedy else quiet_src).setdefault(n, f"conflict:{why}")
+    crystal = crystal_nets(static, ctx.facts) if for_yield else {}
     out: dict[str, tuple[int, str]] = {}
     for n in static.nets:
         name = n.name
         rec = recs.get(name)
+        aggressor = rec is not None and rec.role == "aggressor"
         if kinds.get(name, "signal") in ("ground", "power") or name in plane or name in dom.ground:
             out[name] = (0, "quiet")
+        elif name in crystal:
+            out[name] = (0, f"crystal:{crystal[name]}")
         elif rec is not None and rec.role == "victim":
             out[name] = (0, "quiet")
-        elif name in quiet_nets and not (rec is not None and rec.role == "aggressor"):
-            out[name] = (0, "quiet")
+        elif name in quiet_src and not aggressor:
+            out[name] = (0, quiet_src[name])
+        elif for_yield and name in both and not aggressor:
+            out[name] = (0, both[name])
         elif rec is not None and rec.edge_rise_ps is not None:
             out[name] = (rank_of_edge(rec.edge_rise_ps), "record:" + "+".join(rec.ids))
         elif name in stated:
@@ -380,11 +474,25 @@ def _ranked(
             out[name] = (2, medium[name])
         elif name in named:
             out[name] = (3, "name")
-        elif name in quiet_nets:
-            out[name] = (0, "quiet")
+        elif name in quiet_src:
+            out[name] = (0, quiet_src[name])
         else:
             out[name] = (1, "default")
     return out
+
+
+def yield_ranked(
+    static: BoardStatic,
+    intent: Mapping[str, Any],
+    ctx: RuleContext,
+    recs: Mapping[str, SignalRec] | None = None,
+) -> dict[str, tuple[int, str]]:
+    """``(rank, source)`` of every net for the router's yield order: :func:`speed_ranked`, except that the
+    nets that never give way, whatever their speed, rank 0: a net between a crystal and its IC
+    (``crystal:<ref>``, see :func:`crystal_nets`) and a net the intent marks analog (``analog`` or
+    ``conflict:<analog claim>``) that also has a digital claim or a speed of its own, unless an approved
+    record says ``role: aggressor``. The lint never reads this rank."""
+    return _ranked(static, intent, ctx, recs, for_yield=True)
 
 
 def speed_ranked(
@@ -405,7 +513,12 @@ def speed_rank(
 ) -> dict[str, int]:
     """Speed rank of every net on the board: 3 fast, 2 medium, 1 slow, 0 quiet (analog, reference, guard,
     ground and power nets, a net whose approved record says ``role: victim`` and an analog or guard net
-    unless its record says ``role: aggressor``; a ``both`` merge on such a net stays 0).
+    unless its record says ``role: aggressor``; a ``both`` merge on such a net stays 0). Analog here is the
+    mixed-signal reading (``net_domains``), the slow-analog set RET-PATH skips (``analog_nets``: also
+    sensor chains and symmetric pairs) and a net the intent claims analog (an analog or sensitive class, a
+    converter analog or reference pin, a reference output or load) that the mixed-signal reading drops as a
+    conflict with the partitions; of the last two only a net with no digital claim and no speed of its own
+    (record edge, clock, class, profile, pair, converter pin or name) ranks 0, the others keep that speed.
     Precedence, first match wins: the record's ``edge_rise_ps`` (<= 1000 ps fast, <= 10000 ps medium, else
     slow); the stated ``rise_time_ns`` of a ``clocks`` entry (same steps); explicit intent (3 for a
     high_speed / clock class, a fast interface profile, a differential pair, a clock with no rise time; 2 for
@@ -423,5 +536,7 @@ def speed_source(
 ) -> dict[str, str]:
     """Why each net has its :func:`speed_rank`, the same precedence: ``record:<id>``, ``clock:<id>``,
     ``class:<id>``, ``profile:<name>``, ``diff_pair:<id>``, ``converter:<id>``, ``name`` (a fast net name),
-    ``default`` (slow, no speed information) or ``quiet`` (rank 0)."""
+    ``default`` (slow, no speed information), ``quiet`` (rank 0), ``analog`` (rank 0: a sensor chain,
+    symmetric pair or analog ground-domain net) or ``conflict:<claim>`` (rank 0: an analog claim the
+    partitions contradict)."""
     return {n: src for n, (_, src) in _ranked(static, intent, ctx, recs).items()}

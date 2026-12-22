@@ -24,7 +24,7 @@ from copperlint.solver.route.budget import Stage
 from copperlint.solver.route.key import Key, gain, key_sum
 from copperlint.solver.route.maze import ROUTED, Found
 
-__all__ = ["END_NAMES", "Lns", "LnsStats", "run_lns"]
+__all__ = ["END_NAMES", "Lns", "LnsStats", "blame_order", "rip_order", "run_lns"]
 
 Ints = NDArray[np.int64]
 DEBUG_KEY_CHECK = False
@@ -57,6 +57,26 @@ class LnsStats:
     best_step: int = 0
 
 
+def blame_order(
+    order: Sequence[int], is_open: Callable[[int], bool], yields: Sequence[int] | None
+) -> list[int]:
+    """The open nets the search takes as its target in turn, in plan order; with yield factors the one with
+    the smaller factor first (stable: plan order among equal factors), so an open net that never gives way
+    is served before every net that may."""
+    blame = [net for net in order if is_open(net)]
+    if yields is not None:
+        blame.sort(key=lambda net: yields[net])
+    return blame
+
+
+def rip_order(
+    conflicts: Sequence[tuple[int, int, int]], yields: Sequence[int] | None
+) -> list[tuple[int, int, int]]:
+    """``(shared cells, plan position, net)`` of the nets in the target's way, in the order they are ripped:
+    the most shared cells first, then (with yield factors) the larger factor, then plan order."""
+    return sorted(conflicts, key=lambda c: (-c[0], -(yields[c[2]] if yields is not None else 0), c[1]))
+
+
 def run_lns(
     p: Lns,
     stage: Stage,
@@ -69,9 +89,11 @@ def run_lns(
     route_net: Callable[[int, bool], list[tuple[int, Found]]],
     footprint: Callable[[int, list[tuple[int, Found]]], tuple[Ints, Ints]],
     net_key: Callable[[int, list[tuple[int, Found]]], Key],
+    yields: Sequence[int] | None = None,
 ) -> LnsStats:
     """Runs the search; ``results`` ends as the best routes seen. ``occ`` holds the stamps of ``prints`` and
-    is kept so. ``net_key(net, conns)`` is the key of one net."""
+    is kept so. ``net_key(net, conns)`` is the key of one net. ``yields``: per net its yield factor (the
+    ``NET_YIELD`` section): see :func:`blame_order` and :func:`rip_order`."""
     stats = LnsStats()
     rng = Rng(p.seed)
     pos = {net: at for at, net in enumerate(order)}
@@ -108,7 +130,7 @@ def run_lns(
         if stage.exhausted():
             stats.end = 2
             break
-        blame = [net for net in order if is_open(net)]
+        blame = blame_order(order, is_open, yields)
         blame += [net for net in forced if net in tainted and not is_open(net)]
         if not blame:
             stats.end = 3
@@ -132,7 +154,7 @@ def run_lns(
                 shared = int(np.isin(stamp_of(net), used, assume_unique=True).sum())  # pyright: ignore[reportUnknownMemberType]
                 if shared:
                     conflicts.append((shared, pos[net], net))
-            conflicts.sort(key=lambda c: (-c[0], c[1]))
+            conflicts = rip_order(conflicts, yields)
         ripped = [target, *(c[2] for c in conflicts[: p.k - 1])]
         rest = [net for net in order if net not in ripped]
         if rest:

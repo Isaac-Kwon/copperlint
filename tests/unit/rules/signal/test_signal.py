@@ -233,3 +233,91 @@ def test_a_stated_clock_rise_time_beats_the_name_and_intent_beats_the_name() -> 
 def _spi_board() -> Any:
     parts = [PartSpec("U1", [PadSpec("1", (0, 0), "SPI_SCK"), PadSpec("2", (1, 0), "GND")], at=(0, 0))]
     return finish(BoardSpec(parts=parts))[0]
+
+
+# --------------------------------------------------------------------------- nets the intent marks analog
+
+DIG_U1 = entry(id="DIG", kind="digital", components=["U1"])
+"""U1 alone in a digital partition: every net that touches only U1 among the parts is digital by inference."""
+
+
+def _ranks(intent: dict[str, Any], *nets: str, facts: dict[str, Any] | None = None) -> list[tuple[Any, ...]]:
+    """Per net ``(speed rank, source, yield rank, yield source)``."""
+    static, _, _ = board()
+    ctx = RuleContext("SIGNAL", 0.0, {}, facts=facts or facts_of(static, kinds=KINDS))
+    speed = sg.speed_ranked(static, intent, ctx)
+    yld = sg.yield_ranked(static, intent, ctx)
+    return [(*speed[n], *yld[n]) for n in nets]
+
+
+def test_a_sensor_chain_net_is_quiet_without_an_analog_partition() -> None:
+    assert _ranks({}, "AIN", "GPIO2") == [(1, "default", 1, "default")] * 2
+    intent = {"sensor_chains": [entry(id="S", p="AIN", n="GPIO2")]}
+    assert _ranks(intent, "AIN", "GPIO2") == [(0, "analog", 0, "analog")] * 2
+
+
+def test_a_symmetric_pair_net_is_quiet_without_an_analog_partition() -> None:
+    intent = {"symmetric_pairs": [entry(id="P", nets=["AIN+GPIO2"])]}
+    assert _ranks(intent, "AIN", "GPIO2") == [(0, "analog", 0, "analog")] * 2
+
+
+def test_a_converter_analog_pin_in_a_digital_partition_is_quiet_with_its_claim_as_source() -> None:
+    adc = entry(id="ADC", part="U1", analog_pins=["U1.3"], digital_pins=["U1.4"])
+    assert _ranks({"data_converters": [adc]}, "AIN") == [(0, "quiet", 0, "quiet")]
+    intent = {"partitions": [DIG_U1], "data_converters": [adc]}
+    assert _ranks(intent, "AIN", "SPI_Q") == [
+        (0, "conflict:converter:ADC", 0, "conflict:converter:ADC"),
+        (2, "converter:ADC", 2, "converter:ADC"),
+    ]
+
+
+def test_an_analog_class_on_a_net_of_a_digital_partition_is_quiet() -> None:
+    intent = {"partitions": [DIG_U1], "net_classes": [entry(id="AN", kind="analog", nets=["AIN"])]}
+    assert _ranks(intent, "AIN", "GPIO1") == [
+        (0, "conflict:class:AN", 0, "conflict:class:AN"),
+        (1, "default", 1, "default"),
+    ]
+
+
+def test_a_net_claimed_analog_and_digital_keeps_its_speed_for_the_lint_and_never_gives_way() -> None:
+    intent = {
+        "net_classes": [
+            entry(id="SE", kind="sensitive", nets=["CLK_X"]),
+            entry(id="CK", kind="clock", nets=["CLK_X"]),
+        ]
+    }
+    assert _ranks(intent, "CLK_X") == [(3, "class:CK", 0, "conflict:class:SE")]
+    record = {"edge_rise_ps": 900, "basis": {"edge_rise_ps": "heuristic"}, "role": "aggressor"}
+    intent["net_signals"] = [rec_entry("R", ["CLK_X"], **record)]
+    assert _ranks(intent, "CLK_X") == [(3, "record:R", 3, "record:R")], (
+        "an aggressor record ranks by its edge"
+    )
+
+
+def test_crystal_nets_never_give_way_whatever_their_speed() -> None:
+    static, _, _ = board()
+    facts = facts_of(static, kinds=KINDS)
+    keys = {fp.ref: fp.key for fp in static.footprints}
+    facts["crystals"] = [
+        {"component": {"id": keys["U2"], "ref": "U2"}, "clock_pins": [{"id": keys["U1"], "pad": "1"}]}
+    ]
+    assert sg.crystal_nets(static, facts) == {"CLK_X": "U2", "GPIO1": "U2"}, "GPIO2 reaches no other pad"
+    assert _ranks({}, "CLK_X", "GPIO1", "GPIO2", facts=facts) == [
+        (3, "name", 0, "crystal:U2"),
+        (1, "default", 0, "crystal:U2"),
+        (1, "default", 1, "default"),
+    ]
+
+
+def test_an_analog_marked_net_with_a_speed_of_its_own_keeps_it_for_the_lint_and_never_gives_way() -> None:
+    """A sensor chain or symmetric pair net that a class or a converter digital pin also ranks keeps that rank
+    in the lint (ROUTE-DETOUR still judges it) and ranks 0 for the router only."""
+    hs = entry(id="HS", kind="high_speed", nets=["GPIO2"])
+    intent = {"symmetric_pairs": [entry(id="P", nets=["AIN+GPIO2"])], "net_classes": [hs]}
+    assert _ranks(intent, "GPIO2") == [(3, "class:HS", 0, "analog")]
+    ck = entry(id="CK", kind="clock", nets=["GPIO2"])
+    intent = {"sensor_chains": [entry(id="S", p="AIN", n="GPIO2")], "net_classes": [ck]}
+    assert _ranks(intent, "GPIO2") == [(3, "class:CK", 0, "analog")]
+    adc = entry(id="ADC", part="U1", analog_pins=["U1.3"], digital_pins=["U1.4"])
+    intent = {"symmetric_pairs": [entry(id="P", nets=["AIN+SPI_Q"])], "data_converters": [adc]}
+    assert _ranks(intent, "SPI_Q") == [(2, "converter:ADC", 0, "analog")]

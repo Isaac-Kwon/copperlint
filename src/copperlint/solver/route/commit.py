@@ -25,10 +25,13 @@ from copperlint.solver.route.negotiate import UNIT_WORDS
 from copperlint.solver.route.obstacles import BLOCKED, Raster, disc_vs_segment, stamp
 from copperlint.solver.route.plan import POUR, PlanNet
 from copperlint.solver.route.tree import Access, Group, access_points
-from copperlint.solver.route.zones import ZonePlan, insert_section
+from copperlint.solver.route.zones import YIELD_KEEPS, ZonePlan, insert_section
 from copperlint.solver.wire import Obstacles
 
 NS_ROUTE: Final = uuid.UUID("8d1b6c3e-2f4a-4e7b-b1c9-5a0e7d3f9c26")
+WALLED_OUT: Final = "walled_out"
+YIELDED: Final = "yield"
+UNZONED: Final = "unzoned"
 MAX_RETRIES: Final = 4
 """Heuristic: reroutes of one net after an exact-check rejection."""
 G4_ROUNDS: Final = 3
@@ -65,6 +68,9 @@ class NetDone:
     relaxed: list[str] = field(default_factory=lambda: [])
     """Per committed connection whose path enters a cell walled for the net (a relaxed search found it), the
     id of the first zone it enters."""
+    cause: str = WALLED_OUT
+    """Why those paths enter a wall: ``walled_out`` (the relaxed retry: no way round with the walls closed),
+    ``yield`` (the net gave way in negotiation) or ``unzoned`` (routed once more without its zones)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,8 +131,10 @@ class Session:
     """Partition zones of the nets (in ``nets`` order); every kernel call of the session carries them."""
     zone_relaxed: int = 0
     """Committed connections of the last ``commit_all`` that enter a cell walled for their net."""
-    relaxed: list[tuple[str, str]] = field(default_factory=lambda: [])
-    """Those connections as ``(net, zone id)``, in commit order."""
+    relaxed: list[tuple[str, str, str]] = field(default_factory=lambda: [])
+    """Those connections as ``(net, zone id, cause)`` (``NetDone.cause``), in commit order."""
+    yielded_last: frozenset[int] = frozenset()
+    """Nets (indices of ``nets``) that gave way in the negotiation of the last kernel call."""
     _walls: tuple[np.ndarray, np.ndarray, list[int]] | None = None  # type: ignore[type-arg]
     _marks: list[tuple[bool, int, int, int, int]] | None = None
     """While a scratch round runs: the cells ``_check`` blocked (``via``, class, layer, row, column)."""
@@ -177,13 +185,16 @@ class Session:
         staged: bool = True,
         warm: Sequence[tuple[_Pins, list[_Conn]]] | None = None,
         force: Sequence[int] = (),
+        zoned: bool = True,
     ) -> list[tuple[_Pins, list[_Conn]]]:
         """One kernel call for the nets ``indices`` (in routing order). ``staged``: the v2 kernel, the units
         coming out of ``stage`` (default: the whole budget; the kernel splits them over its stages in mode 0).
         Not staged: the v1 kernel with the one pool of ``costs[10]`` (``count_unrouted``).
         ``warm``: the result of an earlier call for the same nets, whose routes are the start of this one
         (stages 1 and 2 are skipped, its units are the retry stage's); ``force``: positions in ``indices`` of
-        nets the exact check refused."""
+        nets the exact check refused. ``zoned``: False sends neither the zones nor the yield factors (the
+        reroute of a walled net without its zones)."""
+        self.yielded_last = frozenset()
         pins = [self._pins(self.nets[i]) for i in indices]
         rows: list[tuple[int, int, int]] = []
         pin_ptr, net_ptr = [0], [0]
@@ -238,9 +249,13 @@ class Session:
             aux += self._warm_section(indices, pins, warm)
         if force:
             aux += [2, len(force), *force]
-        section = self.zones.section(list(indices)) if staged and self.zones is not None else []
-        if section:
+        zones = self.zones if staged and zoned else None
+        section = zones.section(list(indices)) if zones is not None else []
+        sent_yield: list[int] = []
+        if section and zones is not None:
             aux = insert_section(aux, section)
+            sent_yield = zones.yield_section(list(indices))
+            aux = insert_section(aux, sent_yield)
         stream = maze.route_grid2(*args, np.array(aux, dtype=np.int64)) if staged else maze.route_grid(*args)
         if stream is None:
             if own:
@@ -253,6 +268,7 @@ class Session:
         fmt, iterations, used, overused, count = data[:5]
         at = 5
         kernel_relaxed = 0
+        yielded: list[int] = []
         spent: dict[str, int] = {"retry": used} if mode else {}
         if fmt == 2:  # [.., len, per-stage units and LNS words.., len, key words.., len, term-state words..]
             if data[5] != UNIT_WORDS or 6 + data[5] + 1 + KEY_WORDS >= len(data):
@@ -263,8 +279,24 @@ class Session:
                 raise ValueError(f"routing kernel key block of {data[end]} words, expected {KEY_WORDS}")
             terms_at = end + 1 + KEY_WORDS
             n_terms = data[terms_at]
-            if n_terms < 0 or n_terms % 3 or terms_at + 1 + n_terms > len(data):
+            if n_terms < 0 or n_terms % 3 or terms_at + 1 + n_terms >= len(data):
                 raise ValueError(f"routing kernel term-state block of {n_terms} words is not whole triples")
+            yield_at = terms_at + 1 + n_terms
+            n_yield = data[yield_at]
+            if not 0 <= n_yield <= count or yield_at + 1 + n_yield > len(data):
+                raise ValueError(f"routing kernel yield block of {n_yield} nets, {count} in the call")
+            yielded = data[yield_at + 1 : yield_at + 1 + n_yield]
+            if any(not 0 <= i < count for i in yielded) or yielded != sorted(set(yielded)):
+                raise ValueError("routing kernel yield block is not ascending positions of the call")
+            if yielded and not sent_yield:
+                raise ValueError("routing kernel names nets that gave way in a call without yield factors")
+            if yielded and zones is not None:
+                # only a walled net whose factor allows it may give way (never one below YIELD_KEEPS)
+                for i in yielded:
+                    if zones.wall_masks(indices[i]) == (0, 0) or zones.yields[indices[i]] < YIELD_KEEPS:
+                        raise ValueError(
+                            f"routing kernel says net {indices[i]} gave way: it has no wall or may not"
+                        )
             if not mode:
                 if warm is None:
                     spent = dict(zip(("negotiate", "legal", "ripup"), data[6:9], strict=True))
@@ -281,7 +313,8 @@ class Session:
                     self.lns_stats[name] = self.lns_stats.get(name, 0) + v
                 if end_code:
                     self.lns_stats["end"] = end_code
-            at = terms_at + 1 + n_terms
+            at = yield_at + 1 + n_yield
+        self.yielded_last = frozenset(indices[i] for i in yielded)
         if staged:
             share.spend(used)
             if own:
@@ -426,33 +459,55 @@ class Session:
         self.reserve()
         retry: Stage | None = None
         if self.nets and self.lns:
-            first, retry = self._rounds()
+            first, retry, gave = self._rounds()
         else:
             first = self.run(range(len(self.nets)), 0) if self.nets else []
+            gave = self.yielded_last
         if retry is None:
             retry = self.budget.split(self.shares["retry"])
         out: list[NetDone] = []
         for index, work in enumerate(self.nets):
             pins, conns = first[index]
             done, rejected = self._check(work, pins, conns)
+            cause = YIELDED if index in gave else WALLED_OUT
             for _ in range(MAX_RETRIES):
                 if not rejected or retry.exhausted():
                     break
                 self.retries += 1
                 ((pins, conns),) = self.run([index], 1, retry)
                 done, rejected = self._check(work, pins, conns)
+                cause = WALLED_OUT
+            if self._unzoned_wanted(index, done) and not retry.exhausted():
+                # a walled net that keeps an open connection is routed once more without its zones; the result
+                # is kept when it leaves fewer connections open
+                self.retries += 1
+                ((pins, conns),) = self.run([index], 1, retry, zoned=False)
+                again, _rejected = self._check(work, pins, conns)
+                if _open(again) < _open(done):
+                    done, cause = again, UNZONED
+            done.cause = cause
             self._add(work, done)
             out.append(done)
         self.budget.give_back(retry)
         # open connections of the committed copper (the kernel's after the exact check and the retries);
         # a pin without an access is not a kernel connection and is left out
-        opened = sum(not u.reason.startswith("no access:") for d in out for u in d.unrouted)
-        self.relaxed = [(w.plan.name, z) for w, d in zip(self.nets, out, strict=True) for z in d.relaxed]
+        opened = sum(_open(d) for d in out)
+        self.relaxed = [
+            (w.plan.name, z, d.cause) for w, d in zip(self.nets, out, strict=True) for z in d.relaxed
+        ]
         self.zone_relaxed = len(self.relaxed)
         self.key = self.key._replace(open=opened)
         return out
 
-    def _rounds(self) -> tuple[list[tuple[_Pins, list[_Conn]]], Stage]:
+    def _unzoned_wanted(self, index: int, done: NetDone) -> bool:
+        """Whether net ``index`` is walled, the call carries yield factors (the yield step is on) and the
+        committed result keeps a kernel connection open."""
+        if self.zones is None or not self.zones.yields or not _open(done):
+            return False
+        wall_in, wall_gate = self.zones.wall_masks(index)
+        return bool(wall_in | wall_gate)
+
+    def _rounds(self) -> tuple[list[tuple[_Pins, list[_Conn]]], Stage, frozenset[int]]:
         """Kernel rounds with the large-neighbourhood search, each exact-checked in scratch: the next round
         starts from the routes of the last and forces the nets the check refused. Returns the best round
         (lowest key, each refused connection counted open) and leaves its kernel key in ``self.key``.
@@ -460,9 +515,11 @@ class Session:
         ``commit_all`` share it (the caller gives it back). On an unlimited run the extra rounds, whose LNS
         starts warm and so skips the kernel's own cap, share one stage of ``LNS_CAP`` thousandths of the
         negotiate and legal units of the first call: the LNS units of the first call (ripup) and those of the
-        extra rounds (retry) are each at most ``LNS_CAP * (negotiate + legal) // 1000``."""
+        extra rounds (retry) are each at most ``LNS_CAP * (negotiate + legal) // 1000``. The nets that gave
+        way are those of the first call (the warm rounds do not negotiate), returned with the best round."""
         every = range(len(self.nets))
         state = self.run(every, 0)
+        gave = self.yielded_last
         retry = self.budget.split(self.shares["retry"])
         rounds = retry
         base = self.units["negotiate"] + self.units["legal"]
@@ -480,7 +537,7 @@ class Session:
             state = self.run(every, 0, rounds, warm=state, force=refused_nets)
         assert best is not None
         self.key = best[1]
-        return best[2], retry
+        return best[2], retry, gave
 
     def _scratch_check(self, state: Sequence[tuple[_Pins, list[_Conn]]]) -> tuple[list[int], int]:
         """Exact-check every net in order against the board and the earlier nets of the round, then take the
@@ -743,3 +800,8 @@ class Session:
             uid = str(uuid.uuid5(NS_ROUTE, key))
             out.append(Via((x, y), size, drill, (copper[0], copper[-1]), net=net, uuid=uid))
         return out
+
+
+def _open(done: NetDone) -> int:
+    """Open kernel connections of a committed result (a pin without an access is not one)."""
+    return sum(not u.reason.startswith("no access:") for u in done.unrouted)

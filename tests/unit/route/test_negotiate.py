@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+from lns_helpers import nets_at
 from routed_board_builder import BoardSpec, PadSpec, PartSpec, rect
 
 from copperlint.solver.route import maze, route_board
@@ -79,16 +80,17 @@ def _words(stream: bytearray | None) -> list[int]:
 
 
 def test_format_two_wraps_the_format_one_nets() -> None:
-    """Unlimited units: the v2 stream is the v1 stream behind a 24-word header whose units add up."""
+    """Unlimited units: the v2 stream is the v1 stream behind a 25-word header whose units add up."""
     args = _kernel_args(0)
     one = _words(route_grid_py(*args))  # type: ignore[arg-type]
     v2_params = np.array([*args[-1], 2, 600, 500, 800, *V2_DEFAULTS[4:]], dtype=np.int64)  # type: ignore[misc]
     two = _words(route_grid2_py(*args[:-1], v2_params, np.zeros(0, dtype=np.int64)))  # type: ignore[arg-type]
     assert (two[0], two[5], two[15], two[16]) == (2, 10, 0, 6)  # no zones: nothing relaxed
     assert sum(two[6:9]) == two[2] == one[2]
-    assert two[24:] == one[5:]
+    assert two[nets_at(two) :] == one[5:]
     assert two[17] == 0 and two[22] > 0  # no open connection, some tie-break cost
-    assert two[18:22] == [0, 0, 0, 0] and two[23] == 0  # no HARD, soft or shape terms, no term state
+    assert nets_at(two) == 25  # no term state, no net gave way
+    assert two[18:22] == [0, 0, 0, 0] and two[23] == two[24] == 0  # no HARD, soft or shape terms
 
 
 def test_stage_units_never_exceed_the_budget() -> None:
@@ -146,3 +148,15 @@ def test_route_options_validate_the_shares() -> None:
     with pytest.raises(ValueError, match="share"):
         RouteOptions(shares={"nope": 5})
     assert RouteOptions(shares={"legal": 0}).shares == {"legal": 0}
+
+
+def test_a_ripup_round_keeps_the_nets_that_never_give_way_ahead_of_failed_ones_that_may() -> None:
+    """Failed nets first, then the rest, each in the old order; with yield factors every net below 1000 comes
+    before every net at or above it."""
+    from copperlint.solver.route.negotiate import ripup_order
+
+    order = [3, 0, 2, 1, 4]
+    assert ripup_order(order, {2, 4}, None) == [2, 4, 3, 0, 1]
+    yields = [500, 2000, 1500, 500, 2000]
+    assert ripup_order(order, {2, 4}, yields) == [3, 0, 2, 4, 1]
+    assert ripup_order(order, {0, 4}, yields) == [0, 3, 4, 2, 1]

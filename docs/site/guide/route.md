@@ -96,6 +96,34 @@ and the zones lie on the track layers only. A board without partitions builds no
 as with `--zones off`. When a board has partitions but no zone is built (for example `PART-AD` is off, or every net
 only crosses a boundary), a note in the result says why. Crossings of a partition boundary are not walled or priced yet: no rule reports them.
 
+### Who gives way
+
+Where the zones still leave two nets wanting the same cells, `--yield` (or the `yield_by_speed` routing parameter)
+says which one gives way, by the speed rank of each net (quiet, slow, medium, fast):
+
+- `analog_first` (default): quiet nets never give way. They are the analog, reference, hi-Z, guard, ground and power
+  nets, the nets between a crystal and its IC, and every net the plan marks analog (a sensor chain, a symmetric pair,
+  a converter's analog or reference pin, an analog or sensitive net class), whatever their speed. Digital nets do,
+  the slower one first, so a fast net bends least.
+- `faster`: the fast net gives way first; quiet nets never.
+- `slower`: the quiet net gives way first; fast nets never.
+- `off`: nobody is preferred.
+
+A net that never gives way is never chosen to give its walls away for another net. When it has no way round at
+all, the relaxed retry or the reroute without zones still routes it through its walls, and the route notes say
+so. Elsewhere it is preferred, not promised the shorter path: a shared cell costs it less than the others, a rip-up round routes it before the failed
+nets that may give way, and when it is left open the search serves it first. When the other net has no way round,
+it can still move. Nets are committed in the plan order; the routing parameter `yield_commit_order: quiet_first`
+commits the nets that never give way first within their group.
+
+With `--zones wall`, when the overused cells stop going down, a walled net that may give way and whose route has
+held overused cells on or next to its wall for more than three iterations in a row is routed through its walls (the
+one first in the order; on a tie the later one in the plan).
+A walled net left with an open connection is routed once more without its zones. The result lists such
+connections under `partition_zones.relaxed` with the cause `yield` or `unzoned`, and `partition_zones.per_net`
+counts them per net with the net's rank, its factor and why it has that rank; `params.costs` holds the factor of
+each rank. The order acts only when a zone is built.
+
 ## Zones and `kicad-cli`
 
 The router plans pour zones but does not fill them. When `kicad-cli` is found, the zones of the copy are refilled (on
@@ -133,6 +161,7 @@ exit code of 0 does not mean that every net is routed**: check the summary or th
 | `--layers LAYER[,...]` | track layers (default: the routing entries' layers, else all) |
 | `--include-proposed` | use proposed routing entries too |
 | `--zones off\|cost\|wall` | partition zones (default: the intent's `zone_mode`, else `off`) |
+| `--yield analog_first\|faster\|slower\|off` | who gives way where the zones leave a conflict (default: the intent's `yield_by_speed`, else `analog_first`) |
 | `--refill`, `--no-refill` | refill the copy's zones with `kicad-cli` (default: on when it is found) |
 | `--verify-drc` | compare the DRC of input and copy |
 | `--lint` | lint before and after |

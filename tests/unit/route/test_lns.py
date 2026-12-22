@@ -4,7 +4,7 @@ best routes put back, warm start and forced nets."""
 from __future__ import annotations
 
 import pytest
-from lns_helpers import lns_args, run, v2_params, words
+from lns_helpers import lns_args, nets_at, run, v2_params, words
 
 from copperlint.solver.route import lns as lns_module
 
@@ -68,7 +68,7 @@ def test_warm_start_and_forced_nets() -> None:
     first = words(run(args, params))
     # the first round's routes, as a WARM section
     body: list[int] = []
-    at = 24  # the per-net part, after the unit block, the six key words and the empty term-state block
+    at = nets_at(first)  # the per-net part
     n = 36
     for net in range(first[4]):
         n_conn = first[at + 1]
@@ -100,7 +100,7 @@ def test_forced_net_counts_as_open_until_rerouted(monkeypatch: pytest.MonkeyPatc
     params = v2_params(args[-1], seed=2)
     first = words(run(args, params))
     body: list[int] = []
-    at = 24  # the per-net part, after the unit block, the six key words and the empty term-state block
+    at = nets_at(first)  # the per-net part
     for net in range(first[4]):
         n_conn = first[at + 1]
         body += [net, n_conn]
@@ -112,3 +112,20 @@ def test_forced_net_counts_as_open_until_rerouted(monkeypatch: pytest.MonkeyPatc
     second = words(run(args, params, [1, len(body), *body, 2, 1, 0]))
     assert second[9] >= 1  # the forced net is blamed although nothing is open
     assert second[17] == 0
+
+
+def test_the_blame_order_serves_the_most_protected_open_net_first() -> None:
+    """Open nets in plan order; with yield factors the smaller factor first (an open net that never gives way
+    before every net that may), equal factors in plan order."""
+    order = [4, 0, 3, 1, 2]
+    opened = {0, 1, 3, 4}.__contains__
+    assert lns_module.blame_order(order, opened, None) == [4, 0, 3, 1]
+    yields = [2000, 500, 1000, 2000, 500]
+    assert lns_module.blame_order(order, opened, yields) == [4, 1, 0, 3]
+
+
+def test_among_nets_with_equal_shared_cells_the_larger_factor_is_ripped_first() -> None:
+    conflicts = [(3, 0, 7), (5, 1, 6), (3, 2, 5), (3, 3, 4)]
+    assert lns_module.rip_order(conflicts, None) == [(5, 1, 6), (3, 0, 7), (3, 2, 5), (3, 3, 4)]
+    yields = [0, 0, 0, 0, 500, 2000, 1000, 1000]
+    assert lns_module.rip_order(conflicts, yields) == [(5, 1, 6), (3, 2, 5), (3, 0, 7), (3, 3, 4)]

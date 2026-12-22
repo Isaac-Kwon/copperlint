@@ -7,7 +7,11 @@ not filled: a poured net is verified only after a refill.
 Partition zones (``RouteOptions.zones`` or the intent's ``zone_mode``; off by default) keep foreign nets out
 of the analog / digital partitions and the converter bodies the lint judges (``zones.build_zones``, with the
 lint engine's rules, weights and overrides). Off, or with no zone to build, the kernel calls and the result
-are as before.
+are as before. With a zone built, the yield order (``RouteOptions.yield_by_speed`` or the intent's
+``yield_by_speed``, default ``analog_first``) gives every net a factor: the kernel calls carry the factors
+(``NET_YIELD``), and a walled net that keeps an open connection is routed once more without its zones. The
+commit order stays the plan's; with the intent's ``yield_commit_order: quiet_first`` the nets that never give
+way are routed and committed first inside their plan tier.
 """
 
 from __future__ import annotations
@@ -50,7 +54,14 @@ from copperlint.solver.route.obstacles import BLOCKED, RuleClass, rasterise, ste
 from copperlint.solver.route.plan import POUR, PlanNet, RouteOptions, RoutingPlan, make_plan
 from copperlint.solver.route.planes import PlaneMap, PlaneRow
 from copperlint.solver.route.tree import Group, pin_of, prim_order
-from copperlint.solver.route.zones import ZonePlan, build_zones
+from copperlint.solver.route.zones import (
+    YIELD_KEEPS,
+    YIELD_STALL,
+    ZonePlan,
+    build_zones,
+    quiet_first,
+    yield_permille,
+)
 from copperlint.solver.wire import Obstacles, WireRules
 
 KERNEL_VERSION: Final = 0
@@ -117,8 +128,9 @@ class RouteResult:
     """The zones the kernel calls carried; None when zones are off or none was built."""
     zone_relaxed: int = 0
     """Committed connections that enter a cell walled for their net (routed by the relaxed retry)."""
-    relaxed: tuple[tuple[str, str], ...] = ()
-    """Those connections as ``(net, zone id)`` (the first zone each enters), in commit order."""
+    relaxed: tuple[tuple[str, str, str], ...] = ()
+    """Those connections as ``(net, zone id, cause)`` (the first zone each enters; ``walled_out``, ``yield``
+    or ``unzoned``), in commit order."""
 
 
 def _allow_in_pads(
@@ -346,6 +358,8 @@ def _zone_plan(
     notes.extend(f"zones: {e}" for e in errors)
     if options.zones is not None:
         zp = replace(zp, mode=options.zones)
+    if options.yield_by_speed is not None:
+        zp = replace(zp, yield_by_speed=options.yield_by_speed)
     if zp.mode == "off":
         return None
     if ruleset is None:  # the built-in rules are registered: this module imports rules.builtin
@@ -438,6 +452,32 @@ def _prepare(
 
     used = set(plan.layers) | {name for n in plan.nets for name in n.pour_layers}
     layers = tuple(i for i, name in enumerate(model.layers) if name in used)
+    zone_notes: list[str] = []
+    zone_plan: ZonePlan | None = None
+    if plan.nets:
+        zone_plan = _zone_plan(
+            static,
+            placement,
+            routing,
+            intent,
+            fab,
+            facts,
+            options,
+            plan,
+            model,
+            grid,
+            layers,
+            ruleset,
+            zone_notes,
+        )
+    if zone_plan is not None and zone_plan.yields and zone_plan.commit_order == "quiet_first":
+        # asked for: inside a plan tier the nets that never give way go first, the rest keep their plan order
+        # (routing order, kernel order, commit order)
+        factor = dict(zip((nz.net for nz in zone_plan.nets), zone_plan.yields, strict=True))
+        at = quiet_first([n.tier for n in plan.nets], [factor[n.name] for n in plan.nets])
+        ordered = [plan.nets[i] for i in at]
+        plan = replace(plan, nets=tuple(ordered))
+        zone_plan = zone_plan.reordered([n.name for n in ordered])
     owners = {n.name: i + 1 for i, n in enumerate(plan.nets)}
     pour_nets = frozenset(n.name for n in plan.nets if n.method == POUR)
     allow = _allow_in_pads(static, intent, fab, pour_nets)
@@ -514,9 +554,7 @@ def _prepare(
             maze.pack_window(-(-maze.WINDOW_NM // grid.p), maze.RIPUP_ROUNDS),
         ]
         shares = {**SHARES, **options.shares}
-        zone_plan = _zone_plan(
-            static, placement, routing, intent, fab, facts, options, plan, model, grid, layers, ruleset, notes
-        )
+        notes.extend(zone_notes)
         session = Session(
             static,
             placement,
@@ -631,6 +669,23 @@ def route_board(
             )
     zone_plan = session.zones if session is not None else None
     zone_costs = {"zone_mult": zone_plan.zone_mult} if zone_plan is not None else {}
+    if zone_plan is not None and zone_plan.yields:
+        # the factor table of the order used (by rank) and the stall count of the stop rule
+        order = zone_plan.yield_by_speed
+        for rank, name in enumerate(("quiet", "slow", "medium", "fast")):
+            zone_costs[f"yield_{name}_permille"] = yield_permille(order, rank)
+        zone_costs["yield_stall"] = YIELD_STALL
+        # a net that never gives way can still be routed through its walls when it has no way round at all
+        # (the relaxed retry, the reroute without zones): say so
+        names = [nz.net for nz in zone_plan.nets]
+        factor = dict(zip(names, zone_plan.yields, strict=True))
+        rank = dict(zip(names, zone_plan.ranks, strict=True))
+        for net, zone, cause in session.relaxed if session is not None else ():
+            if factor.get(net, YIELD_KEEPS) < YIELD_KEEPS:
+                notes.append(
+                    f"zones: {net} never gives way (yield rank {rank[net]}) but had no way round: routed "
+                    f"through its wall in {zone} (cause {cause})"
+                )
     return RouteResult(
         tuple(sorted(results, key=lambda r: r.name)),
         tuple(tracks),

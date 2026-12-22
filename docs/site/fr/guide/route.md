@@ -1,5 +1,5 @@
 ---
-translates: b71be740c795
+translates: 4296d1bd284b
 ---
 
 # Router une copie
@@ -107,6 +107,37 @@ n'est construite (par exemple `PART-AD` est désactivée, ou chaque net ne fait 
 résultat dit pourquoi. Les traversées d'une frontière de partition ne sont pas
 encore murées ni tarifées : aucune règle ne les signale.
 
+### Qui cède le passage
+
+Là où les zones laissent encore deux nets vouloir les mêmes cellules, `--yield` (ou le paramètre de routage
+`yield_by_speed`) dit lequel cède, selon le rang de vitesse de chaque net (quiet, slow, medium, fast) :
+
+- `analog_first` (par défaut) : les nets calmes ne cèdent jamais. Ce sont les nets analogiques, de référence, hi-Z,
+  de garde, de masse et d'alimentation, les nets entre un quartz et son circuit intégré, et tout net que le plan
+  marque analogique (une chaîne de capteur, une paire symétrique, une broche analogique ou de référence d'un
+  convertisseur, une classe de nets analog ou sensitive), quelle que soit leur vitesse. Les nets numériques cèdent,
+  le plus lent d'abord, si bien qu'un net rapide est le moins dévié.
+- `faster` : le net rapide cède d'abord ; les nets calmes jamais.
+- `slower` : le net calme cède d'abord ; les nets rapides jamais.
+- `off` : aucun n'est privilégié.
+
+Un net qui ne cède jamais n'est jamais choisi pour céder ses murs à un autre net. S'il n'a aucun détour, la
+nouvelle recherche assouplie ou le routage sans zones le fait quand même passer à travers ses murs, et les notes du
+routage le disent. Ailleurs il est privilégié, sans
+que le chemin le plus court lui soit promis : une cellule partagée lui coûte moins qu'aux autres, une ronde de
+rip-up le route avant les nets en échec qui peuvent céder, et s'il reste ouvert la recherche le prend en premier.
+Quand l'autre net n'a pas de détour, il peut quand même bouger. Les nets sont validés dans l'ordre du plan ; le
+paramètre de routage `yield_commit_order: quiet_first` valide d'abord, dans leur groupe, les nets qui ne cèdent
+jamais.
+
+Avec `--zones wall`, quand les cellules surutilisées cessent de diminuer, un net muré qui peut céder et dont le
+chemin a occupé des cellules surutilisées sur son mur ou à côté pendant plus de trois itérations de suite est routé
+à travers ses murs (celui placé en tête de l'ordre ; à égalité, le plus
+tardif dans le plan). Un net muré resté avec une connexion ouverte est routé une fois de plus sans ses zones. Le
+résultat liste ces connexions sous `partition_zones.relaxed` avec la cause `yield` ou `unzoned`, et
+`partition_zones.per_net` les compte par net avec le rang du net, son facteur et la raison de ce rang ;
+`params.costs` contient le facteur de chaque rang. L'ordre n'agit que lorsqu'une zone est construite.
+
 ## Zones et `kicad-cli`
 
 Le routeur prévoit les zones des plans de masse mais ne les remplit pas. Lorsque `kicad-cli` est trouvé, les zones de la
@@ -146,6 +177,7 @@ Le fichier de résultat liste aussi, sous `needs_sim`, les tronçons couplés qu
 | `--layers LAYER[,...]` | couches de pistes (par défaut : les couches des entrées de routage, sinon toutes) |
 | `--include-proposed` | utiliser aussi les entrées de routage proposées |
 | `--zones off\|cost\|wall` | zones de partition (par défaut : le `zone_mode` de l'intention, sinon `off`) |
+| `--yield analog_first\|faster\|slower\|off` | qui cède là où les zones laissent un conflit (par défaut : le `yield_by_speed` de l'intention, sinon `analog_first`) |
 | `--refill`, `--no-refill` | remplir de nouveau les zones de la copie avec `kicad-cli` (par défaut : activé lorsqu'il est trouvé) |
 | `--verify-drc` | comparer le DRC de l'entrée et de la copie |
 | `--lint` | vérifier avant et après |

@@ -247,6 +247,7 @@ def _cmd_route(ns: argparse.Namespace) -> int:
             budget=ns.budget,
             pitch=pitch_from_mm(ns.pitch),
             zones=ns.zones,
+            yield_by_speed=ns.yield_by_speed,
         )
         outcome = route_file(
             ns.board,
@@ -492,6 +493,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="partition zones: keep nets out of the analog / digital partitions they are foreign to, by "
         "a wall with a relaxed retry (wall) or a search price (cost); default: the intent's zone_mode, "
         "else off",
+    )
+    ro.add_argument(
+        "--yield",
+        dest="yield_by_speed",
+        choices=("analog_first", "faster", "slower", "off"),
+        default=None,
+        help="with zones: who gives way where the zones leave a conflict; analog_first (analog, reference "
+        "and hi-Z nets never do, the slower digital net first), faster, slower or off; default: the "
+        "intent's yield_by_speed, else analog_first",
     )
     ro.add_argument("--fab", help="fab profile name or path")
     ro.add_argument("--intent", type=Path, help="design intent YAML (routing entries)")
