@@ -1,6 +1,7 @@
 """``layout_from``: a cluster takes the arrangement of another cluster's counterparts (a search restriction,
 no score term). The plan contract (validation, plan hash), the shape arithmetic, and the run on a fixture
-board: the copy stands exactly as the source, the walk waits for the source, a retry stages freely."""
+board: the copy keeps the source's shape exactly (turned as one rigid piece), the walk waits for the source,
+a retry stages freely."""
 
 from __future__ import annotations
 
@@ -222,8 +223,8 @@ def _expect(
     across x (``x`` to ``-x``, rotation to ``180 - rotation``), turn by ``rot_deg`` with the board's own
     rotation (``core.geometry.rotate``), and put the lead C3 where it stands. ``rot_deg`` is the copy's start
     orientation: the stage may turn the copy further as one rigid piece, so that extra turn is read from the
-    lead C3 and applied to the whole copy; it is returned with the poses. Nothing here comes from
-    ``layout_rel``."""
+    lead C3 and applied to the whole copy; it is returned with the poses, and each caller pins it to the value
+    the deterministic stage gives today. Nothing here comes from ``layout_rel``."""
     (x1, y1, r1), (x2, y2, r2) = src["C1"], src["C2"]
     dx, dy = x2 - x1, y2 - y1
     if lay.get("mirror", "none") == "x":
@@ -243,7 +244,7 @@ def _src(be: MemoryBackend, key: dict[str, str]) -> dict[str, tuple[int, int, in
     return {r: _pose(be, key[r]) for r in ("C1", "C2")}
 
 
-def test_the_walk_waits_for_the_source_and_the_copy_stands_as_the_source(tmp_path: Path) -> None:
+def test_the_walk_waits_for_the_source_and_the_copy_keeps_the_source_shape(tmp_path: Path) -> None:
     be, asm, key = _scenario(tmp_path)
     # dst comes first in the plan order, but it takes its layout from src: src is staged first
     assert asm.card()["step_id"] == "st:src:1"
@@ -253,7 +254,9 @@ def test_the_walk_waits_for_the_source_and_the_copy_stands_as_the_source(tmp_pat
     assert "layout from" in card["note"]
     _answer(asm)
     want, extra = _expect(be, key, {}, _src(be, key))
-    assert extra % 90_000 == 0  # any further turn of the copy is a quarter turn of the whole piece
+    # rot_deg is the copy's start orientation (an open owner decision): on this board, with this seed, the
+    # stage turns the whole copy half a turn further. If rot_deg becomes the final orientation, this is 0.
+    assert extra == 180_000
     for ref, pose in want.items():
         assert _pose(be, key[ref]) == pose  # to the nm
     assert asm.card()["phase"] == "floor" or asm.card()["step_id"].startswith("st:")
@@ -269,7 +272,9 @@ def test_a_turned_and_mirrored_copy_keeps_its_shape_through_the_floor(tmp_path: 
     _answer(asm)  # dst staged with the transformed arrangement
     assert asm.card()  # the stage step ended
     want, extra = _expect(be, key, lay, src)
-    assert extra % 90_000 == 0
+    # rot_deg 90 mirrored across x ends with no further turn: the copy stands as asked. This also tells
+    # mirror x from mirror y (mirror x plus a half turn), which the shape check alone cannot.
+    assert extra == 0
     for ref, pose in want.items():
         assert _pose(be, key[ref]) == pose  # a rigid copy: the lead turned with the rest
     assert card["local"]["hard"] == 0
