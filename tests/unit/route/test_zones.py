@@ -865,7 +865,9 @@ def test_a_split_ground_without_a_drawn_region_is_crossed_on_the_pours_outline()
 def test_the_kernels_crossing_count_is_never_above_the_rules_count_on_grid_paths() -> None:
     """Random self-avoiding grid walks around ANA: the count the kernel puts in the key (outside the
     windows, folded, outline cells joined) never exceeds the crossings PART-CROSS reports outside ANA's
-    windows on the same centrelines; and they agree on most walks."""
+    windows on the same centrelines; and they agree on most walks. The kernel counts path by path and the
+    rule reads the net's copper as one: a Y (one path ends inside next to the outline, the next leaves from
+    there) and random two-path trees keep the kernel's sum at or below the rule's count too."""
     from copperlint.solver.route import negotiate as ng
 
     static, pl, it, facts = drawn_pair()
@@ -892,13 +894,11 @@ def test_the_kernels_crossing_count_is_never_above_the_rules_count_on_grid_paths
     margin = gp.bridge_margin(static, it, ctx)
     windows = gp.window_rings(gp.courtyard_windows(static.footprints, lay.pose, rows), margin)
     assert windows.rings, "B1 opens a window"
-    rng = random.Random(7)
-    agree = 0
-    for _ in range(300):
-        i, j = rng.randrange(30, 160), rng.randrange(70, 190)
+
+    def walk(rng: random.Random, i: int, j: int, avoid: set[int], steps: int) -> list[int]:
         path = [GRID.cell(i, j)]
-        seen = set(path)
-        for _ in range(rng.randrange(5, 120)):
+        seen = avoid | set(path)
+        for _ in range(steps):
             options = [
                 GRID.cell(i + dx, j + dy)
                 for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1))
@@ -910,14 +910,132 @@ def test_the_kernels_crossing_count_is_never_above_the_rules_count_on_grid_paths
             i, j = GRID.ij(c)
             path.append(c)
             seen.add(c)
-        router = ng._crossings(zones, ana.index, path, GRID.nx, n, 1000, 1414)
-        pts = [GRID.center(c) for c in path]
-        segs = [(*a, *b, -1, -1) for a, b in zip(pts, pts[1:], strict=False)]
-        lint = sum(
+        return path
+
+    def router(paths: list[list[int]]) -> int:
+        return sum(ng._crossings(zones, ana.index, p, GRID.nx, n, 1000, 1414) for p in paths)
+
+    def lint(paths: list[list[int]]) -> int:
+        segs = []
+        for path in paths:
+            pts = [GRID.center(c) for c in path]
+            segs += [(*a, *b, -1, -1) for a, b in zip(pts, pts[1:], strict=False)]
+        return sum(
             1
             for cr in pcr.crossings(segs, rings, 500_000)
             if not any(gp.in_windows(windows, p) for p in cr.exits)
         )
-        assert router <= lint, (path, router, lint)
-        agree += router == lint
+
+    rng = random.Random(7)
+    agree = 0
+    for _ in range(300):
+        path = walk(rng, rng.randrange(30, 160), rng.randrange(70, 190), set(), rng.randrange(5, 120))
+        r, li = router([path]), lint([path])
+        assert r <= li, (path, r, li)
+        agree += r == li
     assert agree >= 200, agree
+
+    # a Y on ANA's west edge, away from the window: A comes in and ends 0.1 mm inside, B leaves from there
+    at = lambda x, y: GRID.cell(round((x * MM - GRID.x0) / GRID.p), round((y * MM - GRID.y0) / GRID.p))  # noqa: E731
+    a = [at(x, 4) for x in (-1, -0.5, -0.1, 0, 0.1)]
+    b = [at(x, y) for x, y in ((0.1, 4), (0.1, 4.1), (0, 4.2), (-0.1, 4.3), (-0.5, 4.3), (-1, 4.3))]
+    assert router([a, b]) <= lint([a, b]), (router([a, b]), lint([a, b]))
+    # random two-path trees: B leaves from a cell of A
+    for _ in range(300):
+        a = walk(rng, rng.randrange(30, 90), rng.randrange(70, 130), set(), rng.randrange(10, 80))
+        i, j = GRID.ij(a[rng.randrange(len(a))])
+        b = walk(rng, i, j, set(a), rng.randrange(5, 60))
+        assert router([a, b]) <= lint([a, b]), (a, b, router([a, b]), lint([a, b]))
+
+
+def plan_call(plan: Any, seed: int) -> tuple[Any, ...]:
+    """A kernel call on ``plan``'s grid (2 layers, one rule class, a few random wall segments): every net's
+    pins of ``drawn_pair`` (moved by a cell at random), with the plan's ``ZONES`` and ``CROSS`` sections."""
+    from copperlint.solver.route.grid import DIRS
+    from copperlint.solver.route.obstacles import BLOCKED
+
+    rng = random.Random(seed)
+    nx, ny, nl = GRID.nx, GRID.ny, 2
+    at = lambda x, y: round((y * MM - GRID.y0) / GRID.p) * nx + round((x * MM - GRID.x0) / GRID.p)  # noqa: E731
+    pins = {
+        "S": [(3, 5), (10, 8), (15, 5)],
+        "OWN": [(4, 5), (7, 3)],
+        "VDDA": [(3, 6), (-3, 9)],
+        "U": [(-3, 2), (5, -6)],
+    }
+    names = [nz.net for nz in plan.nets]
+    off: list[int] = []
+    idx = np.zeros((4, 1, 1, 9, 2), dtype=np.int64)
+    for d, (dx, dy) in enumerate(DIRS):
+        idx[0, 0, 0, d] = (len(off) // 2, 2)
+        off += [0, 0, dx, dy]
+    rows: list[tuple[int, int, int]] = []
+    pin_ptr, net_ptr = [0], [0]
+    for nm in names:
+        for x, y in pins.get(nm, []):
+            rows.append((rng.randrange(nl), at(x + rng.choice([0, 0, 1]) * 0.1, y), 0))
+            pin_ptr.append(len(rows))
+        net_ptr.append(len(pin_ptr) - 1)
+    blk = np.zeros((1, nl, ny, nx), dtype=np.uint32)
+    for _ in range(rng.randrange(0, 6)):
+        x, y, length = rng.randrange(nx), rng.randrange(ny), rng.randrange(5, 60)
+        if rng.random() < 0.5:
+            blk[0, :, y, x : x + length] = BLOCKED
+        else:
+            blk[0, :, y : y + length, x] = BLOCKED
+    for _, c, _ in rows:
+        blk[0, :, c // nx, c % nx] = 0
+    params = [1000, 1414, 200, 1000, 8000, 500, 1500, 200, 6, 2_000_000, 0, 0]
+    params += [1_000_000, 1_000_000, 0, 0, 2, 600, 500, 800, 0, 0, 4, 64, 65536, 15, 10_000, 0, 0, 0, 0, 0]
+    aux = insert_section(plan.section(list(range(len(names)))), plan.cross_section())
+    return (
+        nx,
+        ny,
+        nl,
+        1,
+        blk,
+        np.zeros((1, ny, nx), dtype=np.uint32),
+        np.array([1000] * nl, dtype=np.int64),
+        np.array(off, dtype=np.int32).reshape(-1, 2),
+        idx,
+        np.array(rows, dtype=np.int64).reshape(-1, 3),
+        np.array(pin_ptr, dtype=np.int64),
+        np.array(net_ptr, dtype=np.int64),
+        np.array([(0, i + 1, 0, 0) for i in range(len(names))], dtype=np.int64).reshape(-1, 4),
+        np.arange(len(names), dtype=np.int64),
+        np.zeros((2, 1, nl + 1, ny, nx), dtype=np.uint16),
+        np.array(params, dtype=np.int64),
+        np.array(aux, dtype=np.int64),
+    )
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_a_built_crossing_plan_routes_to_the_same_bytes_in_both_kernels(split: bool) -> None:
+    """End to end: the zones and crossing sections ``build_zones`` writes for the drawn pair (a drawn region,
+    or a split ground's outline) route to the same bytes in the native kernel and the Python reference."""
+    pytest.importorskip("copperlint_native")
+    from copperlint import _native
+    from copperlint.solver.route.negotiate import route_grid2_py
+
+    if _native.NATIVE is None:
+        pytest.skip("copperlint_native is built with another kernel version")
+    plan = crossing_plan(split=split)
+    for seed in range(2):
+        args = plan_call(plan, seed)
+        want = route_grid2_py(*args)
+        assert want is not None
+        assert _native.NATIVE.route_grid2(*args) == want, seed
+
+
+def test_a_crossing_net_whose_window_is_far_off_its_way_is_priced() -> None:
+    """``far_window``: pads on both sides of the outline, the only open gate cell far along it."""
+    nx = 40
+    inside = np.zeros((20, nx), dtype=np.bool_)
+    inside[:, :20] = True
+    opened = np.zeros_like(inside)
+    opened[0, 19] = True
+    pads = np.array([10 * nx + 18, 10 * nx + 22], dtype=np.int64)
+    assert zmod.far_window(pads, inside.ravel(), opened, nx), "straight 4 cells, through the window ~22"
+    opened[10, 19] = True
+    assert not zmod.far_window(pads, inside.ravel(), opened, nx), "a window on the way"
+    assert not zmod.far_window(pads[:1], inside.ravel(), opened, nx), "pads on one side"

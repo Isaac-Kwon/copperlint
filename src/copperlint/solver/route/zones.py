@@ -43,7 +43,8 @@ rule folds; the count is never above what the rule reports on the same centrelin
 Per (net, zone) the net gets a mask bit in one of four masks: ``wall_in`` (closed on the interior),
 ``wall_gate`` (closed on the gate band), ``price_in`` / ``price_gate`` (a search price instead of a wall).
 A pair is priced instead of walled when walling it cannot work (a pad of the net lies in the walled cells, a
-crossing net's zone has no window at all), when the mode is ``cost``, or when ``zone_wall_min_speed`` says so;
+crossing net's zone has no window at all, or its nearest window lies far off its pads' straight way), when the
+mode is ``cost``, or when ``zone_wall_min_speed`` says so;
 each such pair is listed in ``ZonePlan.cost_only`` and in the notes, never silently.
 
 Nothing here reads copper or writes a file: the builder returns a value; ``ZonePlan.aux_section`` is the
@@ -102,13 +103,20 @@ from copperlint.rules.engine import ActiveRule, rule_context
 from copperlint.rules.params import OverrideIndex, net_key, resolve_params, with_overrides
 from copperlint.rules.registry import REGISTRY
 from copperlint.solver.route.grid import Grid
+from copperlint.solver.route.key import LIM
 
 if TYPE_CHECKING:
     from copperlint.solver.route.refs import RefPlan
 
 MAX_ZONES: Final = 16
-"""At most 16 zones (heuristic, as ``MAX_CLASSES``): the kernel masks are 16 bits. Later zones are dropped
-with a note."""
+"""At most 16 zones (heuristic, as ``MAX_CLASSES``): the kernel masks are 16 bits. Past it the partitions'
+main zones are kept first, then the twins (``:outline``, ``:unzoned``) and the body zones in build order;
+each dropped zone gets a note."""
+FAR_WINDOW_FACTOR: Final = 3
+"""A crossing net is priced on a zone's gate band, not walled, when the shortest way between a pad inside and
+a pad outside through an open gate cell is longer than this many times the straight distance between any pad
+inside and any pad outside (octile cell distance, obstacles not counted; heuristic). Such a wall forces a
+long detour, and its search floods the board."""
 MODE_CODE: Final = {"cost": 1, "wall": 2}
 """Mode word of the ``ZONES`` section."""
 ZONES_TAG: Final = 4
@@ -148,6 +156,8 @@ class Zone:
     cells: int
     gate_cells: int
     window_cells: int
+    """Cells of the zone's crossing windows (its own, and those of a zone it shares an outline with, near it);
+    0 when it has none. The ``window`` runs are the uncounted cells (``uncounted_cells``), not these."""
     w_q16: int
     min_nm: int
     """Partition zone: ``min_net_inside_mm`` in nm. Body zone: the allowance ``max_under_mm`` in nm."""
@@ -171,6 +181,9 @@ class Zone:
     """``inside`` (the partition's PART-AD region: foreign nets, and crossing nets where the crossing rule
     measures the same outline), ``outline`` (the split ground's outline the crossing rule measures instead),
     ``unzoned`` (the analog region closed to nets of parts outside every partition, no windows), ``body``."""
+    uncounted_cells: int = 0
+    """Cells of the ``window`` runs: where a move across the outline is neither walled nor counted (the
+    windows grown by one cell, and the cells next to an earlier zone that shares the outline)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -374,6 +387,7 @@ class ZonePlan:
                     "cells": z.cells,
                     "gate_cells": z.gate_cells,
                     "window_cells": z.window_cells,
+                    "uncounted_cells": z.uncounted_cells,
                     "layer_mask": z.layer_mask,
                     "role": z.role,
                 }
@@ -611,6 +625,11 @@ class _Z:
     """Cells where a move across the outline is not counted: windows grown by one cell, and the cells of an
     earlier zone it shares an outline with (that zone counts the crossing)."""
     has_window: bool = False
+    """A window opens a cell of the gate band (else a crossing net can only be priced there)."""
+    window_count: int = 0
+    """Cells of the zone's windows (its own, and a zone's it shares an outline with, near it)."""
+    opened: NDArray[np.bool_] | None = None
+    """Cells of the gate band a window opens."""
 
 
 def _known(mask: NDArray[np.bool_] | None) -> NDArray[np.bool_]:
@@ -641,6 +660,7 @@ def _finish(live: Sequence[_Z]) -> None:
         if z.kind == "body":
             z.gate = np.zeros_like(z.inside)
             z.count_win = np.zeros_like(z.inside)
+            z.opened = np.zeros_like(z.inside)
             continue
         cwin = z.windows.copy()
         exempt = np.zeros_like(z.inside)
@@ -655,9 +675,12 @@ def _finish(live: Sequence[_Z]) -> None:
                 if m < k:
                     exempt |= (o.inside | o.on) & here
         grown = dilate(cwin) if cwin.any() else cwin
-        z.gate = gate_mask(z.inside) & ~grown
+        band = gate_mask(z.inside)
+        z.gate = band & ~grown
         z.count_win = grown | exempt
-        z.has_window = bool(cwin.any())
+        z.opened = band & grown
+        z.has_window = bool(z.opened.any())
+        z.window_count = int(cwin.sum())
 
 
 def active_of(rule_id: str, active: Mapping[str, ActiveRule] | None, intent: Mapping[str, Any]) -> ActiveRule:
@@ -735,8 +758,9 @@ def _crossing_rule(
 def fold_nm(excursion: int, pitch: int) -> int:
     """The kernel's fold length for the crossing rule's ``min_excursion_mm`` (nm) on a grid of ``pitch``:
     the excursion plus two pitches (a grid run is shorter than the copper the lint measures by the parts of
-    its two end moves, and corner chamfers shorten it; heuristic), 0 when the rule folds nothing."""
-    return excursion + 2 * pitch if excursion > 0 else 0
+    its two end moves, and corner chamfers shorten it; heuristic), 0 when the rule folds nothing; at most
+    ``LIM``, the largest fold the kernel takes (a longer one folds every run all the same)."""
+    return min(excursion + 2 * pitch, LIM) if excursion > 0 else 0
 
 
 def build_zones(
@@ -966,9 +990,16 @@ def build_zones(
     # ---- relate: zones with no net pair are no zone at all
     live = [z for z in built if z.foreign or z.crossing]
     if len(live) > MAX_ZONES:
-        for z in live[MAX_ZONES:]:
-            notes.append(f"zone {z.id}: past {MAX_ZONES} zones, not built")
-        live = live[:MAX_ZONES]
+        # a partition's main zone first, then the twins and the body zones, each in build order
+        keep = set(
+            sorted(
+                range(len(live)), key=lambda i: (live[i].role != "inside" or live[i].kind != "partition", i)
+            )[:MAX_ZONES]
+        )
+        for i, z in enumerate(live):
+            if i not in keep:
+                notes.append(f"zone {z.id}: past {MAX_ZONES} zones, not built")
+        live = [z for i, z in enumerate(live) if i in keep]
     if not live:
         _unknowns(notes, (ad_ctx, gnd_ctx, adu_ctx, speed_ctx))
         return ZonePlan(zp.mode, zp.zone_mult, (), (), {}, (), tuple(notes), grid.p, len(lay.specs))
@@ -984,7 +1015,7 @@ def build_zones(
             to_runs(_known(z.count_win)),
             int(z.inside.sum()),
             int(_known(z.gate).sum()),
-            int(_known(z.count_win).sum()),
+            z.window_count,
             z.w_q16,
             z.min_nm,
             z.l0_nm,
@@ -995,6 +1026,7 @@ def build_zones(
             to_runs(z.on),
             z.fold,
             z.role,
+            int(_known(z.count_win).sum()),
         )
         for k, z in enumerate(live)
     )
@@ -1044,6 +1076,8 @@ def build_zones(
                 (inside_f if z.family == "unzoned" else gate_f)[cells_of(net)].any()
             ):
                 reason = "pin_inside"
+            elif z.family == "window" and far_window(cells_of(net), inside_f, _known(z.opened), grid.nx):
+                reason = "far_window"
             if reason:
                 row[3] |= bit
                 if reason != "mode":
@@ -1149,8 +1183,37 @@ def _cost_only(out: list[CostOnly], notes: list[str], net: str, zone: str, reaso
         "no_window": "the zone has no crossing window",
         "speed": "its speed rank is below zone_wall_min_speed",
         "net_limit": "the net has a limit of its own, which one wall cannot follow",
+        "far_window": f"its nearest window is over {FAR_WINDOW_FACTOR} times farther than its straight way",
     }[reason]
     notes.append(f"net {net}, zone {zone}: priced, not walled ({why})")
+
+
+def _min_octile(p: NDArray[np.int64], q: NDArray[np.int64], nx: int) -> NDArray[np.int64]:
+    """Per cell of ``p``, the octile distance (10 per orthogonal, 14 per diagonal step) to the nearest cell of
+    ``q`` (flat indices, both non-empty)."""
+    qx, qy = q % nx, q // nx
+    out = np.empty(p.size, dtype=np.int64)
+    for at in range(0, p.size, 256):
+        c = p[at : at + 256]
+        dx = np.abs(c[:, None] % nx - qx[None, :])
+        dy = np.abs(c[:, None] // nx - qy[None, :])
+        out[at : at + 256] = (10 * np.maximum(dx, dy) + 4 * np.minimum(dx, dy)).min(axis=1)
+    return out
+
+
+def far_window(
+    cells: NDArray[np.int64], inside: NDArray[np.bool_], opened: NDArray[np.bool_], nx: int
+) -> bool:
+    """The net's pads (``cells``, flat) lie on both sides of ``inside`` and the way through the nearest open
+    gate cell (``opened``) is longer than ``FAR_WINDOW_FACTOR`` times the straight way between them."""
+    on = inside[cells]
+    a, b = cells[on], cells[~on]
+    w = np.flatnonzero(opened).astype(np.int64)  # pyright: ignore[reportUnknownMemberType]
+    if not a.size or not b.size or not w.size:
+        return False
+    straight = int(_min_octile(a, b, nx).min())
+    detour = int((_min_octile(w, a, nx) + _min_octile(w, b, nx)).min())
+    return detour > FAR_WINDOW_FACTOR * straight
 
 
 def _allowance(ctx: RuleContext, sub: adu.Subject) -> int:
