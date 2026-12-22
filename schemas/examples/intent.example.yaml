@@ -392,7 +392,7 @@ routing:                         # what `copperlint route` does with the nets
       - {net: +3V3, width_mm: 0.4}
     joins:
       - {pad: J_USB.SH, join: solid, reason: "shield tab carries the ESD current"}
-    params: {iterations: 30, zone_mode: off, zone_mult: 8000}   # zone_mode: off (default) | cost | wall; zones need approved analog / digital partitions
+    params: {iterations: 30, zone_mode: "off", zone_mult: 8000}   # zone_mode: off (default) | cost | wall; no effect until zone routing is wired; zones need approved analog / digital partitions
     provenance: {by: human}
     status: approved
 

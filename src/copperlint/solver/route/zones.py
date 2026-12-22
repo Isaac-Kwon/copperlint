@@ -16,8 +16,14 @@ inside the region, the reading ``Ring.contains(centre) > 0`` gives), ``gate`` (i
 inside a boundary courtyard or within the margin of it, ``gnd_policy.Windows.contains``). Cell sets are run
 length encoded over the flat cell index ``j * nx + i``.
 
-A foreign net is walled on the interior only: the window cells outside the region stay open to it (the spec
-also names them; the kernel check reads ``interior`` and ``gate`` only, so Z-3 decides).
+A foreign net is walled on the interior only: the window cells outside the region stay open to it. The
+window runs are in the section for the crossing cost and for validation, not for a wall.
+
+Rules are read as the lint engine reads them: the caller passes the engine's ``active_rules`` result, and the
+builder takes each rule's weight, its parameters (ruleset overrides included) and its per-instance overrides
+from it. A partition zone is built only for a PART-AD that runs, a body zone only for an AN-DIG-UNDER that
+runs (a rule that only lacks tracks, which routing is about to make, counts as running). Crossing nets get a
+gate wall or price only when a crossing rule is registered; none is yet.
 
 Per (net, zone) the net gets a mask bit in one of four masks: ``wall_in`` (closed on the interior),
 ``wall_gate`` (closed on the gate band), ``price_in`` / ``price_gate`` (a search price instead of a wall).
@@ -34,7 +40,7 @@ to throw-away contexts and come back as notes, once, so they do not pile up in a
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import Any, Final, Literal
@@ -58,12 +64,14 @@ from copperlint.intent.zone_params import (
 )
 from copperlint.rules.base import RuleContext
 from copperlint.rules.builtin import _mixed as mx
+from copperlint.rules.builtin import _signal
 from copperlint.rules.builtin import an_dig_under as adu
 from copperlint.rules.builtin import gnd_policy as gnd
 from copperlint.rules.builtin import part_ad as pad
 from copperlint.rules.builtin._prox import facts_nets
 from copperlint.rules.builtin._soft_common import poses
-from copperlint.rules.params import resolve_params, with_overrides
+from copperlint.rules.engine import ActiveRule, rule_context
+from copperlint.rules.params import OverrideIndex, net_key, resolve_params, with_overrides
 from copperlint.rules.registry import REGISTRY
 from copperlint.solver.route.grid import Grid
 
@@ -102,11 +110,13 @@ class Zone:
     l0_nm: int
     """Partition zone: the board's size constant. Body zone: ``max(allowance, 1 mm)``."""
     limit: int
-    """Crossings allowed (PART-CROSS ``max_crossings``, 0)."""
+    """Crossings allowed by the crossing rule (0 while none is registered)."""
     subject: str = ""
     """Partition id, or the key of the part whose body this is."""
     partition_kind: str = ""
     """``analog`` / ``digital`` for a partition zone."""
+    w_cross_q16: int = 0
+    """Weight of the crossing rule in Q16; 0 until a crossing rule is registered."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,14 +166,14 @@ class ZonePlan:
                 words.append(len(runs))
                 for start, length in runs:
                     words += [start, length]
-            words += [z.w_q16, z.min_nm, z.l0_nm, z.limit, 0 if z.kind == "partition" else 1]
+            words += [z.w_q16, z.w_cross_q16, z.min_nm, z.l0_nm, z.limit, 0 if z.kind == "partition" else 1]
         for nz in self.nets:
             words += [nz.wall_in, nz.wall_gate, nz.price_in, nz.price_gate, *nz.mst_q16]
         return words
 
     def aux_section(self) -> list[int]:
-        """``[tag, length, *payload]``, for the end of the kernel's ``aux`` (after WARM and FORCE); empty when
-        there is no zone, so the call is as it was without zones."""
+        """``[tag, length, *payload]``; empty when there is no zone, so the call is as it was without zones.
+        Tags in ``aux`` ascend: put the section in tag order with :func:`insert_section`."""
         body = self.payload()
         if not body:
             return []
@@ -352,30 +362,89 @@ class _Z:
     has_window: bool
 
 
+def _active_of(
+    rule_id: str, active: Mapping[str, ActiveRule] | None, intent: Mapping[str, Any]
+) -> ActiveRule:
+    """The engine's view of ``rule_id``; without a caller's map, the rule as it runs with weight 1 and the
+    intent's board-level parameters."""
+    if active is not None and rule_id in active:
+        return active[rule_id]
+    rule = REGISTRY.get(rule_id)
+    resolved, issues = resolve_params(rule, intent, {})
+    return ActiveRule(rule, None, 1.0, "ran", None, resolved, tuple(issues))
+
+
+def _usable(act: ActiveRule) -> bool:
+    """A rule that runs, or one that only lacks inputs routing is about to produce (tracks, vias)."""
+    if act.status == "ran":
+        return True
+    return act.status == "not_applicable" and not (act.rule.needs - {"tracks", "vias"})
+
+
 def _ctx(
-    base: RuleContext, rule_id: str, weights: Mapping[str, float], intent: Mapping[str, Any]
+    base: RuleContext,
+    act: ActiveRule,
+    intent: Mapping[str, Any],
+    overrides: OverrideIndex | None,
 ) -> RuleContext:
-    """A context of its own for ``rule_id``, as the engine builds one: the rule's weight, its parameters
-    resolved against the intent (board level), and collectors of its own, so its unknowns are not the
-    caller's."""
-    resolved, issues = resolve_params(REGISTRY.get(rule_id), intent, {})
-    ctx = replace(
-        base,
-        rule_id=rule_id,
-        weight=float(weights.get(rule_id, 1.0)),
-        unknowns=list(issues),
-        fab_applied={},
-        used=set(),
-        matched=set(),
-        overrides=None,
-        board_params=dict(resolved),
-        params={name: p.value for name, p in resolved.items()},
+    """A context of its own for ``act``, as the engine builds one (weight, resolved parameters, per-instance
+    overrides, the lint's facts), with collectors of its own, so its unknowns are not the caller's."""
+    ctx = rule_context(
+        act,
+        base.fab,
+        base.facts,
+        unknowns=list(act.issues),
+        overrides=overrides,
     )
     return ctx
 
 
-def _w_q16(weights: Mapping[str, float], rule_id: str) -> int:
-    return round(float(weights.get(rule_id, 1.0)) * Q16)
+def _w_q16(act: ActiveRule) -> int:
+    return round(float(act.weight) * Q16)
+
+
+@dataclass(frozen=True, slots=True)
+class _Cross:
+    """The crossing rule as the builder needs it: its weight, the crossings it allows, and which nets have
+    a limit of their own (those pairs are priced, not walled)."""
+
+    w_q16: int
+    limit: int
+    own_limit: Callable[[str], bool]
+
+
+CROSSING_RULE: Final = "PART-CROSS"
+PART_AD_RULE: Final = "PART-AD"
+
+
+def _crossing_rule(
+    static: BoardStatic,
+    intent: Mapping[str, Any],
+    base: RuleContext,
+    active: Mapping[str, ActiveRule] | None,
+    overrides: OverrideIndex | None,
+    notes: list[str],
+) -> _Cross | None:
+    """The registered crossing rule; ``None`` (reason in ``notes``) while there is none or it is off."""
+    if CROSSING_RULE not in REGISTRY:
+        notes.append("no crossing rule is registered: crossing nets are neither walled nor priced")
+        return None
+    act = _active_of(CROSSING_RULE, active, intent)
+    if not _usable(act):
+        notes.append(f"{CROSSING_RULE} does not run: crossing nets are neither walled nor priced")
+        return None
+    ctx = _ctx(base, act, intent, overrides)
+    declared = act.rule.params
+    if "max_crossings" not in declared:
+        return _Cross(_w_q16(act), 0, lambda _n: False)
+    ctx = with_overrides(ctx, static, intent, declared)
+    board = int(ctx.limit_for("max_crossings", declared).value)
+    per_net = "net" in declared["max_crossings"].keys
+
+    def own_limit(net: str) -> bool:
+        return per_net and int(ctx.limit_for("max_crossings", declared, (net_key(net),)).value) != board
+
+    return _Cross(_w_q16(act), board, own_limit)
 
 
 def build_zones(
@@ -389,7 +458,8 @@ def build_zones(
     facts: Mapping[str, Any],
     fab: Mapping[str, Any] | None = None,
     params: ZoneParams | None = None,
-    weights: Mapping[str, float] | None = None,
+    active: Mapping[str, ActiveRule] | None = None,
+    overrides: OverrideIndex | None = None,
     speed_rank: Mapping[str, int] | None = None,
 ) -> ZonePlan | None:
     """The zones of one routing call; ``None`` in mode ``off``. When no zone relates any net to a zone the
@@ -399,15 +469,17 @@ def build_zones(
     ``grid`` is the routing grid, ``layers`` the grid layer indices that take tracks (every zone is built
     on all of them: PART-AD and AN-DIG-UNDER project every layer), ``nets`` the net names in the kernel's
     net order (the per-net masks follow it). ``params`` defaults to mode ``wall`` here (the intent's own
-    default is ``off``, see ``intent_zone_params``). ``weights`` maps a rule id to its weight (default 1);
-    ``speed_rank`` maps a net to its speed rank (0 quiet .. 3 fast; a net it does not list counts as 1, slow)
-    for ``zone_wall_min_speed``. The rules' unknowns come back in ``notes``; nothing is logged elsewhere.
+    default is ``off``, see ``intent_zone_params``). ``active`` is the engine's ``active_rules`` result by
+    rule id and ``overrides`` its per-instance override index: weights, parameters and the on / off state
+    come from them as in the lint run (a rule that is off gives no zone). ``speed_rank`` replaces the
+    ranks of the nets it lists (0 quiet .. 3 fast); every other net has the rank ``_signal.speed_rank``
+    gives it, so a quiet net is never taken for a slow one. The rules' unknowns come back in ``notes``;
+    nothing is logged elsewhere.
     Deterministic: zones by partition id then part key, nets in the given order, no floats in the cell sets.
     """
     zp = params or ZoneParams(mode="wall")
     if zp.mode == "off" or not layers:
         return None
-    weights = weights or {}
     base = RuleContext("PART-AD", 1.0, fab or {}, facts=facts)
     notes: list[str] = []
     cost_only: list[CostOnly] = []
@@ -416,16 +488,28 @@ def build_zones(
     kinds = facts_nets(facts)
 
     # ---- the rules' own views, each with a context of its own
-    ad_ctx = with_overrides(_ctx(base, "PART-AD", weights, intent), static, intent, pad.PARAMS)
-    lay = pad.zone_layout(static, placement, intent, ad_ctx)
-    relations = pad.relations_of(lay)
-    mst = pad.mst_inside(static, lay)
+    ad_act = _active_of(PART_AD_RULE, active, intent)
+    adu_act = _active_of(adu.RULE_ID, active, intent)
+    ad_ctx = with_overrides(_ctx(base, ad_act, intent, overrides), static, intent, pad.PARAMS)
+    gnd_ctx = _ctx(base, _active_of(gnd.RULE_ID, active, intent), intent, overrides)
+    adu_ctx = with_overrides(_ctx(base, adu_act, intent, overrides), static, intent, adu.PARAMS)
+    speed_ctx = replace(base, unknowns=[])
+    cross_notes: list[str] = []
+    cross = _crossing_rule(static, intent, base, active, overrides, cross_notes)
+    use_ad, use_adu = _usable(ad_act), _usable(adu_act)
+    if not use_ad:
+        notes.append(f"{PART_AD_RULE} is off or not applicable: no partition zone")
+    if not use_adu:
+        notes.append(f"{adu.RULE_ID} is off or not applicable: no body zone")
+    lay = pad.zone_layout(static, placement, intent, ad_ctx)  # the pad lists serve the body zones too
+    relations = pad.relations_of(lay) if use_ad else {}
+    mst = pad.mst_inside(static, lay) if use_ad else {}
     include = bool(ad_ctx.param("validity_include_proposed", pad.PARAMS))
     zone_cost = pad.zone_cost(static, intent, ad_ctx)
-    gnd_ctx = _ctx(base, gnd.RULE_ID, weights, intent)
-    win_polys = gnd.bridge_windows(static, placement, intent, gnd_ctx, include_proposed=include)
+    win_polys = (
+        gnd.bridge_windows(static, placement, intent, gnd_ctx, include_proposed=include) if use_ad else {}
+    )
     margin = gnd.bridge_margin(static, intent, gnd_ctx)
-    adu_ctx = with_overrides(_ctx(base, adu.RULE_ID, weights, intent), static, intent, adu.PARAMS)
 
     # ---- pad cells of each net, for the pin-inside rule
     fps = static.footprints
@@ -449,12 +533,14 @@ def build_zones(
     foreign_of: dict[str, tuple[str, ...]] = {}
     crossing_of: dict[str, tuple[str, ...]] = {}
     mst_of: dict[str, dict[str, int]] = {}
+    own_allow: dict[str, set[str]] = {}
+    """Body zone id -> nets whose allowance differs from the subject's (priced, not walled)."""
 
     def add(z: Zone, inside: NDArray[np.bool_], gate: NDArray[np.bool_], has_window: bool) -> None:
         built.append(_Z(z, inside, gate, has_window))
 
     # ---- partition zones (by partition id)
-    for sp, reg in zip(lay.specs, lay.regions, strict=True):
+    for sp, reg in zip(lay.specs if use_ad else (), lay.regions if use_ad else (), strict=True):
         per = relations[sp.pid]
         if reg is None:
             notes.append(f"zone {sp.pid}: the partition has no region; no zone")
@@ -472,7 +558,7 @@ def build_zones(
         crossing_of[sp.pid] = tuple(
             n
             for n, r in per.items()
-            if r == "crossing" and n in wanted and kinds.get(n) not in ("ground", "power")
+            if cross is not None and r == "crossing" and n in wanted and kinds.get(n) == "signal"
         )
         mst_of[sp.pid] = mst.get(sp.pid, {})
         add(
@@ -487,12 +573,13 @@ def build_zones(
                 n_in,
                 int(gate.sum()),
                 int(wmask.sum()),
-                _w_q16(weights, "PART-AD"),
+                _w_q16(ad_act),
                 zone_cost.min_net_nm,
                 zone_cost.l0,
-                0,
+                cross.limit if cross is not None else 0,
                 sp.pid,
                 sp.kind,
+                cross.w_q16 if cross is not None else 0,
             ),
             inside,
             gate,
@@ -500,7 +587,7 @@ def build_zones(
         )
 
     # ---- body zones (by part key)
-    subs = adu.subjects(static, intent, adu_ctx)
+    subs = adu.subjects(static, intent, adu_ctx) if use_adu else []
     digital = mx.net_domains(static, intent, adu_ctx).digital
     for sub in sorted(subs, key=lambda s: static.footprints[s.row].key):
         fp = static.footprints[sub.row]
@@ -518,6 +605,14 @@ def build_zones(
             notes.append(f"zone {zid}: the body holds no cell centre at pitch {grid.p} nm; no zone")
             continue
         allow = _allowance(adu_ctx, sub)
+        own = tuple(
+            n
+            for n in foreign
+            if mm_to_nm(float(adu_ctx.limit_for("max_under_mm", adu.PARAMS, (*sub.keys, net_key(n))).value))
+            != allow
+        )
+        if own:
+            own_allow[zid] = set(own)
         rel_of[zid] = dict.fromkeys(foreign, "foreign")
         foreign_of[zid] = foreign
         crossing_of[zid] = ()
@@ -534,7 +629,7 @@ def build_zones(
                 n_in,
                 0,
                 0,
-                _w_q16(weights, adu.RULE_ID),
+                _w_q16(adu_act),
                 allow,
                 max(allow, 1_000_000),
                 0,
@@ -545,6 +640,9 @@ def build_zones(
             False,
         )
 
+    if cross is None and any("crossing" in r.values() for r in rel_of.values()):
+        notes.extend(cross_notes)
+
     # ---- relate: zones with no net pair are no zone at all
     pairs_of: dict[str, bool] = {z.z.id: bool(foreign_of[z.z.id] or crossing_of[z.z.id]) for z in built}
     live = [z for z in built if pairs_of[z.z.id]]
@@ -553,7 +651,7 @@ def build_zones(
             notes.append(f"zone {z.z.id}: past {MAX_ZONES} zones, not built")
         live = live[:MAX_ZONES]
     if not live:
-        _unknowns(notes, (ad_ctx, gnd_ctx, adu_ctx))
+        _unknowns(notes, (ad_ctx, gnd_ctx, adu_ctx, speed_ctx))
         return ZonePlan(zp.mode, zp.zone_mult, (), (), {}, (), tuple(notes))
     zones = tuple(replace(z.z, index=k) for k, z in enumerate(live))
     flat = {z.z.id: (z.inside.ravel(), z.gate.ravel(), z.has_window) for z in live}
@@ -561,9 +659,9 @@ def build_zones(
     # ---- per net masks
     masks: dict[str, list[int]] = {n: [0, 0, 0, 0] for n in nets}
     mst_words: dict[str, list[int]] = {n: [0] * len(zones) for n in nets}
-    ranks_missing = zp.wall_min_speed > 0 and speed_rank is None
-    if ranks_missing:
-        notes.append("zone_wall_min_speed is ignored: no speed ranks were given, every foreign net is walled")
+    ranks: dict[str, int] = {}
+    if zp.wall_min_speed > 0:
+        ranks = {**_signal.speed_rank(static, intent, speed_ctx), **(speed_rank or {})}
     for zone in zones:
         inside_f, gate_f, has_window = flat[zone.id]
         bit = 1 << zone.index
@@ -572,12 +670,10 @@ def build_zones(
             reason = ""
             if zp.mode == "cost":
                 reason = "mode"
-            elif (
-                speed_rank is not None
-                and zp.wall_min_speed > 0
-                and speed_rank.get(net, 1) < zp.wall_min_speed
-            ):
+            elif zp.wall_min_speed > 0 and ranks.get(net, 0) < zp.wall_min_speed:
                 reason = "speed"
+            elif net in own_allow.get(zone.id, ()):
+                reason = "net_limit"
             elif cells_of(net).size and bool(inside_f[cells_of(net)].any()):
                 reason = "pin_inside"
             if reason:
@@ -597,6 +693,8 @@ def build_zones(
             reason = ""
             if zp.mode == "cost":
                 reason = "mode"
+            elif cross is not None and cross.own_limit(net):
+                reason = "net_limit"
             elif not has_window:
                 reason = "no_window"
             elif cells_of(net).size and bool(gate_f[cells_of(net)].any()):
@@ -612,7 +710,7 @@ def build_zones(
     for row in masks.values():
         row[0] &= ~row[2]
         row[1] &= ~row[3]
-    _unknowns(notes, (ad_ctx, gnd_ctx, adu_ctx))
+    _unknowns(notes, (ad_ctx, gnd_ctx, adu_ctx, speed_ctx))
     nz = tuple(
         NetZones(n, masks[n][0], masks[n][1], masks[n][2], masks[n][3], tuple(mst_words[n])) for n in nets
     )
@@ -626,6 +724,29 @@ def build_zones(
         tuple(cost_only),
         tuple(notes),
     )
+
+
+def insert_section(aux: Sequence[int], section: Sequence[int]) -> list[int]:
+    """``aux`` (framed ``[tag, length, *payload]`` sections, tags ascending) with ``section`` put in tag
+    order; ``aux`` as it was when ``section`` is empty."""
+    if not section:
+        return list(aux)
+    tag = section[0]
+    out: list[int] = []
+    at = 0
+    placed = False
+    while at < len(aux):
+        t, n = aux[at], aux[at + 1]
+        if not placed and t > tag:
+            out.extend(section)
+            placed = True
+        if t == tag:
+            raise ValueError(f"aux already has a section with tag {tag}")
+        out.extend(aux[at : at + 2 + n])
+        at += 2 + n
+    if not placed:
+        out.extend(section)
+    return out
 
 
 def _unknowns(notes: list[str], ctxs: Sequence[RuleContext]) -> None:
@@ -645,6 +766,7 @@ def _cost_only(out: list[CostOnly], notes: list[str], net: str, zone: str, reaso
         "pin_inside": "a pad of the net lies in the walled cells",
         "no_window": "the zone has no crossing window",
         "speed": "its speed rank is below zone_wall_min_speed",
+        "net_limit": "the net has a limit of its own, which one wall cannot follow",
     }[reason]
     notes.append(f"net {net}, zone {zone}: priced, not walled ({why})")
 
@@ -671,6 +793,7 @@ __all__ = [
     "ZonePlan",
     "build_zones",
     "gate_mask",
+    "insert_section",
     "intent_zone_params",
     "polygon_mask",
     "read_zone_params",

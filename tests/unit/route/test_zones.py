@@ -13,16 +13,21 @@ from soft_board_builder import MM, simple_facts
 
 import copperlint.rules.builtin  # noqa: F401
 from copperlint.copper.kernels import Ring
-from copperlint.core.model import Polygon
+from copperlint.core.model import Polygon, Routing
 from copperlint.intent.zone_params import DEFAULT_ZONE_MULT, ZoneParams, intent_zone_params, read_zone_params
 from copperlint.rules.base import RuleContext
 from copperlint.rules.builtin import gnd_policy as gp
 from copperlint.rules.builtin import part_ad as pa
+from copperlint.rules.builtin._signal import speed_rank
+from copperlint.rules.engine import active_rules
+from copperlint.rules.registry import REGISTRY, RuleSet
+from copperlint.solver.route import zones as zmod
 from copperlint.solver.route.grid import Grid
 from copperlint.solver.route.zones import (
     ZONES_TAG,
     build_zones,
     gate_mask,
+    insert_section,
     polygon_mask,
     ring_spans,
     to_runs,
@@ -32,6 +37,14 @@ from copperlint.solver.route.zones import (
 GRID = Grid(-4 * MM, -8 * MM, 100_000, 260, 200)
 """Covers the code-built boards (parts between 0 and 20 mm)."""
 LAYERS = (0, 1)
+
+
+def crossing_rule(
+    monkeypatch: pytest.MonkeyPatch, own: frozenset[str] = frozenset(), w_q16: int = 3 * 65536
+) -> None:
+    """Pretend a crossing rule is registered (none is): weight 3, no crossing allowed, ``own`` nets with a
+    limit of their own."""
+    monkeypatch.setattr(zmod, "_crossing_rule", lambda *a, **k: zmod._Cross(w_q16, 0, lambda n: n in own))
 
 
 def build(make: Any, mode: str = "wall", **kw: Any):  # noqa: ANN201
@@ -200,7 +213,10 @@ def test_relation_table_equals_part_ad_foreign_lists(make: Any) -> None:
     )  # partitions by id, then bodies
 
 
-def test_foreign_nets_are_walled_inside_and_crossing_nets_on_the_gate() -> None:
+def test_foreign_nets_are_walled_inside_and_crossing_nets_on_the_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    crossing_rule(monkeypatch)
     _static, _pl, _it, nets, plan = build(mixed_board)
     assert plan is not None
     by = {n.net: n for n in plan.nets}
@@ -218,7 +234,10 @@ def test_foreign_nets_are_walled_inside_and_crossing_nets_on_the_gate() -> None:
         assert len(n.mst_q16) == len(plan.zones)
 
 
-def test_every_zone_is_on_every_track_layer_and_window_cells_are_outside_the_gate() -> None:
+def test_every_zone_is_on_every_track_layer_and_window_cells_are_outside_the_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    crossing_rule(monkeypatch)
     _static, _pl, _it, _nets, plan = build(mixed_board)
     assert plan is not None
     assert {z.layer_mask for z in plan.zones} == {0b11}
@@ -230,7 +249,10 @@ def test_every_zone_is_on_every_track_layer_and_window_cells_are_outside_the_gat
     assert ana.cells == sum(n for _, n in ana.interior)
 
 
-def test_a_partition_with_no_window_prices_its_crossing_nets_and_says_so() -> None:
+def test_a_partition_with_no_window_prices_its_crossing_nets_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    crossing_rule(monkeypatch)
     _static, _pl, _it, _nets, plan = build(mixed_board)
     assert plan is not None
     dig = next(z for z in plan.zones if z.id == "DIG")
@@ -252,7 +274,8 @@ def test_a_foreign_net_with_a_pad_inside_is_priced_with_a_note() -> None:
     assert by["L"].mst_q16[0] > 0  # the pad MST runs inside the region: PART-AD already charges it
 
 
-def test_cost_mode_prices_every_pair_and_lists_none_as_cost_only() -> None:
+def test_cost_mode_prices_every_pair_and_lists_none_as_cost_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    crossing_rule(monkeypatch)
     _static, _pl, _it, _nets, plan = build(mixed_board, "cost")
     assert plan is not None and plan.mode == "cost"
     assert all(n.wall_in == 0 and n.wall_gate == 0 for n in plan.nets)
@@ -275,13 +298,131 @@ def test_wall_min_speed_prices_slower_foreign_nets_when_ranks_are_given() -> Non
     assert ("N3", "ANA", "speed") in {(c.net, c.zone, c.reason) for c in plan.cost_only}
 
 
-def test_min_speed_without_ranks_is_noted_and_walls_everything() -> None:
+def test_min_speed_without_ranks_uses_the_signal_ranks_and_a_quiet_net_is_not_slow() -> None:
     static, pl, it = mixed_board()
+    nets = sorted(n.name for n in static.nets)
+    facts = simple_facts(static)
+    ctx = RuleContext("PART-AD", 1.0, {}, facts=facts)
+    ranks = speed_rank(static, it, ctx)
     plan = build_zones(
-        static, pl, it, grid=GRID, layers=LAYERS, nets=sorted(n.name for n in static.nets),
-        facts=simple_facts(static), params=ZoneParams(mode="wall", wall_min_speed=2),
+        static, pl, it, grid=GRID, layers=LAYERS, nets=nets, facts=facts,
+        params=ZoneParams(mode="wall", wall_min_speed=1),
     )  # fmt: skip
-    assert plan is not None and any("zone_wall_min_speed is ignored" in n for n in plan.notes)
+    assert plan is not None
+    ana = 1 << next(z.index for z in plan.zones if z.id == "ANA")
+    by = {n.net: n for n in plan.nets}
+    for n in zmod_foreign(plan, "ANA"):
+        priced = bool(by[n].price_in & ana)
+        assert priced == (ranks[n] < 1)  # rank 0 (quiet) is priced at min speed 1, never walled as rank 1
+    # a partial map overrides only the nets it lists
+    part = build_zones(
+        static, pl, it, grid=GRID, layers=LAYERS, nets=nets, facts=facts,
+        params=ZoneParams(mode="wall", wall_min_speed=2), speed_rank={"N3": 3},
+    )  # fmt: skip
+    assert part is not None
+    pby = {n.net: n for n in part.nets}
+    assert pby["N3"].wall_in & ana
+
+
+def zmod_foreign(plan: Any, zid: str) -> list[str]:
+    return sorted(n for n, r in plan.relations[zid].items() if r == "foreign")
+
+
+def test_a_rule_that_is_off_builds_no_zone_and_the_engines_weight_is_used() -> None:
+    static, pl, it = mixed_board()
+    nets = sorted(n.name for n in static.nets)
+    facts = simple_facts(static)
+    rs = RuleSet.from_registry(REGISTRY, (), "0.0.1")
+
+    def plan_for(intent: dict[str, Any]) -> Any:
+        act = {a.rule.id: a for a in active_rules(rs, intent, Routing())}
+        return build_zones(
+            static, pl, intent, grid=GRID, layers=LAYERS, nets=nets, facts=facts,
+            params=ZoneParams(mode="wall"), active=act,
+        )  # fmt: skip
+
+    on = plan_for(it)
+    assert on is not None
+    ad = {a.rule.id: a for a in active_rules(rs, it, Routing())}["PART-AD"]
+    ana = next(z for z in on.zones if z.id == "ANA")
+    assert ana.w_q16 == round(ad.weight * 65536) and ad.weight != 1.0
+    prio = {"priorities": {"rules": {"PART-AD": "off", "AN-DIG-UNDER": "off"}}}
+    off = plan_for({**it, **prio})
+    assert off is not None and off.zones == () and off.aux_section() == []
+    assert any("PART-AD is off" in n for n in off.notes) and any(
+        "AN-DIG-UNDER is off" in n for n in off.notes
+    )
+    part_off = plan_for({**it, "priorities": {"rules": {"PART-AD": "off"}}})
+    assert part_off is not None and all(z.kind == "body" for z in part_off.zones)
+
+
+def test_ruleset_parameter_overrides_reach_the_zones() -> None:
+    static, pl, it = mixed_board()
+    nets = sorted(n.name for n in static.nets)
+    rs = RuleSet.from_registry(REGISTRY, (), "0.0.1").with_param_overrides(
+        {"PART-AD": {"min_net_inside_mm": 2.0}}
+    )
+    act = {a.rule.id: a for a in active_rules(rs, it, Routing())}
+    plan = build_zones(
+        static, pl, it, grid=GRID, layers=LAYERS, nets=nets, facts=simple_facts(static),
+        params=ZoneParams(mode="wall"), active=act,
+    )  # fmt: skip
+    assert plan is not None
+    assert next(z for z in plan.zones if z.id == "ANA").min_nm == 2_000_000
+
+
+def test_a_net_with_a_crossing_limit_of_its_own_is_priced_not_walled(monkeypatch: pytest.MonkeyPatch) -> None:
+    crossing_rule(monkeypatch, own=frozenset({"N1"}))
+    _static, _pl, _it, _nets, plan = build(mixed_board)
+    assert plan is not None
+    ana = 1 << next(z.index for z in plan.zones if z.id == "ANA")
+    by = {n.net: n for n in plan.nets}
+    assert by["N1"].price_gate & ana and not by["N1"].wall_gate & ana
+    assert ("N1", "ANA", "net_limit") in {(c.net, c.zone, c.reason) for c in plan.cost_only}
+    assert any("net N1" in n and "limit of its own" in n for n in plan.notes)
+
+
+def test_without_a_crossing_rule_there_is_no_gate_wall_and_the_weight_word_is_zero() -> None:
+    _static, _pl, _it, _nets, plan = build(mixed_board)
+    assert plan is not None
+    assert all(n.wall_gate == 0 and n.price_gate == 0 for n in plan.nets)
+    assert all(z.w_cross_q16 == 0 and z.limit == 0 for z in plan.zones)
+    assert any("no crossing rule is registered" in n for n in plan.notes)
+
+
+def test_a_per_net_body_allowance_makes_that_pair_cost_only() -> None:
+    static, pl, it = mixed_board()
+    nets = sorted(n.name for n in static.nets)
+    facts = simple_facts(static)
+    base = build_zones(
+        static, pl, it, grid=GRID, layers=LAYERS, nets=nets, facts=facts, params=ZoneParams(mode="wall")
+    )
+    assert base is not None
+    body = next(z for z in base.zones if z.kind == "body")
+    net = sorted(base.relations[body.id])[0]
+    assert next(n for n in base.nets if n.net == net).wall_in & (1 << body.index)
+    lim = {
+        "id": "L1", "rule": "AN-DIG-UNDER", "param": "max_under_mm", "value": 3.0, "on": {"net": net},
+        "provenance": {"source": "test"}, "status": "approved",
+    }  # fmt: skip
+    row = {"limits": [lim]}
+    plan = build_zones(
+        static, pl, {**it, **row}, grid=GRID, layers=LAYERS, nets=nets, facts=facts,
+        params=ZoneParams(mode="wall"),
+    )  # fmt: skip
+    assert plan is not None
+    assert (net, body.id, "net_limit") in {(c.net, c.zone, c.reason) for c in plan.cost_only}
+
+
+def test_insert_section_keeps_tags_ascending() -> None:
+    aux = [1, 2, 7, 8, 3, 1, 9, 5, 2, 4, 4, 16, 1, 0]
+    got = insert_section(aux, [4, 3, 1, 2, 3])
+    assert got == [1, 2, 7, 8, 3, 1, 9, 4, 3, 1, 2, 3, 5, 2, 4, 4, 16, 1, 0]
+    assert insert_section([], [4, 1, 0]) == [4, 1, 0]
+    assert insert_section(aux, []) == aux
+    assert insert_section([1, 1, 5], [4, 0]) == [1, 1, 5, 4, 0]
+    with pytest.raises(ValueError):
+        insert_section([4, 0], [4, 0])
 
 
 def test_intent_overrides_reach_the_zones() -> None:
@@ -357,7 +498,8 @@ def test_off_builds_nothing_and_a_board_without_partitions_has_no_section() -> N
     assert none is None
 
 
-def test_aux_section_layout_and_two_runs_give_the_same_words() -> None:
+def test_aux_section_layout_and_two_runs_give_the_same_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    crossing_rule(monkeypatch)
     _static, _pl, _it, nets, plan = build(mixed_board)
     again = build(mixed_board)[4]
     assert plan is not None and again is not None
@@ -374,8 +516,10 @@ def test_aux_section_layout_and_two_runs_give_the_same_words() -> None:
             assert body[at] == len(runs)
             assert body[at + 1 : at + 1 + 2 * len(runs)] == [v for r in runs for v in r]
             at += 1 + 2 * len(runs)
-        assert body[at : at + 5] == [z.w_q16, z.min_nm, z.l0_nm, z.limit, 0 if z.kind == "partition" else 1]
-        at += 5
+        assert body[at : at + 6] == [
+            z.w_q16, z.w_cross_q16, z.min_nm, z.l0_nm, z.limit, 0 if z.kind == "partition" else 1
+        ]  # fmt: skip
+        at += 6
     assert len(body) - at == len(nets) * (4 + len(plan.zones))
 
 
