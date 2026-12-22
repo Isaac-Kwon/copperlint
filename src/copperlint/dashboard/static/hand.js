@@ -5,11 +5,12 @@
 // are in pure.js (handTreeOrder, handZoomBox, handDimSet, handRatsnest, handExtArrows ...).
 import { $, clear, el } from "./dom.js";
 import { t } from "./i18n.js";
+import { fetchMap, mapLegendEl, mapNodes } from "./placemap.js";
 import {
   HAND_GRIDS_NM, PLACEMENT_VALUES, HAND_GRID_DEFAULT, HAND_MAX_ACTIONS, boxOnPicture, fpPolygon, ghostBoxes, handActions, handAlign, handBaseOf, handBin,
   handBoardBox, handBoxAt, handCarry, handDimSet, handDistribute, handDraftParse, handExtArrows, handGhosts, handNewDraft, handNormRot,
   handPoses, handPushStep, handRatsnest, handRebase, handRedo, handRootState, handRotate, handRowCol, handSamePose, handSelected,
-  handSnap, handStale, handStepPick, handTreeOrder, handUndo, handZoomBox, handZoomStage, pictureToBoard, pointOnPicture,
+  handSnap, handStale, mapCellCentre, mapStale, handStepPick, handTreeOrder, handUndo, handZoomBox, handZoomStage, pictureToBoard, pointOnPicture,
 } from "./pure.js";
 
 const NS = ["http:", "", "www.w3.org", "2000", "svg"].join("/"); // the SVG element namespace, not a request
@@ -265,7 +266,7 @@ export function mountPane(container, opts) {
     cid: null, detail: null, meta: null, shapes: [], picked: new Set(), marked: new Set(), kicad: new Set(), base: null,
     mode: "group", scale: 1, seq: 0, timer: null, lastAt: 0, error: "", side: "top", follow: true, sidKey: "",
     pan: { x: 0, y: 0 }, grid: HAND_GRID_DEFAULT, draft: null, draftSid: undefined, drag: null, band: null, space: false, suppress: false,
-    pvTimer: null, pvSeq: 0, pvBusy: false, pvDirty: false, pv: null, bad: new Set(), busy: false, job: null, jobTimer: null,
+    map: null, mapBusy: false, pvTimer: null, pvSeq: 0, pvBusy: false, pvDirty: false, pv: null, bad: new Set(), busy: false, job: null, jobTimer: null,
     sug: null, vm: null, opening: null, unload: null, reconciling: null, binDrag: null,
   };
   try {
@@ -309,7 +310,8 @@ export function mountPane(container, opts) {
   const findings = el("div", { id: id("findings") });
   const part = el("div", { id: id("part") });
   const note = el("div", { id: id("note"), class: "muted" });
-  const side = el("div", { id: id("side"), class: "hand-side" }, score, pvOut, sugOut, findings, part, note);
+  const mapOut = el("div", { id: id("map"), class: "muted hand-map" });
+  const side = el("div", { id: id("side"), class: "hand-side" }, score, pvOut, mapOut, sugOut, findings, part, note);
 
   // the draft bar and the state bar (editing only)
   const B = {};
@@ -339,6 +341,7 @@ export function mountPane(container, opts) {
     el("div", { class: "row-actions" }, count,
       mk("undo", t("hand.bar.undo", "Undo"), () => undo()), mk("redo", t("hand.bar.redo", "Redo"), () => redo()),
       mk("preview", t("hand.bar.preview", "Preview"), () => runPreview(true)),
+      mk("map", t("map.show", "Where can it go?"), () => toggleMap()),
       mk("apply", t("hand.bar.apply", "Apply"), () => apply()), mk("discard", t("hand.bar.discard", "Discard"), () => discard())),
     el("div", { class: "row-actions" },
       el("label", { class: "chk" }, el("span", { text: t("hand.bar.grid", "Grid") }), " ", grid),
@@ -727,6 +730,11 @@ export function mountPane(container, opts) {
       const b = boxOnPicture(S.meta, f.bbox_mm, W);
       canvas.append(rect(b, { class: "hand-dim" }, title([f.ref, f.value].filter(Boolean).join(" "))));
     }
+    if (S.map && S.map.cid === S.cid && S.meta) {
+      const g = svg("g", { class: "pm-layer", opacity: mapIsStale() ? "0.15" : "1" });
+      for (const n of mapNodes(S.meta, W, S.map.view, { patId: id("pm-hatch"), onCell: (c, v) => mapPick(c, v) })) g.append(n);
+      canvas.append(g);
+    }
     for (const m of vm.members) canvas.append(drawMember(m, vm, W));
     for (const l of vm.ratsnest) {
       const a = pointOnPicture(S.meta, l.a, W);
@@ -827,6 +835,8 @@ export function mountPane(container, opts) {
   }
 
   function drawPreview() {
+    clear(mapOut);
+    if (S.map && S.map.cid === S.cid) mapOut.append(mapLegendEl(S.map.view, mapIsStale()));
     clear(pvOut);
     const r = S.pv;
     if (!r) return;
@@ -1066,6 +1076,54 @@ export function mountPane(container, opts) {
     placeAt(k, handSnap(x, S.grid), handSnap(y, S.grid));
   });
 
+  // ---- placement colour map: it only shows; a click on a cell places the part as a drag would ----
+  const mapSig = () => {
+    const d = mineDraft();
+    return `${S.detail?.state_hash ?? ""}|${JSON.stringify(d ? handActions(d) : [])}`;
+  };
+  const mapIsStale = () => !!S.map && (S.map.sig !== mapSig() || mapStale(S.map.view, S.map.view.state_hash, S.map.view.draft_hash ?? ""));
+  function hideMap() {
+    if (!S.map) return false;
+    S.map = null;
+    draw();
+    return true;
+  }
+  function mapPick(c, v) {
+    const key = S.map?.key;
+    if (!key || !canEdit()) return;
+    const [x, y] = mapCellCentre(v, c.col, c.row);
+    placeAt(key, x, y);
+  }
+  async function toggleMap() {
+    if (S.map && !mapIsStale()) return void hideMap();
+    const ks = movable(pickedKeys());
+    if (ks.length !== 1 || !S.cid || S.mapBusy) return say(t("map.hand.one", "Pick exactly one part to see where it can go."));
+    const key = ks[0];
+    const body = { ref: refOf(key), cluster: S.cid };
+    const d = mineDraft();
+    const actions = d ? handActions(d) : [];
+    if (actions.length) {
+      body.actions = actions;
+      if (d.base_state_hash) body.expected_state_hash = d.base_state_hash;
+    }
+    if (S.vm?.bin?.some((m) => (m.key ?? m.sid) === key)) {
+      const st = S.vm.stage;
+      const [x, y] = pictureToBoard(S.meta, vp().w / 2 - st.left, vp().h / 2 - st.top, st.width);
+      body.centre_nm = [Math.round(x * NM), Math.round(y * NM)];
+    }
+    const sig = mapSig();
+    S.mapBusy = true;
+    say("");
+    const r = await fetchMap(opts.api, sid(), body);
+    S.mapBusy = false;
+    if (r.view) S.map = { view: r.view, key, cid: S.cid, sig };
+    else {
+      S.map = null;
+      say(r.text);
+    }
+    draw();
+  }
+
   function placeAt(key, x, y) {
     if (isLocked(key)) return say(t("hand.gesture.locked", "{refs}: locked in KiCad, so it does not move.", { refs: refOf(key) }));
     const rotNow = poses()[key]?.[2] ?? 0;
@@ -1087,6 +1145,7 @@ export function mountPane(container, opts) {
     let handled = true;
     if (k === "Escape") {
       if (S.drag || S.band || S.panDrag) cancelDrag();
+      else if (S.map) hideMap();
       else if (S.picked.size) {
         S.picked = new Set();
         draw();
@@ -1100,6 +1159,8 @@ export function mountPane(container, opts) {
       redo();
     } else if (mod || e.altKey) {
       handled = false;
+    } else if (k === "m" || k === "M") {
+      toggleMap();
     } else if (!editable) {
       handled = false;
     } else if (k === "r" || k === "R") {

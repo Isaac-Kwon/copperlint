@@ -358,3 +358,7 @@ table.why-table td { vertical-align: top; overflow-wrap: anywhere; }
 .pm-sw.c0 { background: #2166ac; } .pm-sw.c1 { background: #4393c3; } .pm-sw.c2 { background: #92c5de; } .pm-sw.c3 { background: #d1e5f0; }
 .pm-sw.c5 { background: #fee0b6; } .pm-sw.c6 { background: #fdb863; } .pm-sw.c7 { background: #e08214; } .pm-sw.c8 { background: #b35806; }
 .pm-stale-note { color: var(--soft); font-weight: 700; }
+.hand-canvas .pm-cell.pick, svg .pm-cell.pick { pointer-events: all; cursor: pointer; }
+.hand-canvas .pm-hatch-line { stroke: var(--muted); }
+.hand-canvas .pm-check { stroke: var(--text); stroke-width: 1.5; }
+.hand-canvas .pm-cell.here { stroke: var(--text); stroke-dasharray: 2 2; }

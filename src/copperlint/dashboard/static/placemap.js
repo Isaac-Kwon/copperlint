@@ -1,6 +1,13 @@
 // The placement colour map in the board view: for the one picked part, how the lint key would change if its origin
 // moved to each grid point around it. Read only: it never moves anything and cells are not clickable here. The
 // numbers come from the daemon (ints, nm); the numbers-to-picture rules are in pure.js. DOM code only.
+//
+// Response fields read (the daemon's placement-map answer is the engine body in int nm, plus session and draft_hash):
+//   state_hash, draft_hash?, ref, pitch_nm, i0, j0, nx, ny (cell (col,row) has centre ((i0+col)*pitch_nm, (j0+row)*pitch_nm)),
+//   state[] (0 none, 1 off, 2 predicted, 3 exact), colour[] (0..8; -1 = HARD up), dc[], dm[], ds[], dh[] (ints, row-major),
+//   hard_down[] (cell indexes), here (cell index | null), clip, exact[] ([cell, [[rule, ds], ...]]), not_repriced[],
+//   pitch_raised_from (nm, optional). A compact `rows` (one char per cell) may replace state and colour.
+// Request body: {ref, rot_mdeg?, pitch_nm?, radius_nm?, centre_nm?, exact_cells?, cluster?, actions?, expected_state_hash?}.
 import { $, clear, el } from "./dom.js";
 import { t } from "./i18n.js";
 import { MAP_OPACITY, MAP_PALETTE, MAP_STATE, boxOnPicture, mapCellBox, mapCellFacts, mapCells, mapLegend, mapStale, mapUnavailable, mapValid } from "./pure.js";
@@ -40,7 +47,19 @@ export function clearMap() {
 
 export const mapShown = () => !!M.view;
 
-/** Ask the daemon for the map of `ref` (no draft: the board as it is). 404 and 501 mean the daemon has none. */
+/** One request: {view} on success, {unavailable: true} for a daemon without the route (404, 501), else {error, text}. */
+export async function fetchMap(api, sid, body) {
+  try {
+    const doc = await api.placementMap(sid, body);
+    if (!mapValid(doc)) throw Object.assign(new Error("bad map"), { status: 502 });
+    return { view: doc };
+  } catch (e) {
+    if (mapUnavailable(e?.status)) return { unavailable: true, text: t("map.unavailable", "This daemon cannot make a colour map.") };
+    return { error: true, text: e?.code === "locked" ? t("map.locked", "This part is locked, so it has no map.") : t("map.failed", "The colour map could not be made.") };
+  }
+}
+
+/** Ask the daemon for the map of `ref` in the board view (the board as it is, no draft). */
 export async function requestMap(ref, body = {}) {
   const d = M.deps;
   const sid = d?.sid();
@@ -48,22 +67,12 @@ export async function requestMap(ref, body = {}) {
   M.busy = true;
   M.note = "";
   d.redraw();
-  try {
-    const doc = await d.api().placementMap(sid, { ref, ...body });
-    if (!mapValid(doc)) throw Object.assign(new Error("bad map"), { status: 502 });
-    M.view = doc;
-    M.ref = ref;
-    M.unavailable = false;
-  } catch (e) {
-    if (mapUnavailable(e?.status)) {
-      M.unavailable = true;
-      M.note = t("map.unavailable", "This daemon cannot make a colour map.");
-    } else {
-      M.note = e?.code === "locked" ? t("map.locked", "This part is locked, so it has no map.") : t("map.failed", "The colour map could not be made.");
-      d.toast?.(M.note, true);
-    }
-    M.view = null;
-  }
+  const r = await fetchMap(d.api(), sid, { ref, ...body });
+  M.view = r.view ?? null;
+  M.ref = r.view ? ref : "";
+  M.unavailable = !!r.unavailable;
+  M.note = r.text ?? "";
+  if (r.error) d.toast?.(M.note, true);
   M.busy = false;
   d.redraw();
 }
@@ -78,9 +87,9 @@ function ensureLayer() {
   return M.svg;
 }
 
-function hatchDefs() {
+function hatchDefs(patId) {
   const defs = svgEl("defs");
-  const pat = svgEl("pattern", { id: HATCH, width: 6, height: 6, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });
+  const pat = svgEl("pattern", { id: patId, width: 6, height: 6, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });
   pat.append(svgEl("line", { x1: 0, y1: 0, x2: 0, y2: 6, class: "pm-hatch-line", "stroke-width": 1.5 }));
   defs.append(pat);
   return defs;
@@ -99,6 +108,49 @@ function tipText(v, c) {
   return lines.join("\n");
 }
 
+/**
+ * The nodes of a map on a stage `width` pixels wide. `patId` names the hatch pattern (unique in the document).
+ * With `onCell(cell, view)` every cell that is not off board is a click target (the Hand tab); without it the
+ * layer is only a picture.
+ */
+export function mapNodes(meta, width, v, { stale = false, patId = HATCH, onCell = null } = {}) {
+  const out = [hatchDefs(patId)];
+  for (const c of mapCells(v)) {
+    if (c.state === MAP_STATE.off) continue;
+    const b = boxOnPicture(meta, mapCellBox(v, c.col, c.row), width);
+    const exact = c.state === MAP_STATE.exact;
+    const attrs = { x: b.left, y: b.top, width: b.width, height: b.height, class: `pm-cell ${exact ? "exact" : "predicted"}${c.here ? " here" : ""}${onCell ? " pick" : ""}` };
+    const col = c.down ? MAP_PALETTE[0] : MAP_PALETTE[c.colour];
+    let r;
+    if (c.state === MAP_STATE.none) r = svgEl("rect", { ...attrs, fill: "none" });
+    else if (c.up) r = svgEl("rect", { ...attrs, fill: `url(#${patId})`, opacity: exact ? MAP_OPACITY.hatchExact : MAP_OPACITY.hatchPredicted });
+    else if (col) r = svgEl("rect", { ...attrs, fill: col, "fill-opacity": exact ? MAP_OPACITY.exact : MAP_OPACITY.predicted, stroke: exact ? col : "none", "stroke-width": 1 });
+    else r = svgEl("rect", { ...attrs, fill: "none" });
+    if (!onCell && c.state === MAP_STATE.none) continue;
+    if (!onCell && r.getAttribute("fill") === "none" && !c.here) continue;
+    const title = svgEl("title");
+    title.textContent = tipText(v, c);
+    r.append(title);
+    if (onCell) {
+      r.addEventListener("pointerdown", (e) => e.stopPropagation());
+      r.addEventListener("click", (e) => {
+        e.stopPropagation();
+        onCell(c, v);
+      });
+    }
+    out.push(r);
+    if (c.down) {
+      const [x, y] = [b.left + b.width / 2, b.top + b.height / 2];
+      const s = Math.min(b.width, b.height) / 4;
+      out.push(svgEl("path", { d: `M${x - s},${y} L${x - s / 3},${y + s * 0.8} L${x + s},${y - s * 0.8}`, class: "pm-check", fill: "none" }));
+    }
+  }
+  return out;
+}
+
+/** The legend lines of a view (shared with the Hand tab). */
+export const mapLegendEl = (v, stale) => legend(v, stale);
+
 /** Draw the layer for the stage of `width` x `height` pixels; whole layer fades when the map is stale. */
 export function renderMapLayer(meta, width, height) {
   const svg = ensureLayer();
@@ -112,30 +164,7 @@ export function renderMapLayer(meta, width, height) {
   const stale = mapStale(v, M.deps.hash(), v.draft_hash ?? "");
   svg.setAttribute("class", stale ? "pm-stale" : "");
   svg.setAttribute("opacity", stale ? String(MAP_OPACITY.stale) : "1");
-  svg.append(hatchDefs());
-  for (const c of mapCells(v)) {
-    if (c.state < MAP_STATE.predicted) continue;
-    const b = boxOnPicture(meta, mapCellBox(v, c.col, c.row), width);
-    const exact = c.state === MAP_STATE.exact;
-    const attrs = { x: b.left, y: b.top, width: b.width, height: b.height, class: `pm-cell ${exact ? "exact" : "predicted"}${c.here ? " here" : ""}` };
-    let r;
-    if (c.up) {
-      r = svgEl("rect", { ...attrs, fill: `url(#${HATCH})`, opacity: exact ? MAP_OPACITY.hatchExact : MAP_OPACITY.hatchPredicted });
-    } else {
-      const col = c.down ? MAP_PALETTE[0] : MAP_PALETTE[c.colour];
-      if (!col && !c.here) continue; // no change: unfilled
-      r = svgEl("rect", col ? { ...attrs, fill: col, "fill-opacity": exact ? MAP_OPACITY.exact : MAP_OPACITY.predicted, stroke: exact ? col : "none", "stroke-width": 1 } : { ...attrs, fill: "none" });
-    }
-    const title = svgEl("title");
-    title.textContent = tipText(v, c);
-    r.append(title);
-    svg.append(r);
-    if (c.down) {
-      const [x, y] = [b.left + b.width / 2, b.top + b.height / 2];
-      const s = Math.min(b.width, b.height) / 4;
-      svg.append(svgEl("path", { d: `M${x - s},${y} L${x - s / 3},${y + s * 0.8} L${x + s},${y - s * 0.8}`, class: "pm-check", fill: "none" }));
-    }
-  }
+  svg.append(...mapNodes(meta, width, v, { stale }));
 }
 
 /** The bar on the picture: the button for the one picked part, and the legend while a map shows. */
