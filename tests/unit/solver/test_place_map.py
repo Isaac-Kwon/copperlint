@@ -337,10 +337,13 @@ def test_bad_requests_are_refused() -> None:
         MapRequest(row=0, radius_nm=500_000),
         MapRequest(row=0, exact_cells=33),
         MapRequest(row=0, rot=45_000),
-        MapRequest(row=10_000),
     ):
         with pytest.raises(ValueError):
             placement_map(ev, req, state_hash="x", outline_box=None, locked=False)
+    # a row outside the board is refused before its locked flag is read (no IndexError, no other part's flag)
+    for row in (ev.n, 10_000, -1, -ev.n):
+        with pytest.raises(ValueError, match="out of range"):
+            placement_map(ev, MapRequest(row=row), state_hash="x", outline_box=None, locked=False)
 
 
 def test_evaluator_is_unchanged_by_a_map() -> None:
