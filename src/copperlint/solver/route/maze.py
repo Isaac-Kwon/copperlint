@@ -110,6 +110,48 @@ class ZoneCells:
     closed: tuple[int, ...] = ()
     """Per class and layer (``k * nl + l``) the one value every cell of the layer holds when it is not 0, else
     -1 (the layer is open)."""
+    box: tuple[Bounds | None, ...] = ()
+    """Per zone the cells ``(x0, x1, y0, y1)`` of its interior and gate band, ends included (None: neither);
+    empty when not given (``zone_boxes`` then reads them off the cells)."""
+
+
+Bounds = tuple[int, int, int, int]
+"""Cells ``(x0, x1, y0, y1)`` of the grid, ends included."""
+
+
+def bit_boxes(masks: Sequence[int], nx: int, count: int) -> tuple[Bounds | None, ...]:
+    """Per bit ``b < count`` the box of the cells whose mask (``masks``, in cell order) holds it (the kernel's
+    ``bit_boxes``); None for a bit no cell holds."""
+    out: list[Bounds | None] = [None] * count
+    for c, m in enumerate(masks):
+        if not m:
+            continue
+        y, x = divmod(c, nx)
+        for b in range(count):
+            if m >> b & 1:
+                out[b] = _join(out[b], (x, x, y, y))
+    return tuple(out)
+
+
+def zone_boxes(cells: ZoneCells, nx: int) -> tuple[Bounds | None, ...]:
+    """``cells.box``, or the boxes of the interiors and gate bands when it was not given."""
+    if cells.box:
+        return cells.box
+    masks = [a | b for a, b in zip(cells.zin, cells.zgate, strict=True)]
+    return bit_boxes(masks, nx, max(masks, default=0).bit_length())
+
+
+def _join(a: Bounds | None, b: Bounds) -> Bounds:
+    """The smallest box that holds ``a`` (when there is one) and ``b``."""
+    if a is None:
+        return b
+    return (min(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), max(a[3], b[3]))
+
+
+def _grow(b: Bounds, margin: int, nx: int, ny: int) -> Bounds:
+    """``b`` grown by ``margin`` cells on each side, clipped to the ``nx`` x ``ny`` grid."""
+    x0, x1, y0, y1 = b
+    return (max(x0 - margin, 0), min(x1 + margin, nx - 1), max(y0 - margin, 0), min(y1 + margin, ny - 1))
 
 
 UNREACHED: Final = (1 << 63) - 1
@@ -237,9 +279,13 @@ class ZoneQ:
 
     def price(self, layer: int, c: int, step: int) -> int:
         """F12 summed over the zones that price the cell for the net."""
+        hit = self.hit(layer, c)
+        return hit.bit_count() * f12(step, self.cells.mult) if hit else 0
+
+    def hit(self, layer: int, c: int) -> int:
+        """The zones that price the cell ``c`` on ``layer`` for the net (bit mask)."""
         z = self.cells
-        hit = ((z.zin[c] & self.price_in) | (z.zgate[c] & self.price_gate)) & z.lmask[layer]
-        return hit.bit_count() * f12(step, z.mult) if hit else 0
+        return ((z.zin[c] & self.price_in) | (z.zgate[c] & self.price_gate)) & z.lmask[layer]
 
     def has_walls(self) -> bool:
         return bool(self.wall_in | self.wall_gate)
@@ -276,6 +322,8 @@ class RefCells:
     vpair: tuple[int, ...]
     via_unit: int
     field: tuple[int, ...]
+    gap_box: Bounds | None = None
+    """The cells ``(x0, x1, y0, y1)`` of the gap states of every layer (None: no gap)."""
 
 
 REF_GAP: Final = 1
@@ -328,6 +376,9 @@ class Found:
     capped: bool = False
     """The result is the relaxed retry's, run because the walled search ended on its cap (not because the
     walls leave no path): a later walled search may fit the cap."""
+    cost: int = 0
+    """The search cost of ``path`` (its ``g`` at the target, the target's own cost included); 0 unless
+    routed."""
 
 
 def search(
@@ -348,7 +399,9 @@ def search(
     drop to a pour layer (``targets`` is ignored). ``via_block``: cells this net may not put a via on.
     ``budget``: expansions left, or a negative number for no limit beyond ``exp_search``. A trace
     connection first searches the box of its sources and targets grown by ``sp.window`` cells; when that finds
-    no path the margin doubles, up to the board. Expansions add up over the tries. ``zone``: the net's zones.
+    no path the margin doubles, up to the board; when the path it finds paid a zone or gap price, one more
+    search in a box that holds the priced regions (``_wider``) keeps the cheaper path. Expansions add up over
+    the tries. ``zone``: the net's zones.
     A net with walls takes one more search on the whole board with its walls as prices, with the units left,
     when ``reach`` is false (``Reach`` found no target with the walls closed: the walled search is skipped),
     when the walled search finds no path, or when it ends on its cap while the stage has units left. The
@@ -478,12 +531,7 @@ def _windows(
     margin = sp.window
     used = 0
     while True:
-        bounds = (
-            max(bx0 - margin, 0),
-            min(bx1 + margin, nx - 1),
-            max(by0 - margin, 0),
-            min(by1 + margin, ny - 1),
-        )
+        bounds = _grow((bx0, bx1, by0, by1), margin, nx, ny)
         left = budget if budget < 0 else max(budget - used, 0)
         cap = None if shared is None else shared - used
         found = _search(
@@ -491,8 +539,66 @@ def _windows(
         )
         used += found.used
         if found.status != NO_PATH or bounds == full:
+            # a path that paid a zone or gap price had no way round inside the window: search once more in a
+            # box that holds the priced regions and keep the cheaper path
+            wide = _wider(sp, zone, refs, found.path, bounds, margin) if found.status == ROUTED else None
+            if wide is not None:
+                left = budget if budget < 0 else max(budget - used, 0)
+                cap = None if shared is None else shared - used
+                again = _search(
+                    sp, k, owner, sources, targets, pour_mask, via_block, legal, left, wide, zone, refs, cap
+                )
+                used += again.used
+                if again.status == ROUTED and again.cost < found.cost:
+                    found = again
+                # the result depends on the cells of both boxes (selective rip-up reads them)
+                found = replace(found, bounds=wide)
             return replace(found, used=used)
         margin = min(margin * 2, 1 << 30)
+
+
+def _wider(
+    sp: Space,
+    zone: ZoneQ | None,
+    refs: RefQ | None,
+    path: Sequence[int],
+    bounds: Bounds,
+    margin: int,
+) -> Bounds | None:
+    """The box of the second search of a routed ``path`` found inside ``bounds`` (the kernel's ``wider``):
+    ``bounds`` joined with the box of every zone whose price the path paid and, when it paid a gap price, the
+    box of the gap cells, each grown by ``margin``. None when the path paid no such price or the box adds no
+    cell. A layer price or a via field price alone has no region to go round, so it widens nothing."""
+    if zone is None and refs is None:
+        return None
+    nx, ny = sp.nx, sp.ny
+    n = nx * ny
+    zones, gap = 0, False
+    for a, b in zip(path, path[1:], strict=False):
+        la, ca = divmod(a, n)
+        lb, cb = divmod(b, n)
+        if la == lb:
+            step = sp.diag if ca % nx != cb % nx and ca // nx != cb // nx else sp.orth
+            if zone is not None and zone.price(la, cb, step) > 0:
+                zones |= zone.hit(la, cb)
+            if refs is not None and refs.track(la, ca, cb, step) > 0:
+                gap = True
+        else:
+            if zone is not None and zone.price(lb, ca, sp.orth) > 0:
+                zones |= zone.hit(lb, ca)
+            if refs is not None:
+                r = refs.cells
+                if refs.m & REF_GAP and r.gap[lb * r.n + ca] and r.gap_entry > 0:
+                    gap = True
+    wide = bounds
+    if zone is not None and zones:
+        boxes = zone_boxes(zone.cells, nx)
+        for zi, box in enumerate(boxes):
+            if zones >> zi & 1 and box is not None:
+                wide = _join(wide, _grow(box, margin, nx, ny))
+    if refs is not None and gap and refs.cells.gap_box is not None:
+        wide = _join(wide, _grow(refs.cells.gap_box, margin, nx, ny))
+    return None if wide == bounds else wide
 
 
 def _forced_zones(
@@ -632,7 +738,7 @@ def _search(
     while queue:
         _f, h, s, d, g = heapq.heappop(queue)
         if s >= states:
-            return Found(ROUTED, path_to((s - states) * 9 + d), -1, used, (), bounds)
+            return Found(ROUTED, path_to((s - states) * 9 + d), -1, used, (), bounds, cost=_f)
         key = s * 9 + d
         if g > best[key]:
             continue
@@ -645,7 +751,7 @@ def _search(
         layer, c = divmod(s, n)
         if drop:
             if d == NO_DIR and key in parent and pour_mask >> layer & 1:
-                return Found(ROUTED, path_to(key), -1, used, (), bounds)
+                return Found(ROUTED, path_to(key), -1, used, (), bounds, cost=g)
         elif s in targets:
             heapq.heappush(queue, (g + targets[s], 0, s + states, d, g))
         y, x = divmod(c, nx)

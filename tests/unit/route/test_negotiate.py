@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
 import numpy as np
 from lns_helpers import nets_at
 from routed_board_builder import BoardSpec, PadSpec, PartSpec, rect
 
+from copperlint import _native
 from copperlint.solver.route import maze, route_board
 from copperlint.solver.route.budget import SHARES
 from copperlint.solver.route.grid import Grid
@@ -113,6 +117,43 @@ def test_v2_declines_unsupported_words() -> None:
         assert route_grid2_py(*args[:-1], np.array(bad, dtype=np.int64), none) is None  # type: ignore[arg-type]
     withaux = np.array([1, 0], dtype=np.int64)
     assert route_grid2_py(*args[:-1], np.array(good, dtype=np.int64), withaux) is None  # type: ignore[arg-type,call-arg]
+
+
+def test_the_reference_declines_what_the_native_kernel_declines() -> None:
+    """A repeated net in the order, cost words, layer multipliers and start costs out of range, pointers
+    that run backwards and a stencil span past its offsets (also one whose two words overflow int64): the
+    Python reference declines each, as the native kernel does (a negative via cost would keep its search
+    from settling)."""
+    kernels: list[Callable[..., Any]] = [route_grid_py]
+    if _native.NATIVE is not None:
+        kernels.append(_native.NATIVE.route_grid)
+    args: list[Any] = list(_kernel_args(0))
+    for kernel in kernels:
+        assert kernel(*args) is not None
+    params = args[-1]
+    assert isinstance(params, np.ndarray)
+    cases: list[tuple[int, Any]] = [(13, np.array([1, 1], dtype=np.int64))]
+    for at, value in ((4, -1), (0, (1 << 24) + 1), (7, -5), (12, -1)):
+        bad = params.copy()
+        bad[at] = value
+        cases.append((15, bad))
+    cases.append((6, np.array([1000, -1], dtype=np.int64)))
+    rows = np.array(args[9], dtype=np.int64)
+    rows[1, 2] = (1 << 40) + 1
+    cases.append((9, rows))
+    cases.append((10, np.array([0, 2, 1, 3, 4], dtype=np.int64)))
+    idx = np.array(args[8], dtype=np.int64)
+    idx[0, 0, 0, 0] = (len(np.asarray(args[7])), 1)
+    cases.append((8, idx))
+    # two span words whose int64 sum wraps round to a negative number
+    wrap = np.array(args[8], dtype=np.int64)
+    wrap[0, 0, 0, 0] = (1 << 62, 1 << 62)
+    cases.append((8, wrap))
+    for at, value in cases:
+        call = list(args)
+        call[at] = value
+        for kernel in kernels:
+            assert kernel(*call) is None, (kernel, at)
 
 
 def test_session_units_add_up() -> None:

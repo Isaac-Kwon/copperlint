@@ -27,6 +27,7 @@ from copperlint.rules.registry import REGISTRY, RuleSet
 from copperlint.solver.route import zones as zmod
 from copperlint.solver.route.grid import Grid
 from copperlint.solver.route.key import LIM
+from copperlint.solver.route.plan import _entries as plan_entries  # pyright: ignore[reportPrivateUsage]
 from copperlint.solver.route.zones import (
     CROSS_TAG,
     YIELD_TAG,
@@ -196,15 +197,26 @@ def test_bad_zone_params_are_reported_and_keep_their_default(bad: dict[str, Any]
     assert len(errors) == 1 and zp == ZoneParams()
 
 
-def test_intent_zone_params_merge_approved_entries_in_file_order() -> None:
+def test_intent_zone_params_merge_entries_in_id_order_as_the_plan_does() -> None:
+    """The zone fields merge in entry id order, as the plan merges every other param: the entry with the later
+    id wins in both, whatever the file order."""
     entries = [
-        {"status": "approved", "params": {"zone_mode": "cost", "zone_mult": 100}},
-        {"status": "proposed", "params": {"zone_mode": "off"}},
-        {"status": "approved", "params": {"zone_mode": "wall"}},
+        {"id": "r-b", "status": "approved", "params": {"zone_mode": "wall", "iterations": 7}},
+        {"id": "r-c", "status": "proposed", "params": {"zone_mode": "off"}},
+        {
+            "id": "r-a",
+            "status": "approved",
+            "params": {"zone_mode": "cost", "zone_mult": 100, "iterations": 3},
+        },
     ]
     zp, errors = intent_zone_params({"routing": entries})
     assert (zp.mode, zp.zone_mult, errors) == ("wall", 100, ())
-    assert intent_zone_params({"routing": entries}, include_proposed=True)[0].mode == "wall"
+    merged: dict[str, Any] = {}
+    for e in plan_entries({"routing": entries}, "routing", ("approved",)):
+        merged.update(e["params"])
+    assert (merged["zone_mode"], merged["iterations"]) == ("wall", 7)
+    assert intent_zone_params({"routing": entries}, include_proposed=True)[0].mode == "off"
+    assert intent_zone_params({"routing": entries[::-1]})[0] == zp
     assert intent_zone_params({})[0] == ZoneParams()
 
 

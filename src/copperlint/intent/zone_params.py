@@ -96,14 +96,19 @@ def intent_zone_params(
     intent: Mapping[str, Any], *, include_proposed: bool = False
 ) -> tuple[ZoneParams, tuple[str, ...]]:
     """The zone fields of the intent's routing entries (approved ones, proposed too when asked), merged in
-    file order like the other ``params``."""
+    entry id order like the other ``params`` (the router's plan): where two entries set a field, the one
+    with the later id wins."""
     merged: dict[str, Any] = {}
     raw: Any = intent.get("routing") or []
     statuses = ("approved", "proposed") if include_proposed else ("approved",)
     entries = cast("list[Any]", raw) if isinstance(raw, list) else []
-    for e in entries:
-        if isinstance(e, Mapping) and e.get("status") in statuses:  # pyright: ignore[reportUnknownMemberType]
-            p = cast("Mapping[str, Any]", e).get("params")
-            if isinstance(p, Mapping):
-                merged.update(cast("Mapping[str, Any]", p))
+    chosen = [
+        cast("Mapping[str, Any]", e)
+        for e in entries
+        if isinstance(e, Mapping) and e.get("status") in statuses  # pyright: ignore[reportUnknownMemberType]
+    ]
+    for e in sorted(chosen, key=lambda e: str(e.get("id"))):
+        p = e.get("params")
+        if isinstance(p, Mapping):
+            merged.update(cast("Mapping[str, Any]", p))
     return read_zone_params(merged)

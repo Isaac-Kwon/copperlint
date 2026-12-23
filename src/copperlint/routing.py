@@ -47,6 +47,7 @@ from copperlint.rules.engine import lint
 from copperlint.rules.report import body_hash
 from copperlint.solver.pour import POUR_PREFIX, StitchSettings, plan_stitching
 from copperlint.solver.route import RouteOptions, RouteResult, maze, route_board
+from copperlint.solver.route.budget import SHARES
 from copperlint.solver.route.joins import (
     STARVED,
     TRACE,
@@ -526,25 +527,8 @@ def route_file(
     project = _project_doc(board)
     rules: WireRules = build_rules(board, raw, static, routing, fab_doc, project)
     sizes = {n.name: _via_rule(project, n.name, fab_doc)[:2] for n in static.nets}
-    options = RouteOptions(
-        nets=options.nets,
-        exclude_nets=options.exclude_nets,
-        pour=options.pour,
-        pour_layers=options.pour_layers,
-        layers=options.layers,
-        include_proposed=options.include_proposed,
-        seed=options.seed,
-        lns=options.lns,
-        budget=options.budget,
-        pitch=options.pitch,
-        iterations=options.iterations,
-        via_cost=options.via_cost,
-        vias=sizes,
-        default_via=_via_rule(project, "", fab_doc)[:2],
-        zones=options.zones,
-        yield_by_speed=options.yield_by_speed,
-        detour_reference=options.detour_reference,
-    )
+    # the via sizes come from the project's net classes; every other option is the caller's
+    options = replace(options, vias=sizes, default_via=_via_rule(project, "", fab_doc)[:2])
     ruleset = default_ruleset()
 
     t0 = time.monotonic()
@@ -571,6 +555,9 @@ def route_file(
     repair_relaxed: list[tuple[str, str, str]] = []
     repair_s = 0.0
     budget_units: int = result.costs["budget"]
+    # the join loop takes its share (thousandths, default all) of the units the routing stages left
+    share = {**SHARES, **options.shares}["joins"]
+    joins_cap = (budget_units - sum(stage_units.values())) * share // 1000 if budget_units > 0 else 0
     notes = [*result.notes, *joined.notes]
 
     # zones an earlier run wrote are reused, not added twice
@@ -662,7 +649,7 @@ def route_file(
                 if round_no == REPAIR_ROUNDS:
                     notes.append(f"join loop: {', '.join(apart)} still apart after {REPAIR_ROUNDS} rounds")
                     break
-                units_left = budget_units - sum(stage_units.values()) - joins_units if budget_units > 0 else 0
+                units_left = joins_cap - joins_units if budget_units > 0 else 0
                 if budget_units > 0 and units_left <= 0:
                     notes.append("join loop: the unit budget is spent")
                     break

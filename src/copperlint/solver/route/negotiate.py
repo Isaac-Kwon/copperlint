@@ -98,6 +98,7 @@ from copperlint.solver.route.maze import (
     Space,
     ZoneCells,
     ZoneQ,
+    bit_boxes,
     search,
     window_maps,
 )
@@ -221,6 +222,10 @@ YIELD_STALL: Final = 3
 _MAX_ZONES: Final = 16
 _NEIGHBOURS: Final = ((1, 0), (-1, 0), (0, 1), (0, -1))
 _MAX_FACTOR: Final = 1 << 24
+_MAX_LAYERS: Final = 63
+"""A pour layer is a bit of an int64 mask."""
+_MAX_START: Final = 1 << 40
+"""Largest start cost of an access row the kernel takes."""
 PAIR_CAP: Final = 1 << 48
 """Largest cost of one (net, zone) pair in the key."""
 NET_ZONE_CAP: Final = LIM
@@ -552,6 +557,9 @@ def _parse_aux(
             zones = _parse_zones(body, n, nl, n_nets)
             if zones is None:
                 return None
+            z = zones.cells
+            boxes = bit_boxes([a | b for a, b in zip(z.zin, z.zgate, strict=True)], nx, len(zones.zone))
+            zones = replace(zones, cells=replace(z, box=boxes))
         elif tag == _TAG_YIELD:
             yields = _parse_yields(body, n_nets)
             if yields is None:
@@ -560,6 +568,9 @@ def _parse_aux(
             refs = _parse_refs(body, n, nl, n_nets)
             if refs is None:
                 return None
+            r = refs.cells
+            cover = [any(r.gap[li * n + c] for li in range(nl)) for c in range(n)]
+            refs = replace(refs, cells=replace(r, gap_box=bit_boxes([int(v) for v in cover], nx, 1)[0]))
         elif tag == _TAG_CROSS:
             zones = _parse_cross(body, n, zones)
             if zones is None:
@@ -607,6 +618,11 @@ def _encode(o: _Outcome, v2: bool) -> bytearray:
     return bytearray(np.array(out, dtype=np.int64).tobytes())
 
 
+def _ascending(v: list[int], top: int) -> bool:
+    """``v`` is not empty, ascending, and within ``0..=top`` (a pointer array)."""
+    return bool(v) and v[0] >= 0 and v[-1] <= top and all(a <= b for a, b in zip(v, v[1:], strict=False))
+
+
 def _route(
     nx: int,
     ny: int,
@@ -627,13 +643,18 @@ def _route(
     aux: Ints,
     stop_negotiate: bool = False,
 ) -> _Outcome | None:
-    """The search; ``params`` has the 32 words (the extra ones already checked)."""
+    """The search; ``params`` has the 32 words (the extra ones already checked). None for what the native
+    kernel declines (its ``valid`` and ``params``): shapes, indices, an order that is not a permutation, and
+    cost words, layer multipliers and start costs out of range (the search would not settle on a negative
+    cost)."""
     n = nx * ny
     n_nets = net_meta.shape[0]
     n_pins = pin_ptr.shape[0] - 1
     if (
         nk < 1
         or nk > _MAX_CLASSES
+        or not 1 <= nl <= _MAX_LAYERS
+        or n < 1
         or n * nl >= 2**31
         or blk.shape != (nk, nl, ny, nx)
         or via_ok.shape != (nk, ny, nx)
@@ -646,12 +667,18 @@ def _route(
         or not 0 <= int(params[15]) < 1 << 32 + 7
         or int(params[15]) >> 32 > ROUNDS_MAX
         or int(params[15]) & 0xFFFFFFFF > WINDOW_MAX
+        or n_pins < 0
     ):
         return None
+    factors = [int(params[i]) for i in (0, 1, 2, 3, 4, 5, 6, 7, 12, 13)] + [int(v) for v in layer_mult]
+    if any(not 0 <= v <= _MAX_FACTOR for v in factors):
+        return None
+    if not _ascending(pin_ptr.tolist(), access.shape[0]) or not _ascending(net_ptr.tolist(), n_pins):
+        return None
     if n_nets and (
-        int(net_ptr[-1]) > n_pins
-        or int(order.min()) < 0
+        int(order.min()) < 0
         or int(order.max()) >= n_nets
+        or len(set(order.tolist())) != n_nets
         or int(net_meta[:, 0].min()) < 0
         or int(net_meta[:, 0].max()) >= nk
     ):
@@ -661,6 +688,14 @@ def _route(
         or int(access[:, 0].max()) >= nl
         or int(access[:, 1].min()) < 0
         or int(access[:, 1].max()) >= n
+        or int(access[:, 2].min()) < 0
+        or int(access[:, 2].max()) > _MAX_START
+    ):
+        return None
+    spans = stencil_idx.reshape(-1, 2)
+    # summed in Python ints: a numpy int64 sum would wrap round and pass
+    if spans.shape[0] and (
+        int(spans.min()) < 0 or max(a + b for a, b in spans.tolist()) > stencil_off.shape[0]
     ):
         return None
 
