@@ -20,9 +20,9 @@ for every call of a kernel version, and grows only by words every call writes; n
 its length word ``Y``), then the per-net part above unchanged.
 
 With NET_YIELD (per net a factor in thousandths, 1000 when the section leaves it out; ``top`` the largest
-factor of the call) a net's searches pay ``pres * factor // top`` for crowded cells (F15: the nets of the top
-factor pay ``pres`` as without the section, the others less), and a net whose factor is below
-``YIELD_KEEPS`` never gives way:
+factor of the call) a net's searches pay ``pres * factor // top`` for crowded cells (the yield-scaled cost:
+the nets of the top factor pay ``pres`` as without the section, the others less), and a net whose factor is
+below ``YIELD_KEEPS`` never gives way:
 
 * negotiation under walls has a stop rule. Each walled net that may give way and has not counts the
   iterations in a row whose overuse its route holds on or next to (4-neighbour, same layer; every track layer
@@ -37,12 +37,13 @@ factor pay ``pres`` as without the section, the others less), and a net whose fa
 * the large-neighbourhood search serves the open net with the smaller factor first (plan order among equal
   factors), and among nets with equal shared cells rips the one with the larger factor first.
 
-With ZONES a net is kept off the cells walled for it and pays F12 on the cells priced for it (``maze``); a
-connection that cannot reach its target with the walls closed (``maze.Reach``), finds no path, or ends on the
-per-search cap is searched once more with its walls as prices. The key's ``soft`` then holds the
-reported zone cost per (net, zone): F13 (a body zone F3) on the routed moves inside, the pad-tree cost while
-the net is open, F14 on crossings outside the windows. ``zone_relaxed`` counts the routed connections of the
-output whose path enters a cell walled for its net (0 without zones).
+With ZONES a net is kept off the cells walled for it and pays the gap multiplier on the cells priced for it
+(``maze``); a connection that cannot reach its target with the walls closed (``maze.Reach``), finds no path,
+or ends on the per-search cap is searched once more with its walls as prices. The key's ``soft`` then holds
+the reported zone cost per (net, zone): the inside cost (a body zone: the rule cost) on the routed moves
+inside, the pad-tree cost while the net is open, the crossing cost on crossings outside the windows.
+``zone_relaxed`` counts the routed connections of the output whose path enters a cell walled for its net
+(0 without zones).
 With REFS a net the section judges pays the search prices of ``maze.RefQ``; nothing is walled. The key's
 ``soft`` adds its reported cost: per run of its routed moves over gap cells the gap weight, plus F3 of the
 length over them with no allowance and ``min_void`` as the denominator (the split cost of RET-PATH), plus per
@@ -785,7 +786,7 @@ def _route(
     def route_net(net: int, legal: bool) -> list[_Conn]:
         pres = space.pres
         if yields is not None:
-            space.pres = pres * yields[net] // top  # F15: the net's own present-cost factor
+            space.pres = pres * yields[net] // top  # the net's own present-cost factor
         try:
             return _route_net(net, legal)
         finally:
@@ -1261,8 +1262,8 @@ def _ref_soft(refs: _Refs, net: int, conns: list[_Conn], nx: int, n: int, orth: 
 def _crossings(
     zones: _Zones, zi: int, paths: Sequence[Sequence[int]], nx: int, n: int, orth: int, diag: int
 ) -> int:
-    """F14's count of one net's routed ``paths`` on zone ``zi``: the places where its copper crosses the
-    zone's outline outside its windows, as the crossing rule reads copper (all paths as one).
+    """The crossing count of one net's routed ``paths`` on zone ``zi``: the places where its copper
+    crosses the zone's outline outside its windows, as the crossing rule reads copper (all paths as one).
 
     Each cell is on the outline (``CROSS``), inside (the zone's interior) or outside. A *run* is the net's
     copper on one side that hangs together: states (layer and cell) joined by its track moves between two
@@ -1415,11 +1416,11 @@ def _crossings(
 
 
 def _zone_soft(zones: _Zones, net: int, conns: list[_Conn], nx: int, n: int, orth: int, diag: int) -> int:
-    """The zone part of a net's ``soft``: per zone the net is foreign to, F13 (a body zone F3) on its routed
-    moves into the zone's interior, or its pad-tree cost while a connection is open; per zone it crosses, F14
-    on the places where its routed paths, read as one copper, cross the outline outside the windows (nothing
-    while open). Each pair is capped at
-    ``PAIR_CAP``, the net's sum at ``NET_ZONE_CAP``."""
+    """The zone part of a net's ``soft``: per zone the net is foreign to, the inside cost (a body zone: the
+    rule cost) on its routed moves into the zone's interior, or its pad-tree cost while a connection is open;
+    per zone it crosses, the crossing cost on the places where its routed paths, read as one copper, cross the
+    outline outside the windows (nothing while open). Each pair is capped at ``PAIR_CAP``, the net's sum at
+    ``NET_ZONE_CAP``."""
     m = zones.nets[net]
     foreign, crossing = m.wall_in | m.price_in, m.wall_gate | m.price_gate
     if not foreign | crossing:

@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import random
 
-import pytest
-
 from copperlint.rules.base import FieldSpec, PathSpec
 from copperlint.solver.route import copper_shaping as cs
 from copperlint.solver.route import key
@@ -229,8 +227,3 @@ def test_multiplier_decays_under_budget_and_is_clamped() -> None:
     assert cs.path_multiplier(spec, 4 * W, 0) < 4 * W
     assert cs.path_multiplier(spec, W, 0) == W
     assert cs.path_multiplier(spec, cs.MULT_MAX, 10_000) == cs.MULT_MAX
-
-
-@pytest.mark.skip(reason="needs a kernel term (R2-8) and a rule that declares one (R2-7)")
-def test_python_equals_kernel_and_report_unchanged() -> None:
-    raise AssertionError

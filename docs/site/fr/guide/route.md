@@ -1,5 +1,5 @@
 ---
-translates: abcedbdcaf59
+translates: 64c0f685e3cc
 ---
 
 # Router une copie
@@ -168,7 +168,8 @@ jamais.
 Avec `--zones wall`, quand les cellules surutilisées cessent de diminuer, un net muré qui peut céder et dont le
 chemin a occupé des cellules surutilisées sur son mur ou à côté pendant plus de trois itérations de suite est routé
 à travers ses murs (celui placé en tête de l'ordre ; à égalité, le plus
-tardif dans le plan). Un net muré resté avec une connexion ouverte est routé une fois de plus sans ses zones. Le
+tardif dans le plan). Un net muré resté avec une connexion ouverte est routé une fois de plus sans ses zones, sauf si l'ordre de priorité est désactivé (`--yield off` ou `yield_by_speed: off` ; cette étape relève du passage de priorité ; la
+recherche avec ses zones, décrite plus haut, s'exécute quel que soit `--yield`). Le
 résultat liste ces connexions sous `partition_zones.relaxed` avec la cause `yield` ou `unzoned`, et
 `partition_zones.per_net` les compte par net avec le rang du net, son facteur et la raison de ce rang ;
 `params.costs` contient le facteur de chaque rang. L'ordre n'agit que lorsqu'une zone est construite.
@@ -247,8 +248,9 @@ Le fichier de résultat liste aussi, sous `needs_sim`, les tronçons couplés qu
 | `--verify-drc` | comparer le DRC de l'entrée et de la copie |
 | `--lint` | vérifier avant et après |
 | `--pitch MM` | pas de grille, au moins 0.05 (par défaut : issu des règles) |
-| `--budget N` | plafond des expansions de recherche (par défaut : aucun) |
-| `--seed N` | noté dans le résultat seulement ; ne change pas le routage |
+| `--lns` | cherche les nets ouverts par une recherche à grand voisinage et relance le noyau sur le cuivre que le contrôle exact refuse (par défaut : désactivé) |
+| `--units N`, `--budget N` | plafond des unités de travail (expansions de recherche), réparti entre les étapes du routeur ; les deux noms désignent la même option (par défaut : aucun) |
+| `--seed N` | graine de la recherche à grand voisinage, donc sans effet hors `--lns` ; noté aussi dans le résultat |
 | `--fab NAME`, `--intent PATH` | profil de fabrication et intention de conception |
 | `--result PATH` | fichier de résultat |
 | `--overwrite-copy` | remplacer une copie de sortie existante |

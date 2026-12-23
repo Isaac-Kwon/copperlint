@@ -10,9 +10,9 @@ and limits: 0..2^40) give ``None``, as does a result outside int64.
 Build a ``Key`` with keywords only (``Key(open=1, tie=5)``): a positional build would shift a field into its
 neighbour without an error. ``from_words`` reads the six kernel words and checks their count.
 
-The formulas: F1 / F2 the dimensionless, saturating hinges (``w`` at and past the limit, 0 a margin away), F3
-the rule cost, F8 cooling, F9 / F10 the G1 sums of one (term, paying net), F12 the zone search price, F13 /
-F14 the zone inside and crossing costs (spec: zone routing section 7).
+The formulas: the dimensionless, saturating hinges (``w`` at and past the limit, 0 a margin away), the rule
+cost, the cooling, the sums of one (term, paying net), the zone search price, and the zone inside and crossing
+costs.
 """
 
 from __future__ import annotations

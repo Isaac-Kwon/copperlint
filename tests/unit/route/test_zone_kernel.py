@@ -1,4 +1,4 @@
-"""The ``ZONES`` section of the routing kernel (spec: zone routing section 8): parse, walls, prices, the
+"""The ``ZONES`` section of the routing kernel: parse, walls, prices, the
 relaxed retry, the zone cost in the key, the relaxed count and the unit block. Each case runs on the Python
 reference and, when it is built, on the native kernel, with the same expected words."""
 
@@ -546,8 +546,8 @@ CROSSING = [(6, 11), (1, 31), (24, 29)]
 
 @pytest.mark.parametrize("kernel", KERNELS)
 def test_the_nets_of_the_largest_factor_pay_the_present_price_as_without_the_section(kernel: Kernel) -> None:
-    """F15 divides by the call's largest factor: when every net has it, the routes are those of a call with
-    no yield section; a smaller factor prices a net's crowded cells lower than that."""
+    """The yield-scaled cost divides by the call's largest factor: when every net has it, the routes are
+    those of a call with no yield section; a smaller factor prices a net's crowded cells lower than that."""
     args = board(6, 6, 1, CROSSING)
     plain = call(kernel, args, [])
     assert plain is not None
