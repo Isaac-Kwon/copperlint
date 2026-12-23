@@ -387,3 +387,214 @@ def test_a_net_that_never_gives_way_routed_through_its_wall_gets_a_note(
         "zones: S1 never gives way (yield rank 0) but had no way round: routed through its wall in ANA1 "
         "(cause unzoned)"
     ]
+
+
+# --------------------------------------------------------------------------- key and walls against the lint
+
+
+def _lint_route(
+    board: tuple[Any, Any, dict[str, Any]],
+    zones: str | None,
+    extra: dict[str, Any] | None = None,
+    traces: tuple[str, ...] = (),
+    size_mm: int = 20,
+) -> tuple[RouteResult, list[dict[str, Any]]]:
+    """The route of a code-built board in a zones mode, and what the whole lint (the built-in rules with
+    their own weights) reports for its copper from PART-CROSS, PART-AD and AN-DIG-UNDER: the findings that
+    name a net (where a part sits is not the router's). ``traces``: supply nets routed as tracks (the facts
+    call every supply net a plane net otherwise)."""
+    from copperlint.pipeline import default_ruleset
+    from copperlint.rules.engine import lint
+
+    static, pl, intent = board
+    intent = {**intent, **(extra or {})}
+    static = replace(static, stackup=stackup(("F.Cu", "B.Cu")))
+    pl = replace(pl, outline=Outline(rect(size_mm * MM, size_mm * MM)))
+    facts = simple_facts(static)
+    for row in facts["nets"]:
+        if row["name"] in traces:
+            row["plane_net"] = False
+    r = route_board(
+        static, pl, Routing((), (), (), ()), intent, {}, facts, WireRules(), RouteOptions(zones=zones)
+    )
+    body = lint(
+        static, pl, Routing(tracks=r.tracks, vias=r.vias), intent, {}, default_ruleset(), facts=facts
+    )["body"]
+    rules = ("PART-CROSS", "PART-AD", "AN-DIG-UNDER")
+    return r, [v for v in body["violations"] if v["rule"] in rules and v.get("nets")]
+
+
+def _through_board() -> tuple[Any, Any, dict[str, Any]]:
+    """ANA (analog, drawn 0..10 mm square; boundary part F1 on its east edge at y 3 mm) and DIG (digital,
+    two parts north-east of it). Z joins two parts of no partition west and east of ANA: its straight run
+    passes through the analog region. The supply trace VDD joins A1 (in ANA, at y 8 mm) and R1 east of ANA:
+    its straight run leaves ANA far from F1."""
+    q = MM // 4
+    parts = [
+        Part("A1", [("1", 0, 0, "AN"), ("2", MM, 0, "VDD")], at=(5 * MM, 8 * MM), half=(MM, q)),
+        Part("A2", [("1", 0, 0, "AN")], at=(5 * MM, 2 * MM), half=(q, q)),
+        Part("F1", [("1", 0, 0, "FB")], at=(10 * MM, 3 * MM), half=(q, q)),
+        Part("D1", [("1", 0, 0, "DD")], at=(15 * MM, 12 * MM), half=(q, q)),
+        Part("D2", [("1", 0, 0, "DD")], at=(17 * MM, 12 * MM), half=(q, q)),
+        Part("P1", [("1", 0, 0, "Z")], at=(-5 * MM, 5 * MM), half=(q, q)),
+        Part("P2", [("1", 0, 0, "Z")], at=(15 * MM, 5 * MM), half=(q, q)),
+        Part("R1", [("1", 0, 0, "VDD")], at=(15 * MM, 8 * MM), half=(q, q)),
+    ]
+    static, pl, _ = build(parts)
+    square = [[0, 0], [10, 0], [10, 10], [0, 10]]
+    ana = {**entry("ANA", "analog", ["A1", "A2"], boundary=["F1"]), "region_mm": square}
+    return static, pl, {"partitions": [ana, entry("DIG", "digital", ["D1", "D2"])]}
+
+
+def _unpriced(extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Zones in the mode the option names with search prices of 0: nothing steers the search away from a
+    zone, and the key carries the zone cost of what it found."""
+    row = {"id": "R0", "status": "approved", "scope": {"nets": "all"}, "params": {"zone_mult": 0}}
+    return {"routing": [{**row, **(extra or {})}]}
+
+
+def test_unzoned_nets_and_supply_traces_get_the_walls_the_crossing_rule_implies() -> None:
+    """Unzoned nets and supply traces, against the lint itself. Zones off: the digital net of parts outside
+    every partition runs through the analog region (PART-CROSS ``unzoned``, in and out) and the supply trace
+    leaves it outside the window (``outside``). Priced at 0 the search still takes both ways and the key
+    carries exactly that cost: the rule's weight per crossing, from the first one. Walled, the net goes
+    round the region, the supply trace leaves through the window of the boundary part, nothing is relaxed
+    and the lint finds nothing."""
+    off, found_off = _lint_route(_through_board(), "off", traces=("VDD",))
+    by = {v["nets"][0]: v for v in found_off}
+    assert set(by) == {"VDD", "Z"} and all(v["rule"] == "PART-CROSS" for v in found_off), found_off
+    assert (by["Z"]["measured"], by["VDD"]["measured"]) == (2, 1)
+    assert (
+        "outside every partition" in by["Z"]["hint"] and "outside the crossing windows" in by["VDD"]["hint"]
+    )
+    assert off.key.soft == 0 and off.partition_zones is None
+
+    priced, found = _lint_route(_through_board(), "cost", _unpriced(), traces=("VDD",))
+    assert [(v["nets"], v["measured"]) for v in found] == [(v["nets"], v["measured"]) for v in found_off]
+    assert priced.key.soft == round(sum(v["cost"] for v in found) * 65536) > 0
+    pz = priced.partition_zones
+    assert pz is not None and all(z.limit == 0 for z in pz.zones)
+    w = next(z for z in pz.zones if z.id == "ANA").w_cross_q16
+    assert priced.key.soft == 3 * w, "three crossings, each at the rule's weight"
+
+    wall, found = _lint_route(_through_board(), "wall", traces=("VDD",))
+    pz = wall.partition_zones
+    assert pz is not None
+    masks = {nz.net: nz for nz in pz.nets}
+    index = {z.id: z.index for z in pz.zones}
+    assert masks["Z"].wall_gate == 1 << index["ANA:unzoned"], "closed all round, no window"
+    assert masks["VDD"].wall_gate == 1 << index["ANA"], "a supply trace is gated like a signal"
+    assert found == [] and wall.key.soft == 0 and wall.key.open == 0
+    assert wall.zone_relaxed == 0 and wall.relaxed == ()
+    assert wall.key.tie > off.key.tie, "the way round and the way through the window are longer"
+
+
+def _shared_board() -> tuple[Any, Any, dict[str, Any]]:
+    """ANA (drawn, x -9..0 mm) and DIG (drawn, x 0..9 mm) share the edge x = 0. The converter U1 on that edge
+    is a boundary part of ANA alone; DIG's own boundary part W2 sits 8 mm up the edge. X runs from A1 to D1
+    straight past U1."""
+    q = MM // 4
+    parts = [
+        Part("A1", [("1", 0, 0, "X")], at=(-5 * MM, 0), half=(q, q)),
+        Part("A2", [("1", 0, 0, "AA")], at=(-5 * MM, 3 * MM), half=(q, q)),
+        Part("A3", [("1", 0, 0, "AA")], at=(-7 * MM, 3 * MM), half=(q, q)),
+        Part("D1", [("1", 0, 0, "X")], at=(5 * MM, 0), half=(q, q)),
+        Part("D2", [("1", 0, 0, "DD")], at=(5 * MM, 3 * MM), half=(q, q)),
+        Part("D3", [("1", 0, 0, "DD")], at=(7 * MM, 3 * MM), half=(q, q)),
+        Part("U1", [("1", 0, 0, "U")], at=(0, 0), half=(MM // 2, MM // 2)),
+        Part("W2", [("1", 0, 0, "W")], at=(0, 8 * MM), half=(MM // 2, MM // 2)),
+    ]
+    static, pl, _ = build(parts)
+    ana = entry("ANA", "analog", ["A1", "A2", "A3"], boundary=["U1"])
+    dig = entry("DIG", "digital", ["D1", "D2", "D3"], boundary=["W2"])
+    intent = {
+        "partitions": [
+            {**ana, "region_mm": [[-9, -9], [0, -9], [0, 9], [-9, 9]]},
+            {**dig, "region_mm": [[0, -9], [9, -9], [9, 9], [0, 9]]},
+        ]
+    }
+    return static, pl, intent
+
+
+def test_a_net_two_partitions_judge_crosses_their_shared_outline_at_a_window_of_either() -> None:
+    """PART-CROSS accepts a crossing of an outline two partitions share in a window of either. X passes U1,
+    ANA's boundary part: the lint is clean with zones off, so the walls may not refuse that route. X is
+    walled on the ``:shared`` twins of both partitions, the route is the one of zones off, nothing is relaxed
+    and the lint stays clean."""
+    off, found_off = _lint_route(_shared_board(), "off", size_mm=10)
+    assert found_off == []
+    wall, found = _lint_route(_shared_board(), "wall", size_mm=10)
+    pz = wall.partition_zones
+    assert pz is not None
+    index = {z.id: z.index for z in pz.zones}
+    assert {"ANA:shared", "DIG:shared"} <= set(index)
+    x = next(nz for nz in pz.nets if nz.net == "X")
+    assert x.wall_gate == 1 << index["ANA:shared"] | 1 << index["DIG:shared"] and not x.price_gate
+    assert wall.zone_relaxed == 0 and wall.relaxed == () and found == []
+    assert (wall.tracks, wall.vias) == (off.tracks, off.vias) and wall.key.soft == 0
+    summary = partition_zones_json(pz, wall.relaxed)
+    assert {z["id"]: z["role"] for z in summary["zones"] if z["id"].endswith(":shared")} == {
+        "ANA:shared": "shared",
+        "DIG:shared": "shared",
+    }
+
+
+def test_a_net_inside_its_own_body_allowance_costs_nothing_and_routes_as_with_zones_off() -> None:
+    """AN-DIG-UNDER with an approved ``max_under_mm`` of 10 mm for CLK alone (the body is 6 mm wide): the
+    lint reports nothing for CLK under the converter, so the router neither walls it off the body, nor
+    prices it there, nor carries a cost for it: the route of zones off, in wall and in cost mode."""
+    lim = {
+        "id": "L1", "rule": "AN-DIG-UNDER", "param": "max_under_mm", "value": 10.0, "on": {"net": "CLK"},
+        "provenance": {"source": "test"}, "status": "approved",
+    }  # fmt: skip
+    off, found_off = _lint_route(_clock_board(), "off", {"limits": [lim]})
+    assert found_off == []
+    for mode in ("wall", "cost"):
+        r, found = _lint_route(_clock_board(), mode, {"limits": [lim]})
+        assert found == [] and r.key.soft == 0, mode
+        assert (r.tracks, r.vias, r.key) == (off.tracks, off.vias, off.key), mode
+        pz = r.partition_zones
+        if pz is not None:
+            clk = next(nz for nz in pz.nets if nz.net == "CLK")
+            body = [z.index for z in pz.zones if z.kind == "body"]
+            assert not any((clk.wall_in | clk.price_in) >> i & 1 for i in body)
+            assert not [c for c in pz.cost_only if c.net == "CLK"]
+    # without the net's own allowance the wall is there and the route goes round the body
+    walled, found = _lint_route(_clock_board(), "wall")
+    assert found == [] and walled.key.tie > off.key.tie
+
+
+def test_a_routing_entrys_terms_switch_a_rules_zone_term_off_for_the_entrys_nets() -> None:
+    """``routing[].terms``: for the nets of the entry's scope the rule's walls, prices and key cost are
+    gone, other rules and other nets keep theirs, and of two entries that name a net and a rule the later
+    by id decides (whatever their order in the file)."""
+    base = _route(zones="wall").partition_zones
+    assert base is not None
+    index = {z.id: z.index for z in base.zones}
+    was = {nz.net: nz for nz in base.nets}
+    assert was["N3"].wall_in >> index["ANA"] & 1 and was["N3"].price_gate >> index["DIG"] & 1
+    assert was["N4"].wall_gate >> index["ANA"] & 1
+    rows = [
+        {"id": "R2", "status": "approved", "scope": {"nets": ["N4"]}, "terms": {"PART-CROSS": "on"}},
+        {"id": "R0", "status": "approved", "scope": {"nets": "all"}},
+        {
+            "id": "R1",
+            "status": "approved",
+            "scope": {"nets": ["N3", "N4"]},
+            "terms": {"PART-AD": "off", "PART-CROSS": "off"},
+        },
+    ]
+    r = _route({"routing": rows}, zones="wall")
+    pz = r.partition_zones
+    assert pz is not None and [z.id for z in pz.zones] == [z.id for z in base.zones]
+    now = {nz.net: nz for nz in pz.nets}
+    body = next(z.index for z in pz.zones if z.kind == "body")
+    assert now["N3"].wall_in == 1 << body, "AN-DIG-UNDER's wall stays"
+    assert not (now["N3"].wall_gate | now["N3"].price_gate | now["N3"].price_in)
+    assert now["N4"] == was["N4"], "R2 switches PART-CROSS on again for N4, and PART-AD had no pair with it"
+    assert all(now[n] == was[n] for n in was if n not in ("N3", "N4"))
+    assert not [c for c in pz.cost_only if c.net == "N3"]
+    assert sum("switched off by a routing entry's terms" in t for t in pz.notes) == 2
+    proposed = [{**row, "status": "proposed"} if row["id"] == "R1" else row for row in rows]
+    kept = _route({"routing": proposed}, zones="wall").partition_zones
+    assert kept is not None and kept.nets == base.nets, "a proposed entry switches nothing"

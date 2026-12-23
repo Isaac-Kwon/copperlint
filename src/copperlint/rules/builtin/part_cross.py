@@ -354,6 +354,67 @@ def cut(a: Pt, b: Pt, rings: Sequence[Ring]) -> Cut:
     return Cut(tuple(sides), points, tuple(dict.fromkeys(exits)), enters)
 
 
+def mirrored(a: Sequence[Ring], b: Sequence[Ring], q: Pt, reach: int) -> bool:
+    """Whether, within ``reach`` nm of ``q``, the outlines of the two regions (each the union of its rings)
+    are one straight line with the regions on opposite sides of it.
+
+    There every point has opposite sides for the two regions, so a piece of copper that stays within
+    ``reach`` of ``q`` is cut alike for both: a run :func:`crossings` folds for one region (shorter than
+    ``min_excursion``, so it cannot leave the stretch when ``reach`` is at least that) it folds for the
+    other, and a run that marks ``q`` for one marks it for the other from the other side. A crossing of
+    ``a``'s outline at ``q`` is then a crossing of ``b``'s at the same point: two partitions that both judge
+    the net report one crossing there, in a window when it is in a window of either. For a router's walls;
+    the rule itself reads copper and does not call this.
+
+    Exact (integers and fractions). Conservative: every edge of either region that comes within ``reach`` of
+    ``q`` must lie on one line, so a corner, the end of the common stretch or a second hull nearby makes the
+    answer no; ``q`` may be rounded (it lies within a nanometre of the line)."""
+    if reach <= 0:
+        return False
+    lim2 = (reach + 2) * (reach + 2)
+    line: tuple[int, int, int, int] | None = None
+    for rings in (a, b):
+        seen = False
+        for ring in rings:
+            if not ring.box_hits(q[0] - reach - 2, q[1] - reach - 2, q[0] + reach + 2, q[1] + reach + 2):
+                continue
+            for cx, cy, dx, dy in ring.edge_list():
+                wx, wy = dx - cx, dy - cy
+                vx, vy = q[0] - cx, q[1] - cy
+                ww, vw = wx * wx + wy * wy, vx * wx + vy * wy
+                if ww == 0:
+                    continue
+                if vw <= 0:
+                    near = vx * vx + vy * vy < lim2
+                elif vw >= ww:
+                    near = (q[0] - dx) ** 2 + (q[1] - dy) ** 2 < lim2
+                else:
+                    near = (wx * vy - wy * vx) ** 2 < lim2 * ww
+                if not near:
+                    continue
+                if line is None:
+                    line = (cx, cy, wx, wy)
+                lx, ly, ux, uy = line
+                if (cx - lx) * uy - (cy - ly) * ux or (dx - lx) * uy - (dy - ly) * ux:
+                    return False
+                seen = True
+        if not seen:
+            return False
+    if line is None:
+        return False
+    _lx, _ly, ux, uy = line
+    # a point in each half of the disc: half the reach off ``q`` along the line's normal
+    t = Fraction(reach // 2, isqrt_round(ux * ux + uy * uy) + 1)
+    if t <= 0:
+        return False
+    sides: list[tuple[int, int]] = []
+    for sign in (1, -1):
+        x, y = q[0] - sign * t * uy, q[1] + sign * t * ux
+        sides.append((_state(a, x, y), _state(b, x, y)))
+    (a0, b0), (a1, b1) = sides
+    return a0 != 0 and a0 == -a1 and b0 == -a0 and b1 == -a1
+
+
 def _near(a: Crossing, b: Crossing) -> bool:
     tol2 = SHARED_TOL * SHARED_TOL
     return any((p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 <= tol2 for p in a.points for q in b.points)

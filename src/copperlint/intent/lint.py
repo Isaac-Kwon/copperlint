@@ -22,6 +22,8 @@ Checks, by code:
   record that contradicts the net's class kind)
 * ``routing`` zone params: ``zone-param`` (error: a zone field outside its values), ``zone-no-partition``
   (warning: zones asked for and no approved analog / digital partition to build them from)
+* ``routing`` terms: ``routing-term-no-effect`` (warning: a switch for a rule the router builds no term
+  of, so it changes nothing)
 * ``constraints`` entries: see ``constraint_lint`` (``constraint-field``, ``primitive-duplicates-rule``,
   ``primitive-redundant``; names and pins are checked with the other sections)
 * citations and bound parts: see ``citation_lint`` (``citation-missing``, ``citation-unverified``,
@@ -70,6 +72,7 @@ from copperlint.rules.base import Rule
 from copperlint.rules.builtin._signal import FIELDS as SIGNAL_FIELDS
 from copperlint.rules.builtin._signal import MEDIUM_MAX_PS as SIGNAL_MEDIUM_MAX_PS
 from copperlint.rules.builtin._signal import VICTIM_FIELDS as SIGNAL_VICTIM_FIELDS
+from copperlint.rules.copper_terms import ROUTER_BUILT, TERM_RULE_IDS
 from copperlint.rules.params import (
     ParamError,
     analyse_overrides,
@@ -569,6 +572,7 @@ class _Checker:
         self.net_classes()
         self.net_signals()
         self.routing_zones()
+        self.routing_terms()
         self.current_paths()
         self.ground_domains()
         self.keepouts()
@@ -827,6 +831,29 @@ class _Checker:
                     "zone-no-partition",
                     f"{e.path}.params.zone_mode",
                     f"zone_mode is {zp.mode} but no approved analog or digital partition exists",
+                    e.ref,
+                )
+
+    def routing_terms(self) -> None:
+        """A ``terms`` switch of a routing entry names a rule the router builds a term of: the zone and
+        reference-plane rows of the term table. A switch for any other rule changes nothing, which is said
+        here rather than left silent."""
+        for e in self.entries:
+            if e.kind != "routing":
+                continue
+            for rid in sorted(str(k) for k in as_map(e.entry.get("terms"))):
+                if rid in ROUTER_BUILT:
+                    continue
+                why = (
+                    "the router builds no term of it yet"
+                    if rid in TERM_RULE_IDS
+                    else "the rule has no router term"
+                )
+                self.add(
+                    "warning",
+                    "routing-term-no-effect",
+                    f"{e.path}.terms.{rid}",
+                    f"terms.{rid} changes nothing: {why} (terms exist for {', '.join(sorted(ROUTER_BUILT))})",
                     e.ref,
                 )
 

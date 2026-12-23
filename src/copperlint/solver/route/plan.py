@@ -111,6 +111,10 @@ class RoutingPlan:
     """Inner plane layers; empty on boards with fewer than four copper layers."""
     fanout_max: int = 0
     """Furthest a fanout via may sit from its pad (nm); 0: the default."""
+    terms_off: Mapping[str, frozenset[str]] = field(default_factory=lambda: dict[str, frozenset[str]]())
+    """Per lint rule id, the nets a routing entry's ``terms`` switch that rule's router term off for (the
+    nets of the entry's scope; of two entries that name a net and a rule, the later by id decides). Only
+    rules with a net switched off are listed."""
 
 
 def _map(x: object) -> Mapping[str, Any]:
@@ -168,6 +172,7 @@ def make_plan(
     claimed: dict[tuple[str, str], tuple[object, str]] = {}
     entry_layers: set[str] = set()
     params: dict[str, Any] = {}
+    switch: dict[str, dict[str, bool]] = {}
     for e in entries:
         eid = str(e.get("id"))
         sc = _map(e.get("scope"))
@@ -181,6 +186,9 @@ def make_plan(
         for gid in _strs(sc.get("groups")):
             named |= group_nets.get(gid, set())
         scope |= named - set(_strs(sc.get("exclude_nets")))
+        for rid, value in sorted(_map(e.get("terms")).items()):
+            for net in (named - set(_strs(sc.get("exclude_nets")))) & known:
+                switch.setdefault(str(rid), {})[net] = value == "off"
         entry_layers |= set(_strs(e.get("layers")))
         params.update(_map(e.get("params")))
         for item in cast("list[object]", e.get("nets") or []):
@@ -323,4 +331,9 @@ def make_plan(
         tuple(notes),
         planes,
         mm_to_nm(fan_mm) if isinstance(fan_mm := params.get("fanout_max_mm"), int | float) else 0,
+        {
+            rid: frozenset(n for n, gone in nets.items() if gone)
+            for rid, nets in sorted(switch.items())
+            if any(nets.values())
+        },
     )

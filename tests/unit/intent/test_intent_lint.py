@@ -266,6 +266,23 @@ def test_height_zone_outside_board() -> None:
     assert "region-outside-board" in codes(check(d, ctx()), "error")
 
 
+def test_a_terms_switch_for_a_rule_the_router_builds_no_term_of_is_a_warning() -> None:
+    d = doc()
+    row = {"status": "approved", "provenance": {"by": "human"}, "scope": {"nets": "all"}}
+    d["routing"] = [
+        {**row, "id": "R_ON", "terms": {"PART-CROSS": "off", "RET-VIA": "on"}},
+        {**row, "id": "R_NO", "terms": {"TIMING-LEN": "off", "PROX-DECAP": "off"}},
+    ]
+    found = [f for f in check(d, ctx()) if f.code == "routing-term-no-effect"]
+    assert [(f.severity, f.path) for f in found] == [
+        ("warning", "routing[1].terms.PROX-DECAP"),
+        ("warning", "routing[1].terms.TIMING-LEN"),
+    ]
+    assert "the rule has no router term" in found[0].message
+    assert "the router builds no term of it yet" in found[1].message
+    assert all("PART-CROSS" in f.message and "STACK-REF" in f.message for f in found)
+
+
 @pytest.mark.parametrize(
     ("patch", "code"),
     [

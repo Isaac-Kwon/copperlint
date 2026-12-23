@@ -428,7 +428,11 @@ def test_without_a_crossing_rule_there_is_no_gate_wall_and_the_weight_word_is_ze
     assert any("no crossing rule is registered" in n for n in plan.notes)
 
 
-def test_a_per_net_body_allowance_makes_that_pair_cost_only() -> None:
+def test_a_net_with_a_body_allowance_of_its_own_gets_no_pair_on_that_body_zone() -> None:
+    """AN-DIG-UNDER resolves ``max_under_mm`` per (subject, net); a body zone holds the subject's value only.
+    A net with a value of its own, larger or smaller, is neither walled nor priced there and has no cost by
+    the zone's allowance (the lint would report none of it); a note says so and the other nets keep the
+    wall."""
     static, pl, it = mixed_board()
     nets = sorted(n.name for n in static.nets)
     facts = simple_facts(static)
@@ -437,19 +441,32 @@ def test_a_per_net_body_allowance_makes_that_pair_cost_only() -> None:
     )
     assert base is not None
     body = next(z for z in base.zones if z.kind == "body")
-    net = sorted(base.relations[body.id])[0]
+    net, other = sorted(base.relations[body.id])[:2]
     assert next(n for n in base.nets if n.net == net).wall_in & (1 << body.index)
-    lim = {
-        "id": "L1", "rule": "AN-DIG-UNDER", "param": "max_under_mm", "value": 3.0, "on": {"net": net},
-        "provenance": {"source": "test"}, "status": "approved",
-    }  # fmt: skip
-    row = {"limits": [lim]}
-    plan = build_zones(
-        static, pl, {**it, **row}, grid=GRID, layers=LAYERS, nets=nets, facts=facts,
-        params=ZoneParams(mode="wall"),
-    )  # fmt: skip
-    assert plan is not None
-    assert (net, body.id, "net_limit") in {(c.net, c.zone, c.reason) for c in plan.cost_only}
+    for value in (3.0, 0.25):
+        lim = {
+            "id": "L1", "rule": "AN-DIG-UNDER", "param": "max_under_mm", "value": value, "on": {"net": net},
+            "provenance": {"source": "test"}, "status": "approved",
+        }  # fmt: skip
+        if value < 1:
+            lim = {**lim, "on": {"part": body.subject}}  # the subject at 0.25 mm, the net left at the default
+            lim = [lim, {**lim, "id": "L2", "value": 0.0, "on": {"net": net}}]
+        else:
+            lim = [lim]
+        for mode in ("wall", "cost"):
+            plan = build_zones(
+                static, pl, {**it, "limits": lim}, grid=GRID, layers=LAYERS, nets=nets, facts=facts,
+                params=ZoneParams(mode=mode),
+            )  # fmt: skip
+            assert plan is not None
+            z = next(z for z in plan.zones if z.id == body.id)
+            row = next(n for n in plan.nets if n.net == net)
+            assert not (row.wall_in | row.price_in) >> z.index & 1, (value, mode)
+            kept = next(n for n in plan.nets if n.net == other)
+            assert (kept.wall_in | kept.price_in) >> z.index & 1, "the body's other digital nets stay"
+            assert net not in plan.relations[body.id] and other in plan.relations[body.id]
+            assert not [c for c in plan.cost_only if c.net == net and c.zone == body.id]
+            assert f"net {net}, zone {body.id}: no wall and no price" in " ".join(plan.notes)
 
 
 def test_insert_section_keeps_tags_ascending() -> None:
@@ -820,10 +837,14 @@ def test_crossing_walls_follow_the_nets_the_crossing_rule_judges() -> None:
         ("ANA", "inside"),
         ("ANA:unzoned", "unzoned"),
         ("DIG", "inside"),
+        ("DIG:shared", "shared"),
     ]
     assert gate_nets(plan, "ANA") == {"S", "OWN", "VDDA"}, "crossing, own on a drawn outline, a supply trace"
     assert gate_nets(plan, "ANA:unzoned") == {"U"}, "a net of parts outside every partition"
-    assert gate_nets(plan, "DIG") == {"S"}
+    assert gate_nets(plan, "DIG") == set(), (
+        "DIG keeps its foreign nets; the net ANA judges too is on the twin"
+    )
+    assert gate_nets(plan, "DIG:shared") == {"S"}
     static, pl, it, facts = drawn_pair()
     lay = pa.zone_layout(static, pl, it, RuleContext("PART-AD", 1.0, {}, facts=facts))
     ctx = RuleContext("GND-POLICY", 1.0, {}, facts=facts)
@@ -840,22 +861,71 @@ def test_a_poured_or_plane_supply_net_gets_no_crossing_wall() -> None:
     assert "VDDA" not in gate_nets(plan, "ANA")
 
 
-def test_a_shared_outline_is_counted_by_the_first_zone_and_opens_at_a_zones_own_windows_only() -> None:
+def test_a_shared_outline_is_counted_once_and_opens_at_either_window_for_the_nets_both_judge() -> None:
+    """ANA and DIG share the edge x = 10 mm; only ANA has a boundary part (B1, at y 8 mm). PART-CROSS reads a
+    crossing of both outlines there as one and accepts a window of either, for a net both judge: S goes on
+    ``DIG:shared``, whose band opens at B1's window, and is walled there (it was priced, ``no_window``).
+    Within the excursion length and two pitches of the edge's end (y 10 mm) the two outlines stop mirroring
+    each other, so the twin stays closed there although the window reaches it."""
     plan = crossing_plan()
     ana = next(z for z in plan.zones if z.id == "ANA")
     dig = next(z for z in plan.zones if z.id == "DIG")
+    twin = next(z for z in plan.zones if z.id == "DIG:shared")
     at = lambda x, y: GRID.cell(round((x * MM - GRID.x0) / GRID.p), round((y * MM - GRID.y0) / GRID.p))  # noqa: E731
-    # B1's window (ANA's boundary part on the shared edge) opens ANA's band; DIG's band stays closed there
-    # (the wall follows the zone's own windows), but a move there is not counted for DIG
+    # B1's window (ANA's boundary part on the shared edge) opens ANA's band and the twin's
     assert at(9.9, 8) in cells(ana.window) and at(9.9, 8) not in cells(ana.gate)
-    assert at(10.1, 8) in cells(dig.window) and at(10.1, 8) in cells(dig.gate)
-    assert at(10.1, 3) in cells(dig.gate), "away from the window the band stays"
-    assert ("S", "DIG", "no_window") in [(c.net, c.zone, c.reason) for c in plan.cost_only]
-    assert dig.uncounted_cells == len(cells(dig.window)) > dig.window_cells > 0, "ANA's window, near DIG"
-    # DIG does not count a move across the shared edge: ANA counts it once
-    assert at(9.9, 3) in cells(dig.window) and at(9.9, 3) not in cells(ana.window)
+    assert at(10.1, 8) in cells(twin.window) and at(10.1, 8) not in cells(twin.gate)
+    assert at(10.0, 8) not in cells(ana.gate) | cells(twin.gate), "the cell on the edge is free for both"
+    assert at(10.1, 3) in cells(twin.gate) and at(10.0, 3) in cells(twin.gate), "away from the window"
+    # B1's window reaches y 9.5 mm; from 9.3 mm on the corner of both squares is within 0.7 mm
+    assert at(10.1, 9.2) not in cells(twin.gate) and at(10.1, 9.4) in cells(twin.gate)
+    assert at(10.1, 9.4) in cells(twin.window), "uncounted all the same: the count leaves out more"
+    assert twin.role == "shared" and twin.w_q16 == 0 and twin.w_cross_q16 == ana.w_cross_q16
+    assert twin.interior == dig.interior and twin.fold_nm == ana.fold_nm
+    s_net = next(nz for nz in plan.nets if nz.net == "S")
+    assert s_net.wall_gate == 1 << ana.index | 1 << twin.index and not s_net.price_gate
+    assert not plan.cost_only
+    assert "zone DIG:shared: 1 net(s) that ANA judges too" in " ".join(plan.notes)
+    # DIG's own zone holds no crossing net now: a plain band, nothing counted on it
+    assert not gate_nets(plan, "DIG") and dig.fold_nm == 0 and dig.window_cells == 0
+    assert twin.uncounted_cells == len(cells(twin.window)) > twin.window_cells > 0, "ANA's window, near DIG"
+    # the twin does not count a move across the shared edge: ANA counts it once
+    assert at(9.9, 3) in cells(twin.window) and at(9.9, 3) not in cells(ana.window)
     assert at(10.1, 3) not in cells(ana.window)
-    assert ana.limit == dig.limit == 0, "no crossing outside a window is allowed"
+    assert ana.limit == twin.limit == 0, "no crossing outside a window is allowed"
+    # ANA gets no twin: DIG has no window to add, and OWN and VDDA are judged by ANA alone
+    assert "ANA:shared" not in [z.id for z in plan.zones]
+
+
+def test_mirrored_outlines_are_one_line_with_the_regions_on_opposite_sides() -> None:
+    """``part_cross.mirrored``: the test that lets a shared twin open at the other partition's window."""
+
+    def ring(pts: list[tuple[float, float]]) -> Ring:
+        return Ring(Polygon(np.array([(round(x * MM), round(y * MM)) for x, y in pts], dtype=np.int64)))
+
+    west = [ring(square(0, 0, 10, 10))]
+    east = [ring(square(10, 0, 20, 10))]
+    reach = 700_000
+    assert pcr.mirrored(west, east, (10 * MM, 5 * MM), reach)
+    assert pcr.mirrored(east, west, (10 * MM, 5 * MM), reach)
+    assert pcr.mirrored(west, east, (10 * MM + 1, 5 * MM), reach), "a rounded point, a nanometre off the line"
+    assert pcr.mirrored(west, east, (10 * MM, 9_299_000), reach), "the corner is just out of reach"
+    assert not pcr.mirrored(west, east, (10 * MM, 9_301_000), reach), "a corner within reach"
+    assert not pcr.mirrored(west, east, (10 * MM, 5 * MM), 0)
+    assert not pcr.mirrored(west, west, (10 * MM, 5 * MM), reach), "the same side of the line"
+    assert not pcr.mirrored(west, [ring(square(10.005, 0, 20, 10))], (10 * MM, 5 * MM), reach), "a 5 um gap"
+    assert not pcr.mirrored(west, [ring(square(12, 0, 20, 10))], (10 * MM, 5 * MM), reach), "one outline only"
+    # the other region starts later along the common line: its corner at y 4 mm ends the mirrored stretch
+    short = [ring(square(10, 4, 20, 10))]
+    assert pcr.mirrored(west, short, (10 * MM, 6 * MM), reach)
+    assert not pcr.mirrored(west, short, (10 * MM, 4_500_000), reach)
+    # a second hull of one region near the point, and an oblique common edge
+    assert not pcr.mirrored([*west, ring(square(9, 4.5, 9.8, 5.5))], east, (10 * MM, 5 * MM), reach)
+    lo = [ring([(0, 0), (10, 0), (0, 10)])]
+    hi = [ring([(10, 0), (10, 10), (0, 10)])]
+    assert pcr.mirrored(lo, hi, (5 * MM, 5 * MM), reach) and not pcr.mirrored(
+        lo, hi, (5 * MM, 5 * MM), 8 * MM
+    )
 
 
 def test_grown_windows_reach_the_larger_margin_straight_out_from_an_edge() -> None:
@@ -893,14 +963,15 @@ def test_a_move_across_a_shared_outline_just_past_a_window_is_not_counted() -> N
         params=ZoneParams(mode="wall"),
     )
     assert plan is not None
-    ana, dig = (cells(next(z for z in plan.zones if z.id == zid).window) for zid in ("ANA", "DIG"))
+    assert "DIG:shared" in [z.id for z in plan.zones], "S is on DIG's twin: ANA judges it too"
+    ana, dig = (cells(next(z for z in plan.zones if z.id == zid).window) for zid in ("ANA", "DIG:shared"))
     west, east = half, half + 1  # the columns 2 um either side of the edge
     for j, past in ((half, -2000), (half + 1, 2000), (half + 2, 6000), (half + 3, 10_000)):
         assert grid.y0 + j * p - top == past
         assert {grid.cell(west, j), grid.cell(east, j)} <= ana & dig, past
     far = {grid.cell(west, half + 4), grid.cell(east, half + 4)}  # 14 um past the window
     assert not far & ana, "ANA counts a crossing there"
-    assert far & dig == {grid.cell(west, half + 4)}, "DIG leaves it to ANA: only ANA's cell is uncounted"
+    assert far & dig == {grid.cell(west, half + 4)}, "the twin leaves it to ANA: only ANA's cell is uncounted"
 
 
 def test_the_cross_section_carries_the_fold_and_the_outline_cells() -> None:
@@ -1480,3 +1551,247 @@ def test_a_walled_route_with_nothing_relaxed_crosses_only_in_a_window(
             kept += 1
             assert outside == 0, (a, b, [(st // n, *grid.ij(st % n)) for st in paths[0]])
     assert kept >= pairs * 2 // 3, kept
+
+
+# --------------------------------------------------------------------------- the key against the rule
+
+
+def lint_cost(
+    board: tuple[Any, Any, dict[str, Any], dict[str, Any]], grid: Grid, paths: dict[str, Any]
+) -> float:
+    """The cost PART-CROSS itself reports (its ``violations``, weight 1) when ``paths`` (per net, kernel
+    states) are the board's tracks, one track per move."""
+    static, pl, it, facts = board
+    n = grid.nx * grid.ny
+    tracks = [
+        Track(grid.center(a % n), grid.center(b % n), 150_000, ("F.Cu", "B.Cu")[a // n], net)
+        for net, held in sorted(paths.items())
+        for path in held
+        for a, b in zip(path, path[1:], strict=False)
+        if a // n == b // n
+    ]
+    rule = REGISTRY.get("PART-CROSS")
+    found = rule.violations(
+        static, pl, Routing(tracks=tuple(tracks)), it, RuleContext("PART-CROSS", 1.0, {}, facts=facts)
+    )
+    return sum(v.cost or 0.0 for v in found)
+
+
+def test_the_keys_crossing_cost_is_the_cost_the_crossing_rule_reports() -> None:
+    """Zones built with PART-CROSS as it is registered (no stand-in), prices of 0 so every net runs straight:
+    the ``soft`` word of the kernel's key equals the cost the rule reports for the same centre lines, check by
+    check. S crosses the shared edge outside the window (``outside``, one crossing for both partitions), U
+    passes through ANA (``unzoned``, in and out), the supply trace VDDA leaves ANA by its west edge
+    (``outside``), OWN stays inside. No crossing outside a window is free: the first one already costs the
+    rule's weight, whatever ``max_crossings`` says (it limits crossings inside the windows)."""
+    from copperlint import _native
+    from copperlint.solver.route import negotiate as ng
+
+    board = drawn_pair()
+    static, pl, it, facts = board
+    lim = {
+        "id": "L1", "rule": "PART-CROSS", "param": "max_crossings", "value": 6, "on": {"net": "S"},
+        "provenance": {"by": "human"}, "status": "approved",
+    }  # fmt: skip
+    it = {**it, "limits": [lim]}
+    board = (static, pl, it, facts)
+    nets = sorted(n.name for n in static.nets)
+    plan = build_zones(
+        static, pl, it, grid=GRID, layers=LAYERS, nets=nets, facts=facts,
+        params=ZoneParams(mode="cost", zone_mult=0),
+    )  # fmt: skip
+    assert plan is not None and all(z.limit == 0 for z in plan.zones)
+    w = next(z for z in plan.zones if z.id == "ANA").w_cross_q16
+    assert w == 65536, "the rule's weight, 1 without a ruleset"
+    n = GRID.nx * GRID.ny
+    at = lambda x, y: GRID.cell(round((x * MM - GRID.x0) / GRID.p), round((y * MM - GRID.y0) / GRID.p))  # noqa: E731
+    pins = {
+        "S": [(0, at(5, 5)), (0, at(15, 5))],
+        "U": [(0, at(2, -2)), (0, at(2, 11.5))],
+        "VDDA": [(0, at(1, 6)), (0, at(-3, 6))],
+        "OWN": [(0, at(4, 4)), (0, at(7, 3))],
+    }
+    args = kernel_call(plan, GRID, pins, np.zeros((1, 2, GRID.ny, GRID.nx), dtype=np.uint32))
+    raw = ng.route_grid2_py(*args)
+    assert raw is not None
+    if _native.NATIVE is not None:
+        assert _native.NATIVE.route_grid2(*args) == raw
+    words = np.frombuffer(raw, dtype=np.int64).tolist()
+    _relaxed, routes = routed(words, n)
+    assert all(status == 0 for conns in routes for status, _ in conns)
+    paths = {nz.net: [path for _status, path in routes[i]] for i, nz in enumerate(plan.nets)}
+    each = {net: lint_cost(board, GRID, {net: held}) for net, held in paths.items()}
+    assert each == {"OWN": 0.0, "S": 1.0, "U": 2.0, "VDDA": 1.0}
+    soft = words[6 + words[5] + 1 + 3]  # the key block follows the unit block and its length word
+    assert soft == round(sum(each.values()) * w) == 4 * 65536
+
+
+# --------------------------------------------------------------------------- shared outlines against the rule
+
+
+def seam_pair(
+    a: tuple[float, float], d: tuple[float, float], owner: str, y: float
+) -> tuple[Any, Any, dict[str, Any], dict[str, Any]]:
+    """ANA (analog, drawn 0..10 mm square) and DIG (digital, drawn 10..20 mm square) share the edge x = 10 mm.
+    B1 sits on that edge at ``y`` mm and is a boundary part of ``owner`` alone. S runs from A1 at ``a`` (in
+    ANA) to D1 at ``d`` (in DIG): both partitions judge it by their windows. OWN stays in ANA."""
+    nm = lambda p: (round(p[0] * MM), round(p[1] * MM))  # noqa: E731
+    parts = [
+        Part("A1", [("1", 0, 0, "S")], at=nm(a)),
+        Part("A2", [("1", 0, 0, "OWN")], at=(2 * MM, 2 * MM)),
+        Part("A3", [("1", 0, 0, "OWN")], at=(2 * MM, 8 * MM)),
+        Part("D1", [("1", 0, 0, "S")], at=nm(d)),
+        Part("B1", [("1", 0, 0, "W")], at=nm((10, y))),
+        Part("X2", [("1", 0, 0, "W")], at=nm((10, 14))),
+    ]
+    static, pl, _ = build_parts(parts)
+    ana = entry(
+        "ANA",
+        "analog",
+        ["A1", "A2", "A3"],
+        boundary=["B1"] if owner == "ANA" else [],
+        region=square(0, 0, 10, 10),
+    )
+    dig = entry(
+        "DIG", "digital", ["D1"], boundary=["B1"] if owner == "DIG" else [], region=square(10, 0, 20, 10)
+    )
+    return static, pl, {"partitions": [ana, dig]}, simple_facts(static)
+
+
+def test_the_net_both_partitions_judge_goes_on_the_twin_and_the_others_stay_behind_their_own_windows() -> (
+    None
+):
+    """B1 is DIG's boundary part alone: ANA has no window of its own. S (judged by both) is on ``ANA:shared``
+    and walled there, with the band open at B1; OWN (ANA's alone) stays on ANA, whose band B1 does not open,
+    and is priced there for want of a window."""
+    plan = pair_plan(seam_pair((5, 5), (15, 5), "DIG", 5))
+    ids = [z.id for z in plan.zones]
+    assert "ANA:shared" in ids and "DIG:shared" not in ids, ids
+    ana, twin, dig = (next(z for z in plan.zones if z.id == zid) for zid in ("ANA", "ANA:shared", "DIG"))
+    assert ids.index("ANA:shared") < ids.index("DIG"), "a twin follows its partition's zones"
+    at = lambda x, y: GRID.cell(round((x * MM - GRID.x0) / GRID.p), round((y * MM - GRID.y0) / GRID.p))  # noqa: E731
+    assert at(9.9, 5) in cells(ana.gate) and at(9.9, 5) not in cells(twin.gate)
+    assert at(10.1, 5) not in cells(dig.gate), "DIG's own window"
+    assert gate_nets(plan, "ANA") == {"OWN"} and gate_nets(plan, "ANA:shared") == {"S"}
+    s = next(nz for nz in plan.nets if nz.net == "S")
+    assert s.wall_gate == 1 << twin.index | 1 << dig.index
+    priced = {(c.net, c.zone, c.reason) for c in plan.cost_only}
+    assert ("OWN", "ANA", "no_window") in priced and not [c for c in priced if c[0] == "S"]
+
+
+@pytest.mark.parametrize(
+    ("owner", "y", "offset"),
+    [("DIG", 5.0, 0), ("ANA", 5.0, 30_000), ("DIG", 9.3, 0), ("ANA", 0.8, 50_000), ("DIG", 5.0, 17_001)],
+)
+def test_a_route_through_the_other_partitions_window_on_a_shared_outline_is_no_finding(
+    monkeypatch: pytest.MonkeyPatch, owner: str, y: float, offset: int
+) -> None:
+    """The shared twin against the rule: random pad pairs either side of the edge ANA and DIG share, the only
+    window on that edge a boundary part of one of the two (in the middle of the edge, and close enough to
+    its end that part of the window is past the mirrored stretch), blocked stretches, the edge on the cell
+    centres and off them. Each pair is routed by a kernel with the zones the builder wrote and its centre
+    lines go through PART-CROSS itself: a route with nothing relaxed has no crossing outside the windows,
+    most pairs route without a relaxed search (before the twin every one was refused at the other
+    partition's band or priced), and the kernel's count is never above the rule's."""
+    from copperlint import _native
+    from copperlint.solver.route import negotiate as ng
+    from copperlint.solver.route.obstacles import BLOCKED
+
+    monkeypatch.setattr(zmod, "FAR_WINDOW_FACTOR", 10**9)  # every pair keeps its wall
+    grid = Grid(GRID.x0 + offset, GRID.y0 + offset, GRID.p, GRID.nx, GRID.ny)
+    nx, ny, n = grid.nx, grid.ny, grid.nx * grid.ny
+    at = lambda px, py: grid.cell(  # noqa: E731
+        (round(px * MM) - grid.x0 + grid.p // 2) // grid.p, (round(py * MM) - grid.y0 + grid.p // 2) // grid.p
+    )
+    rng = random.Random(23)
+    native = _native.NATIVE
+    kept = 0
+    pairs = 12 if native is not None else 3
+    for k in range(pairs):
+        a = (round(rng.uniform(2, 7.5), 1), round(rng.uniform(1.5, 8.5), 1))
+        d = (round(rng.uniform(12.5, 18), 1), round(rng.uniform(1.5, 8.5), 1))
+        board = seam_pair(a, d, owner, y)
+        plan = pair_plan(board, grid)
+        other = "DIG" if owner == "ANA" else "ANA"
+        twin = next(z for z in plan.zones if z.id == f"{other}:shared")
+        own = next(z for z in plan.zones if z.id == owner)
+        s = next(i for i, nz in enumerate(plan.nets) if nz.net == "S")
+        assert plan.nets[s].wall_gate == 1 << twin.index | 1 << own.index, (a, d)
+        blk = np.zeros((1, 2, ny, nx), dtype=np.uint32)
+        for _ in range(rng.randrange(0, 12)):
+            bx, by, length = rng.randrange(50, 230), rng.randrange(70, 190), rng.randrange(5, 40)
+            layers = slice(None) if rng.random() < 0.5 else rng.randrange(2)
+            if rng.random() < 0.5:
+                blk[0, layers, by, bx : bx + length] = BLOCKED
+            else:
+                blk[0, layers, by : by + length, bx] = BLOCKED
+        pins = {"S": [(rng.randrange(2), at(*a)), (rng.randrange(2), at(*d))]}
+        for _, c in pins["S"]:
+            blk[0, :, c // nx, c % nx] = 0
+        args = kernel_call(plan, grid, pins, blk)
+        raw = ng.route_grid2_py(*args) if native is None or k % 6 == 0 else native.route_grid2(*args)
+        assert raw is not None
+        relaxed, nets = routed(np.frombuffer(raw, dtype=np.int64).tolist(), n)
+        paths = [path for _status, path in nets[s]]
+        per_move, merged = (rule_outside(*board, grid, "S", paths, m) for m in (False, True))
+        zones = ng._parse_zones(plan.payload(), n, 2, len(plan.nets))
+        assert zones is not None
+        zones = ng._parse_cross(plan.cross_payload(), n, zones)
+        assert zones is not None
+        counted = sum(ng._crossings(zones, z.index, paths, nx, n, 1000, 1414) for z in (twin, own))
+        assert counted <= min(per_move, merged), (a, d, counted, per_move, merged)
+        if not relaxed and all(status == 0 for status, _path in nets[s]):
+            kept += 1
+            assert max(per_move, merged) == 0, (a, d, [(st // n, *grid.ij(st % n)) for st in paths[0]])
+    assert kept >= pairs * 2 // 3, kept
+
+
+def test_a_rule_switched_off_in_a_routing_entrys_terms_leaves_its_nets_without_that_rules_pairs() -> None:
+    """``terms_off`` (a routing entry's ``terms``, resolved to nets by the plan): per rule the nets lose that
+    rule's wall, price and cost, and no other rule's. The notes count them."""
+    base = crossing_plan()
+    assert gate_nets(base, "ANA") == {"S", "OWN", "VDDA"} and gate_nets(base, "ANA:unzoned") == {"U"}
+    by = {nz.net: nz for nz in base.nets}
+    dig = next(z for z in base.zones if z.id == "DIG")
+    assert by["OWN"].wall_in >> dig.index & 1, "OWN is foreign to DIG"
+    plan = crossing_plan(terms_off={"PART-CROSS": ["S", "U", "NO-SUCH-NET"], "PART-AD": ["OWN"]})
+    ids = [z.id for z in plan.zones]
+    assert "ANA:unzoned" not in ids and "DIG:shared" not in ids, "zones left without a net are not built"
+    assert gate_nets(plan, "ANA") == {"OWN", "VDDA"}
+    by = {nz.net: nz for nz in plan.nets}
+    assert not (by["S"].wall_gate | by["S"].price_gate | by["U"].wall_gate | by["U"].price_gate)
+    dig = next(z for z in plan.zones if z.id == "DIG")
+    assert not (by["OWN"].wall_in | by["OWN"].price_in) >> dig.index & 1 and by["OWN"].mst_q16 == (0,) * len(
+        ids
+    )
+    assert by["VDDA"].wall_in >> dig.index & 1, "PART-AD still walls the nets not switched off"
+    assert by["OWN"].wall_gate, "and PART-CROSS still walls OWN"
+    assert (
+        "PART-CROSS: no zone wall, price or cost for 2 net(s) (switched off by a routing entry's terms)"
+        in (plan.notes)
+    )
+    assert any(t.startswith("PART-AD: no zone wall, price or cost for 1 net(s)") for t in plan.notes)
+    # a body zone's nets by AN-DIG-UNDER
+    static, pl, it = mixed_board()
+    nets = sorted(n.name for n in static.nets)
+    kw: dict[str, Any] = {"grid": GRID, "layers": LAYERS, "nets": nets, "facts": simple_facts(static)}
+    full = build_zones(static, pl, it, params=ZoneParams(mode="wall"), **kw)
+    assert full is not None
+    body = next(z for z in full.zones if z.kind == "body")
+    gone = sorted(full.relations[body.id])
+    cut = build_zones(static, pl, it, params=ZoneParams(mode="wall"), terms_off={"AN-DIG-UNDER": gone}, **kw)
+    assert cut is not None and not [z for z in cut.zones if z.kind == "body"]
+    assert [z.id for z in cut.zones] == [z.id for z in full.zones if z.kind != "body"]
+
+
+def test_the_crossing_wall_needs_the_crossing_row_of_the_term_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The limit word of a zone is the allowance the term table's ``zone:cross`` row gives for crossings
+    outside the windows (0); without the row no crossing wall is built."""
+    from copperlint.rules import copper_terms as ct
+
+    assert ct.crossing_limit(zmod.CROSSING_RULE) == 0 and ct.crossing_limit("PART-AD") is None
+    monkeypatch.setattr(zmod, "crossing_limit", lambda _rid: None)
+    plan = crossing_plan()
+    assert all(not (nz.wall_gate | nz.price_gate) for nz in plan.nets)
+    assert all(z.w_cross_q16 == 0 for z in plan.zones)
+    assert any("has no crossing row in the router's term table" in t for t in plan.notes)

@@ -37,7 +37,7 @@ Core purity: no KiCad, network or file-writing module; integers only in the cell
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import Any, Final
@@ -270,6 +270,7 @@ def build_refs(
     returns: Sequence[tuple[str, tuple[int, int], tuple[int, ...]]] = (),
     skip: frozenset[str] = frozenset(),
     via_radius: int = 0,
+    terms_off: Mapping[str, Collection[str]] | None = None,
 ) -> RefPlan | None:
     """The reference prices of one routing call, or None when no net of ``nets`` is judged by a term.
 
@@ -277,8 +278,9 @@ def build_refs(
     the plan's net names in kernel order, ``pours`` the zones the router adds (their outlines count as
     planes), ``returns`` extra return vias ``(net, at, model layers spanned)`` (the fanout's), ``skip`` the
     nets that get no bit (poured), ``via_radius`` the largest via radius of the call (added to RET-PATH's
-    ``escape_mm``: a gap step that close to the path's vias or ends is not counted). Deterministic: nets in
-    the given order, cells as integers."""
+    ``escape_mm``: a gap step that close to the path's vias or ends is not counted), ``terms_off`` per rule
+    id (RET-PATH, RET-VIA, STACK-REF) the nets a routing entry's ``terms`` switched that rule's price off for
+    (a note per rule says how many). Deterministic: nets in the given order, cells as integers."""
     if len(model.layers) < 2 or not track:
         return None
     base = RuleContext(ret_path.RULE_ID, 1.0, fab or {}, facts=facts)
@@ -316,6 +318,13 @@ def build_refs(
         else set[str]()
         for rid, mod in mods
     }
+    for rid, _mod in mods:
+        gone = scope[rid] & set((terms_off or {}).get(rid, ()))
+        if gone:
+            scope[rid] -= gone
+            notes.append(
+                f"{rid}: no reference price for {len(gone)} net(s) (switched off by a routing entry's terms)"
+            )
     if not any(scope.values()):
         return None
 
