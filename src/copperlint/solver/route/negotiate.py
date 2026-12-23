@@ -693,8 +693,9 @@ def _route(
     ):
         return None
     spans = stencil_idx.reshape(-1, 2)
+    # summed in Python ints: a numpy int64 sum would wrap round and pass
     if spans.shape[0] and (
-        int(spans.min()) < 0 or int((spans[:, 0] + spans[:, 1]).max()) > stencil_off.shape[0]
+        int(spans.min()) < 0 or max(a + b for a, b in spans.tolist()) > stencil_off.shape[0]
     ):
         return None
 

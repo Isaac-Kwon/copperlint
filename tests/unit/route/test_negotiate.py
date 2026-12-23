@@ -121,8 +121,9 @@ def test_v2_declines_unsupported_words() -> None:
 
 def test_the_reference_declines_what_the_native_kernel_declines() -> None:
     """A repeated net in the order, cost words, layer multipliers and start costs out of range, pointers
-    that run backwards and a stencil span past its offsets: the Python reference declines each, as the native
-    kernel does (a negative via cost would keep its search from settling)."""
+    that run backwards and a stencil span past its offsets (also one whose two words overflow int64): the
+    Python reference declines each, as the native kernel does (a negative via cost would keep its search
+    from settling)."""
     kernels: list[Callable[..., Any]] = [route_grid_py]
     if _native.NATIVE is not None:
         kernels.append(_native.NATIVE.route_grid)
@@ -144,6 +145,10 @@ def test_the_reference_declines_what_the_native_kernel_declines() -> None:
     idx = np.array(args[8], dtype=np.int64)
     idx[0, 0, 0, 0] = (len(np.asarray(args[7])), 1)
     cases.append((8, idx))
+    # two span words whose int64 sum wraps round to a negative number
+    wrap = np.array(args[8], dtype=np.int64)
+    wrap[0, 0, 0, 0] = (1 << 62, 1 << 62)
+    cases.append((8, wrap))
     for at, value in cases:
         call = list(args)
         call[at] = value

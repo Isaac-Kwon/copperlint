@@ -199,6 +199,41 @@ def test_a_priced_zone_wider_than_the_window_is_gone_round(kernel: Kernel, mode:
     assert free is not None and conns(free) == conns(plain)
 
 
+def refs_section(words: list[int], runs: list[tuple[int, int]], masks: list[int]) -> list[int]:
+    """A ``REFS`` section on one layer: gap ``runs`` and no islands, no layer price, no judged pair, per net
+    its bits. ``words``: gap weight, min void, gap mult, gap entry and the escape distance."""
+    s = [6, 0, 100_000, *words, len(runs)]
+    for a, length in runs:
+        s += [a, length]
+    s += [0, 0, 0, 8000, 0, *masks]
+    s[1] = len(s) - 2
+    return s
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+@pytest.mark.parametrize(("mult", "entry"), [(1 << 16, 0), (0, 1 << 20)], ids=["gap_mult", "gap_entry"])
+def test_a_priced_gap_wider_than_the_window_is_gone_round(kernel: Kernel, mult: int, entry: int) -> None:
+    """A net along row 15 of 40 x 30 and a priced reference gap over columns 10..29 of rows 5..24, with a
+    window margin of 2 cells: the search that paid the gap price searches again in a box that holds the gap,
+    priced by its length or by its entry alone, and takes the route a search of the whole board takes."""
+    nx, ny = 40, 30
+    gap = [(y * nx + 10, 20) for y in range(5, 25)]
+    section = refs_section([65536, 100_000, mult, entry, 0], gap, [1])
+
+    def routed(margin: int) -> list[int]:
+        params = list(PARAMS)
+        params[15] = maze.pack_window(margin, 0)
+        out = call(kernel, board(nx, ny, 1, [(15 * nx + 2, 15 * nx + 37)], params), section)
+        assert out is not None
+        status, path = conns(out)[0]
+        assert status == ROUTED
+        return path
+
+    path = routed(2)
+    assert not any(10 <= c % nx < 30 and 5 <= c // nx < 25 for c in path), path
+    assert path == routed(0), "the path of a whole-board search"
+
+
 @pytest.mark.parametrize("kernel", KERNELS)
 def test_a_closed_zone_is_crossed_by_the_relaxed_search_and_reported(kernel: Kernel) -> None:
     args = board(7, 5, 1, ROW)

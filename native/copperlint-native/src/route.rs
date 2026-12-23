@@ -3540,6 +3540,29 @@ mod tests {
     }
 
     #[test]
+    fn a_priced_gap_wider_than_the_window_is_gone_round() {
+        // the net runs along row 15 of 40 x 30; the reference gap is columns 10..29 of rows 5..24, priced by its
+        // length or by its entry alone; with a window margin of 2 cells the search that paid the gap price
+        // searches again in a box that holds the gap and takes the route of a whole-board search
+        let gap: Vec<(i64, i64)> = (5..25).map(|y| (y * 40 + 10, 20)).collect();
+        let in_gap = |c: &i64| (10..30).contains(&(c % 40)) && (5..25).contains(&(c / 40));
+        for (mult, entry) in [(1 << 16, 0), (0, 1 << 20)] {
+            let path = |margin: i64| {
+                let mut b = board(40, 30, 1, &[(15 * 40 + 2, 15 * 40 + 37)]);
+                b.params[15] = margin;
+                let section = refs_section(&b, [65536, 100_000, mult, entry, 0], &gap, &[0], &[0], &[1]);
+                let out = run2(&b, &v2_params(&b), &section).unwrap();
+                let (status, path) = cells(&out)[0].clone();
+                assert_eq!(status, ROUTED);
+                path
+            };
+            let windowed = path(2);
+            assert!(!windowed.iter().any(in_gap), "{windowed:?}");
+            assert_eq!(windowed, path(0), "the path of a whole-board search");
+        }
+    }
+
+    #[test]
     fn a_closed_zone_is_crossed_by_the_relaxed_search_and_reported() {
         // the zone is the whole column 3: no way round on one layer
         let b = board(7, 5, 1, &[(14, 20)]);
