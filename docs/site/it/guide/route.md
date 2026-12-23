@@ -1,5 +1,5 @@
 ---
-translates: d683ad66abcf
+translates: 214673cfdde7
 ---
 
 # Routing di una copia
@@ -97,7 +97,12 @@ dei componenti analogici di confine che `AN-DIG-UNDER` protegge.
 
 Alcune coppie ricevono un prezzo anche in modalità `wall`, per esempio un net con un pad dentro la partizione. Il
 risultato le elenca con il motivo sotto `partition_zones.cost_only`, e il riepilogo le stampa. I net in pour non
-ricevono né muro né prezzo, e le zone stanno solo sugli strati delle piste. Una scheda senza partizioni non costruisce
+ricevono né muro né prezzo, e le zone stanno solo sugli strati delle piste. Un net il cui `max_under_mm` proprio per
+un corpo protetto differisce da quello del corpo (una voce `limits` approvata) non riceve né muro né prezzo su quel
+corpo, perché la zona porta una sola tolleranza; una nota nel risultato lo nomina. Una voce di routing può spegnere
+con `terms` i muri e i prezzi di una regola per i net del suo ambito (per esempio `terms: {PART-CROSS: off}`): vale
+per `PART-AD`, `AN-DIG-UNDER`, `PART-CROSS` e le regole del piano di riferimento `RET-PATH`, `RET-VIA` e `STACK-REF`,
+e il controllo dell'intento avvisa di un interruttore per qualsiasi altra regola. Una scheda senza partizioni non costruisce
 alcuna zona, quindi il suo risultato è lo stesso che con `--zones off`. Quando una scheda ha partizioni ma non viene
 costruita alcuna zona (per esempio `PART-AD` è disattivata), una nota nel
 risultato dice perché.
@@ -111,10 +116,11 @@ contorno della zona di rame, dove la regola misura; i net estranei a quella part
 si apre solo dove una pista lascia la regione dentro una finestra di quella partizione. Un net con il muro e senza
 connessioni sotto `partition_zones.relaxed` non fa quindi alcun attraversamento che la regola segnali fuori dalle
 finestre (la ricerca vede gli assi delle piste tra i punti della griglia, non il breve collegamento dalla griglia a
-un pad). Dove due partizioni condividono un contorno, un attraversamento lì conta una volta, e ogni fascia si apre
-solo alle finestre della propria partizione. La regola lì accetta anche una finestra dell'altra partizione; un net
-che ne ha bisogno riceve un prezzo, oppure passa attraverso il suo muro ed è elencato sotto
-`partition_zones.relaxed`. La ricerca conta gli attraversamenti come la regola (una breve escursione entro
+un pad). Dove due partizioni condividono un contorno, un attraversamento lì conta una volta. Un net che entrambe
+le partizioni giudicano può attraversare il tratto comune a una finestra dell'una o dell'altra partizione, perché la
+regola lì le accetta entrambe: la sua fascia è elencata come `<id della partizione>:shared` e si apre alle finestre di
+entrambe le partizioni dove i due contorni corrono lungo una stessa retta con le regioni su lati opposti. Un net che
+solo una delle due partizioni giudica resta alle finestre di quella partizione. La ricerca conta gli attraversamenti come la regola (una breve escursione entro
 `min_excursion_mm` non conta), su tutto il rame di un net insieme, e tralascia un punto che non può giudicare con
 certezza (accanto a una finestra, a un angolo del contorno che una pista taglia, accanto a una breve estremità di un
 percorso), quindi non ne conta mai più di quanti la regola ne segnalerebbe per lo stesso rame. La fascia stessa resta chiusa

@@ -1,5 +1,5 @@
 ---
-translates: d683ad66abcf
+translates: 214673cfdde7
 ---
 
 # Eine Kopie routen
@@ -100,7 +100,13 @@ und analogen Grenzbauteile, die `AN-DIG-UNDER` schützt.
 
 Manche Paare erhalten auch im Modus `wall` nur einen Preis, zum Beispiel ein Netz mit einem Pad in der Partition. Das
 Ergebnis listet sie mit dem Grund unter `partition_zones.cost_only`, und die Zusammenfassung gibt sie aus. Gepourte
-Netze erhalten weder Wand noch Preis, und die Zonen liegen nur auf den Leiterbahnlagen. Ein Board ohne Partitionen baut
+Netze erhalten weder Wand noch Preis, und die Zonen liegen nur auf den Leiterbahnlagen. Ein Netz, dessen eigenes
+`max_under_mm` für einen geschützten Körper von dem des Körpers abweicht (ein freigegebener `limits`-Eintrag), erhält
+an diesem Körper weder Wand noch Preis, weil die Zone nur eine Toleranz kennt; eine Notiz im Ergebnis nennt es. Ein
+Routing-Eintrag kann mit `terms` die Wände und Preise einer Regel für die Netze seines Geltungsbereichs abschalten (zum
+Beispiel `terms: {PART-CROSS: off}`): das wirkt für `PART-AD`, `AN-DIG-UNDER`, `PART-CROSS` und die
+Referenzlagen-Regeln `RET-PATH`, `RET-VIA` und `STACK-REF`, und bei einem Schalter für jede andere Regel warnt die
+Intent-Prüfung. Ein Board ohne Partitionen baut
 keine Zone, sein Ergebnis ist also dasselbe wie mit `--zones off`. Hat ein Board Partitionen, aber es entsteht keine
 Zone (zum Beispiel ist `PART-AD` aus), sagt eine Notiz im Ergebnis, warum.
 
@@ -113,10 +119,11 @@ folgt das Band der Kontur der Fläche, an der die Regel misst; die dieser Partit
 geschnitten und öffnet sich nur dort, wo eine Leiterbahn die Region in einem Fenster dieser Partition verlässt. Ein
 abgesperrtes Netz ohne Verbindung unter `partition_zones.relaxed` macht deshalb keine Querung, die die Regel außerhalb
 der Fenster meldet (die Suche sieht die Mittellinien der Leiterbahnen zwischen Rasterpunkten, nicht die kurze
-Verbindung vom Raster zu einem Pad). Wo zwei Partitionen eine Kontur teilen, zählt eine Querung dort einmal, und jedes
-Band öffnet sich nur an den Fenstern seiner eigenen Partition. Die Regel lässt dort auch ein Fenster der anderen
-Partition gelten; ein Netz, das eines braucht, wird bepreist oder durch seine Sperre geführt und unter
-`partition_zones.relaxed` aufgeführt. Die Suche zählt Querungen wie die Regel (ein kurzer Ausflug innerhalb von
+Verbindung vom Raster zu einem Pad). Wo zwei Partitionen eine Kontur teilen, zählt eine Querung dort einmal. Ein Netz,
+das beide Partitionen beurteilen, darf das gemeinsame Stück an einem Fenster jeder der beiden Partitionen queren, weil
+die Regel dort beide gelten lässt: sein Band steht als `<Partitions-ID>:shared` im Ergebnis und öffnet sich an den
+Fenstern beider Partitionen, wo die beiden Konturen auf einer Geraden liegen und die Regionen auf verschiedenen Seiten.
+Ein Netz, das nur eine der beiden Partitionen beurteilt, bleibt bei den Fenstern dieser Partition. Die Suche zählt Querungen wie die Regel (ein kurzer Ausflug innerhalb von
 `min_excursion_mm` zählt nicht), über das gesamte Kupfer eines Netzes zusammen, und lässt eine Stelle aus, die sie
 nicht sicher beurteilen kann (neben einem Fenster, an einer Ecke der Kontur, die eine Leiterbahn schneidet, neben
 einem kurzen Ende eines Pfades), sodass sie nie mehr zählt, als die Regel für dasselbe Kupfer melden würde. Das Band selbst bleibt auch dort geschlossen, wo ein kurzer Ausflug nicht
