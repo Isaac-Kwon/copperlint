@@ -170,6 +170,36 @@ def test_a_wall_keeps_a_foreign_net_out_and_costs_nothing(kernel: Kernel) -> Non
 
 
 @pytest.mark.parametrize("kernel", KERNELS)
+@pytest.mark.parametrize("mode", [1, 2])
+def test_a_priced_zone_wider_than_the_window_is_gone_round(kernel: Kernel, mode: int) -> None:
+    """A net along row 15 of 40 x 30 and a priced zone over columns 10..29 of rows 5..24, with a window margin
+    of 2 cells: the first box (rows 13..17) holds no way round, so the search that paid the price searches
+    again in a box that holds the zone and keeps the detour, which costs less. In cost mode the zone is a
+    price for the net; in wall mode a price-only pair (the net's price mask)."""
+    nx, ny = 40, 30
+    params = list(PARAMS)
+    params[15] = maze.pack_window(2, 0)
+    args = board(nx, ny, 1, [(15 * nx + 2, 15 * nx + 37)], params)
+    inside = [(y * nx + 10, 20) for y in range(5, 25)]
+
+    def in_zone(c: int) -> bool:
+        return 10 <= c % nx < 30 and 5 <= c // nx < 25
+
+    plain = call(kernel, args, [])
+    assert plain is not None and all(c // nx == 15 for c in conns(plain)[0][1]), "straight without the zone"
+    masks = [1, 0, 0, 0, 0] if mode == 1 else [0, 0, 1, 0, 0]
+    out = call(kernel, args, zone_section(mode, inside, [], PART, [masks]))
+    assert out is not None
+    status, path = conns(out)[0]
+    assert status == ROUTED
+    assert not any(in_zone(c) for c in path), path
+    assert key_of(out)[1][3] == 0, "no reported cost"
+    # the same zone with the price off: the straight route, as without the zone
+    free = call(kernel, args, zone_section(mode, inside, [], PART, [[0, 0, 0, 0, 0]]))
+    assert free is not None and conns(free) == conns(plain)
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
 def test_a_closed_zone_is_crossed_by_the_relaxed_search_and_reported(kernel: Kernel) -> None:
     args = board(7, 5, 1, ROW)
     w = call(kernel, args, zone_section(2, COLUMN, [], PART, [[1, 0, 0, 0, 0]]))

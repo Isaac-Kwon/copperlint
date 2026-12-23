@@ -214,6 +214,19 @@ def test_units_option_is_the_budget(src: Path, tmp_path: Path) -> None:
     assert da["envelope"]["body_hash"] == db["envelope"]["body_hash"]
 
 
+def test_route_file_keeps_the_options_of_the_caller(src: Path, tmp_path: Path) -> None:
+    """``route_file`` takes the via sizes from the project and keeps every other option: ``units`` is the
+    budget, the stage shares reach the router and ``trace_only`` routes the poured net with tracks."""
+    options = RouteOptions(units=12345, shares={"negotiate": 0})
+    res = route_file(src, tmp_path / "u.kicad_pcb", options=options)
+    b = res.result["body"]
+    assert b["params"]["units"] == b["params"]["budget"] == 12345
+    assert b["stats"]["units"]["negotiate"] == 0
+    trace = route_file(src, tmp_path / "t.kicad_pcb", options=RouteOptions(trace_only=True))
+    nets = {n["net"]: n for n in trace.result["body"]["nets"]}
+    assert nets["GND"]["method"] == "trace"
+
+
 def test_zones_with_no_partition_change_nothing(src: Path, tmp_path: Path) -> None:
     """A board without partitions builds no zone: ``--zones wall`` gives the bytes of ``--zones off``, with
     no zone field in the result (same copy name: the result names its copy)."""

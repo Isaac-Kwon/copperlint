@@ -269,6 +269,35 @@ struct Zones {
     /// Per class and layer (`k * nl + l`) the value every cell of the layer holds, when it is one value other
     /// than 0 (the layer is closed to every net but that owner); `None` otherwise. Empty without a map.
     closed: Vec<Option<u32>>,
+    /// Per zone the cells `(x0, x1, y0, y1)` of its interior and gate band, ends included; `None` for a zone
+    /// with neither.
+    boxes: Vec<Option<Bounds>>,
+}
+
+/// Cells `(x0, x1, y0, y1)` of the grid, ends included.
+type Bounds = (usize, usize, usize, usize);
+
+/// Per bit `b < count` the box of the cells whose mask (`masks`, in cell order) holds it; `None` for a bit no
+/// cell holds.
+fn bit_boxes(masks: impl Iterator<Item = u16>, nx: usize, count: usize) -> Vec<Option<Bounds>> {
+    let mut out: Vec<Option<Bounds>> = vec![None; count];
+    for (c, m) in masks.enumerate() {
+        let (x, y) = (c % nx, c / nx);
+        for b in bits(m).filter(|&b| b < count) {
+            out[b] = Some(join(out[b], (x, x, y, y)));
+        }
+    }
+    out
+}
+
+/// The smallest box that holds `a` (when there is one) and `b`.
+fn join(a: Option<Bounds>, b: Bounds) -> Bounds {
+    a.map_or(b, |a| (a.0.min(b.0), a.1.max(b.1), a.2.min(b.2), a.3.max(b.3)))
+}
+
+/// `b` grown by `margin` cells on each side, clipped to the `nx` x `ny` grid.
+fn grow(b: Bounds, margin: usize, nx: usize, ny: usize) -> Bounds {
+    (b.0.saturating_sub(margin), (b.1 + margin).min(nx - 1), b.2.saturating_sub(margin), (b.3 + margin).min(ny - 1))
 }
 
 /// The bits of a zone mask, lowest first.
@@ -315,6 +344,7 @@ fn parse_zones(i: &Input<'_>, body: &[i64]) -> Option<Zones> {
         portal: vec![Vec::new(); nz],
         dist: vec![Vec::new(); nz],
         closed: Vec::new(),
+        boxes: Vec::new(),
     };
     for zi in 0..nz {
         let bit = 1u16 << zi;
@@ -374,7 +404,11 @@ fn parse_zones(i: &Input<'_>, body: &[i64]) -> Option<Zones> {
         }
         z.nets.push(NetZones { wall_in, wall_gate, price_in, price_gate, mst });
     }
-    (at == body.len()).then_some(z)
+    if at != body.len() {
+        return None;
+    }
+    z.boxes = bit_boxes(z.zin.iter().zip(&z.zgate).map(|(a, b)| a | b), i.nx, nz);
+    Some(z)
 }
 
 /// `[per zone of the ZONES section (fold_nm, n_on, (start, len) * n_on)]`: per zone the length below which a
@@ -757,8 +791,13 @@ impl<'q> ZoneQ<'q> {
 
     /// F12 summed over the zones that price the cell for the net.
     fn price(&self, layer: usize, c: usize, step: i64) -> i64 {
-        let hit = (self.z.zin[c] & self.price_in | self.z.zgate[c] & self.price_gate) & self.z.lmask[layer];
+        let hit = self.hit(layer, c);
         if hit == 0 { 0 } else { i64::from(hit.count_ones()) * f12(step, self.z.mult) }
+    }
+
+    /// The zones that price the cell `c` on `layer` for the net (bit mask).
+    fn hit(&self, layer: usize, c: usize) -> u16 {
+        (self.z.zin[c] & self.price_in | self.z.zgate[c] & self.price_gate) & self.z.lmask[layer]
     }
 
     fn has_walls(&self) -> bool {
@@ -912,6 +951,8 @@ struct Refs {
     field: Vec<i64>,
     /// Per net: `REF_GAP | REF_LAYER | REF_VIA`.
     nets: Vec<u8>,
+    /// The cells `(x0, x1, y0, y1)` of the gap states of every layer; `None` without one.
+    gap_box: Option<Bounds>,
 }
 
 /// `[pitch_nm, gap_w, min_void_nm, gap_mult, gap_entry, escape_nm, n_runs, (start, len) * n_runs, n_islands,
@@ -1009,7 +1050,9 @@ fn parse_refs(i: &Input<'_>, body: &[i64]) -> Option<Refs> {
         }
         nets.push(m);
     }
+    let gap_box = bit_boxes((0..n).map(|c| u16::from((0..nl).any(|l| gap[l * n + c]))), i.nx, 1)[0];
     (at == body.len()).then_some(Refs {
+        gap_box,
         n,
         pitch,
         gap_w,
@@ -1101,6 +1144,7 @@ fn valid(i: &Input<'_>) -> bool {
         && ascending(i.net_ptr, n_pins)
         && i.layer_mult.iter().all(|m| (0..=MAX_FACTOR).contains(m))
         && i.order.iter().all(|&v| v >= 0 && (v as usize) < n_nets)
+        && permutation(i.order, n_nets)
         && i.net_meta.chunks_exact(4).all(|m| m[0] >= 0 && (m[0] as usize) < nk)
         && i.access.chunks_exact(3).all(|a| {
             a[0] >= 0 && (a[0] as usize) < nl && a[1] >= 0 && (a[1] as usize) < n && (0..=MAX_START).contains(&a[2])
@@ -1108,6 +1152,12 @@ fn valid(i: &Input<'_>) -> bool {
         && i.stencil_idx
             .chunks_exact(2)
             .all(|s| s[0] >= 0 && s[1] >= 0 && s[0].checked_add(s[1]).is_some_and(|e| e <= offsets as i64))
+}
+
+/// `order` (every value in `0..n`) names each of the `n` nets once.
+fn permutation(order: &[i64], n: usize) -> bool {
+    let mut seen = vec![false; n];
+    order.iter().all(|&v| !std::mem::replace(&mut seen[v as usize], true))
 }
 
 // ------------------------------------------------------------------ per-key search memory
@@ -1176,6 +1226,8 @@ struct Found {
     /// The result is the relaxed retry's, run because the walled search ended on its cap (not because the
     /// walls leave no path): a later walled search may fit the cap.
     capped: bool,
+    /// The search cost of `path` (its `g` at the target, the target's own cost included); 0 unless routed.
+    cost: i64,
 }
 
 struct Query<'q> {
@@ -1371,6 +1423,7 @@ fn search_once(
                 near_path: Vec::new(),
                 bounds: q.bounds,
                 capped: false,
+                cost: f,
             });
         }
         let g = f - h;
@@ -1388,6 +1441,7 @@ fn search_once(
                 near_path: near_path(near, memory),
                 bounds: q.bounds,
                 capped: false,
+                cost: 0,
             });
         }
         used += 1;
@@ -1407,6 +1461,7 @@ fn search_once(
                     near_path: Vec::new(),
                     bounds: q.bounds,
                     capped: false,
+                    cost: g,
                 });
             }
         } else if let Some(&g0) = q.targets.get(&s) {
@@ -1523,11 +1578,14 @@ fn search_once(
         near_path: near_path(near, memory),
         bounds: q.bounds,
         capped: false,
+        cost: 0,
     })
 }
 
 /// One connection of one class (`maze.search`): a trace connection first searches the box of its sources and
-/// targets grown by the window margin, and doubles the margin while that finds no path, up to the board.
+/// targets grown by the window margin, and doubles the margin while that finds no path, up to the board; when
+/// the path it finds paid a zone or gap price, one more search in a box that holds the priced regions (`wider`)
+/// keeps the cheaper path.
 /// A net with walls takes one more search on the whole board with its walls as prices (the relaxed retry,
 /// spec: zone routing section 8), with the units left, when `reach` is false (the flood under the walls
 /// reached no target: the walled search is skipped), or when the walled search ends with no path, or on its
@@ -1751,7 +1809,8 @@ impl Reach {
     }
 }
 
-/// `search` without the relaxed retry. With `shared` the windows take `q.cap` together, else each its own.
+/// `search` without the relaxed retry (with the second search of `wider`). With `shared` the windows take
+/// `q.cap` together, else each its own.
 #[allow(clippy::too_many_arguments)]
 fn search_windows(
     grid: &Grid<'_>,
@@ -1793,12 +1852,7 @@ fn search_windows(
     let mut margin = p.window as usize;
     let mut used = 0;
     loop {
-        let bounds = (
-            bx0.saturating_sub(margin),
-            (bx1 + margin).min(nx - 1),
-            by0.saturating_sub(margin),
-            (by1 + margin).min(ny - 1),
-        );
+        let bounds = grow((bx0, bx1, by0, by1), margin, nx, ny);
         q.bounds = bounds;
         q.budget = if budget < 0 { budget } else { (budget - used).max(0) };
         q.cap = if shared { cap - used } else { cap };
@@ -1807,11 +1861,72 @@ fn search_windows(
         let mut found = found?;
         used += found.used;
         if found.status != NO_PATH || bounds == full {
+            // a path that paid a zone or gap price had no way round inside the window: search once more in a
+            // box that holds the priced regions and keep the cheaper path
+            let wide = if found.status == ROUTED { wider(q, &found.path, grid, p, bounds, margin) } else { None };
+            if let Some(wide) = wide {
+                q.bounds = wide;
+                q.budget = if budget < 0 { budget } else { (budget - used).max(0) };
+                q.cap = if shared { cap - used } else { cap };
+                let again = search_once(grid, p, pres, occ, hist, q, memory, queue);
+                q.cap = cap;
+                let again = again?;
+                used += again.used;
+                if again.status == ROUTED && again.cost < found.cost {
+                    found = again;
+                }
+                // the result depends on the cells of both boxes (selective rip-up reads them)
+                found.bounds = wide;
+            }
             found.used = used;
             return Ok(found);
         }
         margin = (margin * 2).min(1 << 30);
     }
+}
+
+/// The box of the second search of a routed `path` found inside `bounds`: `bounds` joined with the box of every
+/// zone whose price the path paid and, when it paid a gap price, the box of the gap cells, each grown by
+/// `margin`. `None` when the path paid no such price or the box adds no cell. A layer price or a via field
+/// price alone has no region to go round, so it widens nothing.
+fn wider(q: &Query<'_>, path: &[u32], grid: &Grid<'_>, p: &Params, bounds: Bounds, margin: usize) -> Option<Bounds> {
+    if q.zone.is_none() && q.refs.is_none() {
+        return None;
+    }
+    let (nx, ny) = (grid.nx, grid.ny);
+    let n = nx * ny;
+    let (mut zones, mut gap) = (0u16, false);
+    for w in path.windows(2) {
+        let (la, ca, lb, cb) = (w[0] as usize / n, w[0] as usize % n, w[1] as usize / n, w[1] as usize % n);
+        if la == lb {
+            let step = if ca % nx != cb % nx && ca / nx != cb / nx { p.diag } else { p.orth };
+            if let Some(zq) = &q.zone {
+                if zq.price(la, cb, step) > 0 {
+                    zones |= zq.hit(la, cb);
+                }
+            }
+            gap |= q.refs.is_some_and(|rq| rq.track(la, ca, cb, step) > 0);
+        } else {
+            if let Some(zq) = &q.zone {
+                if zq.price(lb, ca, p.orth) > 0 {
+                    zones |= zq.hit(lb, ca);
+                }
+            }
+            gap |= q.refs.is_some_and(|rq| rq.m & REF_GAP != 0 && rq.r.gap[lb * n + ca] && rq.r.gap_entry > 0);
+        }
+    }
+    let mut wide = bounds;
+    if let Some(zq) = &q.zone {
+        for zi in bits(zones) {
+            if let Some(b) = zq.z.boxes[zi] {
+                wide = join(Some(wide), grow(b, margin, nx, ny));
+            }
+        }
+    }
+    if let Some(b) = q.refs.and_then(|rq| rq.r.gap_box).filter(|_| gap) {
+        wide = join(Some(wide), grow(b, margin, nx, ny));
+    }
+    (wide != bounds).then_some(wide)
 }
 
 fn add(g: i64, cost: i128) -> Result<i64, TooLarge> {
@@ -2772,6 +2887,7 @@ impl<'a> Router<'a> {
                             near_path: Vec::new(),
                             bounds: (0, 0, 0, 0),
                             capped: false,
+                            cost: 0,
                         })
                     })
                     .collect();
@@ -3403,6 +3519,27 @@ mod tests {
     }
 
     #[test]
+    fn a_priced_zone_wider_than_the_window_is_gone_round() {
+        // the net runs along row 15 of 40 x 30; the zone is columns 10..29 of rows 5..24, priced (cost mode); the
+        // window margin is 2 cells, so the first box (rows 13..17) holds no way round
+        let mut b = board(40, 30, 1, &[(15 * 40 + 2, 15 * 40 + 37)]);
+        b.params[15] = 2;
+        let inside: Vec<(i64, i64)> = (5..25).map(|y| (y * 40 + 10, 20)).collect();
+        let zone = |c: &i64| (10..30).contains(&(c % 40)) && (5..25).contains(&(c / 40));
+        let plain = run2(&b, &v2_params(&b), &[]).unwrap();
+        assert!(cells(&plain)[0].1.iter().all(|c| c / 40 == 15), "straight without the zone");
+        let out = run2(&b, &v2_params(&b), &zone_section(1, &inside, &[], PART, &[[1, 0, 0, 0, 0]])).unwrap();
+        let (status, path) = &cells(&out)[0];
+        assert_eq!(*status, ROUTED);
+        assert!(!path.iter().any(zone), "{path:?}");
+        assert_eq!(key_of(&out).1[3], 0, "no reported cost");
+        // a search of the whole board goes round as well
+        let whole = board(40, 30, 1, &[(15 * 40 + 2, 15 * 40 + 37)]);
+        let all = run2(&whole, &v2_params(&whole), &zone_section(1, &inside, &[], PART, &[[1, 0, 0, 0, 0]])).unwrap();
+        assert!(!cells(&all)[0].1.iter().any(zone));
+    }
+
+    #[test]
     fn a_closed_zone_is_crossed_by_the_relaxed_search_and_reported() {
         // the zone is the whole column 3: no way round on one layer
         let b = board(7, 5, 1, &[(14, 20)]);
@@ -3563,6 +3700,10 @@ mod tests {
         let mut b = board(4, 4, 1, &[(0, 3)]);
         b.stencil_idx[1] = 1000;
         assert!(run(&b).is_none());
+        // a net twice in the order (and one left out) is not an order
+        let mut b = board(4, 4, 1, &[(0, 3), (12, 15)]);
+        b.order = vec![1, 1];
+        assert!(run(&b).is_none());
     }
 
     /// A `REFS` section on `b` (`nl` layers): gap `runs`, layer prices, layer pairs, a zero field when a pair
@@ -3578,7 +3719,8 @@ mod tests {
         refs_with_islands(b, words, runs, &[], entry, vpair, masks)
     }
 
-    /// `refs_section` with island runs `(start, len, id)` and no escape distance.
+    /// `refs_section` with island runs `(start, len, id)`. `words`: `gap_w, min_void, gap_mult, gap_entry` and
+    /// the escape distance, the five words after the pitch.
     fn refs_with_islands(
         b: &Board,
         words: [i64; 5],
@@ -3591,7 +3733,6 @@ mod tests {
         let n = (b.nx * b.ny) as i64;
         let mut s = vec![TAG_REFS, 0, 100_000];
         s.extend(words);
-        s.push(0);
         s.push(runs.len() as i64);
         s.extend(runs.iter().flat_map(|&(a, l)| [a, l]));
         s.push(islands.len() as i64);
