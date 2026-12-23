@@ -539,6 +539,58 @@ def test_a_net_two_partitions_judge_crosses_their_shared_outline_at_a_window_of_
     }
 
 
+def _corner_board() -> tuple[Any, Any, dict[str, Any]]:
+    """ANA (analog, drawn 0..10 mm square) shares its east edge with DIG (digital, x 10..20 mm) and its north
+    edge with AN2 (analog, y 10..20 mm). Each has one boundary part: ANA's B0 on its west edge, DIG's B1 on
+    the east edge, AN2's B2 on the north edge. S runs from ANA to DIG, T from ANA to AN2."""
+    q = MM // 4
+    parts = [
+        Part("A1", [("1", 0, 0, "S")], at=(5 * MM, 5 * MM), half=(q, q)),
+        Part("A2", [("1", 0, 0, "OWN")], at=(2 * MM, 2 * MM), half=(q, q)),
+        Part("A3", [("1", 0, 0, "T")], at=(3 * MM, 7 * MM), half=(q, q)),
+        Part("A4", [("1", 0, 0, "OWN")], at=(2 * MM, 4 * MM), half=(q, q)),
+        Part("A5", [("1", 0, 0, "Q")], at=(2 * MM, 5 * MM), half=(q, q)),
+        Part("B0", [("1", 0, 0, "Q")], at=(0, 5 * MM), half=(MM // 2, MM // 2)),
+        Part("B1", [("1", 0, 0, "W")], at=(10 * MM, 5 * MM), half=(MM // 2, MM // 2)),
+        Part("B2", [("1", 0, 0, "V")], at=(5 * MM, 10 * MM), half=(MM // 2, MM // 2)),
+        Part("C1", [("1", 0, 0, "T")], at=(3 * MM, 15 * MM), half=(q, q)),
+        Part("C2", [("1", 0, 0, "V")], at=(5 * MM, 15 * MM), half=(q, q)),
+        Part("D1", [("1", 0, 0, "S")], at=(15 * MM, 5 * MM), half=(q, q)),
+        Part("D2", [("1", 0, 0, "W")], at=(15 * MM, 8 * MM), half=(q, q)),
+    ]
+    static, pl, _ = build(parts)
+    ana = entry("ANA", "analog", ["A1", "A2", "A3", "A4", "A5"], boundary=["B0"])
+    dig = entry("DIG", "digital", ["D1", "D2"], boundary=["B1"])
+    an2 = entry("AN2", "analog", ["C1", "C2"], boundary=["B2"])
+    intent = {
+        "partitions": [
+            {**ana, "region_mm": [[0, 0], [10, 0], [10, 10], [0, 10]]},
+            {**dig, "region_mm": [[10, 0], [20, 0], [20, 10], [10, 10]]},
+            {**an2, "region_mm": [[0, 10], [10, 10], [10, 20], [0, 20]]},
+        ]
+    }
+    return static, pl, intent
+
+
+def test_a_partition_with_two_neighbours_opens_each_shared_outline_for_the_nets_of_that_neighbour() -> None:
+    """A partition between two others, each sharing other nets with it. The rule accepts S at B1 (DIG's
+    window) and T at B2 (AN2's window), so the walls may not refuse those ways. Each net is walled on the
+    twin of ANA that holds its own neighbour, nothing is relaxed and the lint is clean (with one twin for
+    both neighbours neither net was on it, and both were routed through ANA's wall and listed as
+    relaxed)."""
+    wall, found = _lint_route(_corner_board(), "wall", size_mm=20)
+    pz = wall.partition_zones
+    assert pz is not None
+    index = {z.id: z.index for z in pz.zones}
+    assert {"ANA:shared:AN2", "ANA:shared:DIG"} <= set(index) and "ANA:shared" not in index, sorted(index)
+    masks = {nz.net: nz for nz in pz.nets}
+    assert masks["S"].wall_gate == 1 << index["ANA:shared:DIG"] | 1 << index["DIG"]
+    assert masks["T"].wall_gate == 1 << index["ANA:shared:AN2"] | 1 << index["AN2"]
+    assert not (masks["S"].price_gate | masks["T"].price_gate)
+    assert wall.zone_relaxed == 0 and wall.relaxed == () and found == []
+    assert wall.key.soft == 0 and wall.key.open == 0
+
+
 def test_a_net_inside_its_own_body_allowance_costs_nothing_and_routes_as_with_zones_off() -> None:
     """AN-DIG-UNDER with an approved ``max_under_mm`` of 10 mm for CLK alone (the body is 6 mm wide): the
     lint reports nothing for CLK under the converter, so the router neither walls it off the body, nor

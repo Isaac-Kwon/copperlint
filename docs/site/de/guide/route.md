@@ -1,5 +1,5 @@
 ---
-translates: 214673cfdde7
+translates: abcedbdcaf59
 ---
 
 # Eine Kopie routen
@@ -123,6 +123,9 @@ Verbindung vom Raster zu einem Pad). Wo zwei Partitionen eine Kontur teilen, zä
 das beide Partitionen beurteilen, darf das gemeinsame Stück an einem Fenster jeder der beiden Partitionen queren, weil
 die Regel dort beide gelten lässt: sein Band steht als `<Partitions-ID>:shared` im Ergebnis und öffnet sich an den
 Fenstern beider Partitionen, wo die beiden Konturen auf einer Geraden liegen und die Regionen auf verschiedenen Seiten.
+Eine Partition mit mehreren solchen Nachbarn bekommt ein Band für jede Gruppe von Nachbarn, die dieselben Netze
+beurteilen; es steht als `<Partitions-ID>:shared:<Nachbar-IDs, mit + verbunden>` im Ergebnis und öffnet sich nur an
+den eigenen Fenstern der Partition und an den Fenstern dieser Nachbarn.
 Ein Netz, das nur eine der beiden Partitionen beurteilt, bleibt bei den Fenstern dieser Partition. Die Suche zählt Querungen wie die Regel (ein kurzer Ausflug innerhalb von
 `min_excursion_mm` zählt nicht), über das gesamte Kupfer eines Netzes zusammen, und lässt eine Stelle aus, die sie
 nicht sicher beurteilen kann (neben einem Fenster, an einer Ecke der Kontur, die eine Leiterbahn schneidet, neben

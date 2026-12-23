@@ -114,7 +114,10 @@ where a track leaves the region inside a window of that partition. So a walled n
 centre lines between grid points, not the short connection from the grid to a pad). Where two partitions share an
 outline, a crossing there counts once. A net that both partitions judge may cross the shared stretch at a window of
 either partition, as the rule accepts either one there: its band is listed as `<partition id>:shared` and opens at
-both partitions' windows where the two outlines run along one straight line with the regions on opposite sides. A net
+both partitions' windows where the two outlines run along one straight line with the regions on opposite sides. A
+partition with several such neighbours gets one band per set of neighbours that judge the same nets, listed as
+`<partition id>:shared:<neighbour ids joined by +>`; each opens at the partition's own windows and at the windows of
+those neighbours only. A net
 that only one of the two partitions judges keeps to that partition's own windows. The search counts crossings as the rule does (a short excursion within `min_excursion_mm`
 does not count), on all the copper of a net together, and leaves out a place it cannot tell for sure (next to a
 window, at a corner of the outline that a track clips, next to a short end of a path), so it never counts more than

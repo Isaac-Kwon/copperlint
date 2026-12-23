@@ -50,7 +50,9 @@ and accepts a window of either, so the nets both partitions judge by their windo
 are one straight line with the regions on opposite sides for the excursion length and two pitches around
 (``part_cross.mirrored``): there a crossing of one outline is a crossing of the other, read alike by both.
 The twin is built only when that opens a move the zone's own windows refuse; every other net of the zone
-keeps the gate of its own windows. The *count* leaves out more
+keeps the gate of its own windows. The other partition is chosen per net: a partition with several such
+neighbours gets one twin per set of neighbours that judge the same nets (``<pid>:shared:<neighbour ids
+joined by +>``), each open at the windows of its own neighbours only. The *count* leaves out more
 than the rule does: the uncounted cells (``window``) are the windows grown by one cell, the ends of every move
 that meets the outline within a window of any zone of the family, and, for the later of two zones that share
 an outline (a cell of one within one cell of the other's), the earlier zone's cells there, which counts the
@@ -139,8 +141,8 @@ if TYPE_CHECKING:
 MAX_ZONES: Final = 16
 """At most 16 zones (heuristic, as ``MAX_CLASSES``): the kernel masks are 16 bits. Past it the partitions'
 main zones are kept first, then the twins (``:outline``, ``:unzoned``, ``:foreign``, ``:shared``) and the
-body zones in
-build order; each dropped zone gets a note."""
+body zones in build order; each dropped zone gets a note. The nets of a dropped ``:shared`` twin go back to
+the zone they came from, behind its own windows: they lose the other partition's windows, not their gate."""
 SEAM_PITCHES: Final = 2
 """HEURISTIC. A point of a shared outline opens a ``:shared`` twin at the other partition's window only when
 the two outlines are one line with the regions on opposite sides within the crossing rule's
@@ -937,17 +939,31 @@ def _moves_of(rings: tuple[Ring, ...], grid: Grid, cache: dict[int, list[Move]])
     return got
 
 
-def _shared_twins(built: list[_Z], grid: Grid, reach: int, moves: dict[int, list[Move]]) -> list[str]:
-    """Put the nets two partitions both judge by their windows on ``<pid>:shared`` twins, in place in
-    ``built``; a note per twin comes back.
+@dataclass(frozen=True, slots=True, eq=False)
+class _Twin:
+    """A ``shared`` twin, the zone its nets came from, that zone's crossing nets before any twin took some,
+    and the twin's note."""
 
-    A zone of ``window`` nets gets a twin when another partition's zone of ``window`` nets lies within a cell
-    of it, has windows, judges some of the same nets, and its windows would open a move across this zone's
-    outline that the zone's own windows refuse (``_Z.opens`` with that partner, ``reach`` nm of mirrored
-    outline). The twin takes the nets every such partner judges too; the zone keeps the rest behind its own
-    windows. The twin follows the partition's other zones, so the order of the zones stays by partition."""
-    notes: list[str] = []
-    found: list[tuple[_Z, _Z]] = []
+    zone: _Z
+    source: _Z
+    before: tuple[str, ...]
+    note: str
+
+
+def _shared_twins(built: list[_Z], grid: Grid, reach: int, moves: dict[int, list[Move]]) -> list[_Twin]:
+    """Put the nets two partitions both judge by their windows on ``shared`` twins, in place in ``built``;
+    the twins come back, each with the zone its nets came from.
+
+    A zone of ``window`` nets has a partner in every other partition's zone of ``window`` nets that lies
+    within a cell of it, has windows, and whose windows would open a move across this zone's outline that
+    the zone's own windows refuse (``_Z.opens`` with that partner, ``reach`` nm of mirrored outline). The
+    partners are chosen per net: a net goes on a twin that holds the partners that judge that net, and no
+    other, so its gate opens at the windows of exactly the partitions the crossing rule accepts for it. The
+    nets with the same partners share one twin; a net no partner judges stays on the zone, behind its own
+    windows. One twin of a zone is ``<pid>:shared``; several are ``<pid>:shared:<partner ids, joined by
+    +>`` (a partition id holds neither ``:`` nor ``+``). The twins follow the partition's other zones, by
+    their partners' build order, so the order of the zones stays by partition."""
+    found: list[tuple[_Z, list[tuple[tuple[_Z, ...], tuple[str, ...]]]]] = []
     for z in built:
         if z.family != "window" or z.own is None or z.kind != "partition":
             continue
@@ -970,34 +986,57 @@ def _shared_twins(built: list[_Z], grid: Grid, reach: int, moves: dict[int, list
                 for mv in _moves_of(z.rings, grid, moves)
             ):
                 partners.append(o)
-        nets = tuple(n for n in z.crossing if all(n in o.crossing for o in partners))
-        if not partners or not nets:
-            continue
-        twin = replace(
-            z,
-            id=f"{z.subject}:shared",
-            role="shared",
-            foreign=(),
-            crossing=nets,
-            w_q16=0,
-            partners=tuple((o.own, o.rings) for o in partners if o.own is not None),
-            reach=reach,
-        )
-        found.append((z, twin))
-        notes.append(
-            f"zone {twin.id}: {len(nets)} net(s) that "
-            f"{', '.join(sorted({o.subject for o in partners}))} judges too may cross the shared outline at "
-            "a window of either partition"
-        )
-    for z, twin in found:
-        rest = tuple(n for n in z.crossing if n not in twin.crossing)
-        z.crossing = rest
-        if not rest:  # as a zone built without crossing nets
+        # the nets by the partners that judge them (partners in build order, so the groups sort by it)
+        groups: dict[tuple[int, ...], list[str]] = {}
+        for n in z.crossing:
+            key = tuple(k for k, o in enumerate(partners) if n in o.crossing)
+            if key:
+                groups.setdefault(key, []).append(n)
+        if groups:
+            found.append(
+                (z, [(tuple(partners[k] for k in key), tuple(groups[key])) for key in sorted(groups)])
+            )
+    out: list[_Twin] = []
+    for z, sets in found:
+        before = z.crossing
+        for with_, nets in sets:
+            names = sorted({o.subject for o in with_})
+            twin = replace(
+                z,
+                id=f"{z.subject}:shared" if len(sets) == 1 else f"{z.subject}:shared:{'+'.join(names)}",
+                role="shared",
+                foreign=(),
+                crossing=nets,
+                w_q16=0,
+                partners=tuple((o.own, o.rings) for o in with_ if o.own is not None),
+                reach=reach,
+            )
+            judge = "judges" if len(names) == 1 else "judge"
+            note = (
+                f"zone {twin.id}: {len(nets)} net(s) that {', '.join(names)} {judge} too may cross the "
+                "shared outline at a window of either partition"
+            )
+            out.append(_Twin(twin, z, before, note))
+    # the partners are read above from the zones as built: only now do the nets move
+    for t in out:
+        z = t.source
+        z.crossing = tuple(n for n in z.crossing if n not in t.zone.crossing)
+        if not z.crossing:  # as a zone built without crossing nets
             z.family, z.fold, z.rings, z.own = "", 0, (), None
             z.on = np.zeros_like(z.inside)
         last = max(i for i, o in enumerate(built) if o.subject == z.subject and o.kind == "partition")
-        built.insert(last + 1, twin)
-    return notes
+        built.insert(last + 1, t.zone)
+    return out
+
+
+def _untwin(built: list[_Z], t: _Twin) -> None:
+    """Take a ``shared`` twin out of ``built`` again and put its nets back on the zone they came from, in
+    their old order, behind that zone's own windows (as before the twin was made)."""
+    z, twin = t.source, t.zone
+    back = {*z.crossing, *twin.crossing}
+    z.crossing = tuple(n for n in t.before if n in back)
+    z.family, z.fold, z.rings, z.own, z.on = twin.family, twin.fold, twin.rings, twin.own, twin.on
+    built[:] = [o for o in built if o is not twin]
 
 
 def active_of(rule_id: str, active: Mapping[str, ActiveRule] | None, intent: Mapping[str, Any]) -> ActiveRule:
@@ -1394,22 +1433,38 @@ def build_zones(
                 "routing entry's terms)"
             )
     moves: dict[int, list[Move]] = {}
-    if cross is not None:
-        notes.extend(_shared_twins(built, grid, cross.excursion_nm + SEAM_PITCHES * grid.p, moves))
+    twins = (
+        _shared_twins(built, grid, cross.excursion_nm + SEAM_PITCHES * grid.p, moves)
+        if cross is not None
+        else []
+    )
 
     # ---- relate: zones with no net pair are no zone at all
-    live = [z for z in built if z.foreign or z.crossing]
-    if len(live) > MAX_ZONES:
+    undone: list[str] = []
+    while True:
+        live = [z for z in built if z.foreign or z.crossing]
         # a partition's main zone first, then the twins and the body zones, each in build order
         keep = set(
             sorted(
                 range(len(live)), key=lambda i: (live[i].role != "inside" or live[i].kind != "partition", i)
             )[:MAX_ZONES]
         )
-        for i, z in enumerate(live):
-            if i not in keep:
-                notes.append(f"zone {z.id}: past {MAX_ZONES} zones, not built")
-        live = [z for i, z in enumerate(live) if i in keep]
+        cut = [z for i, z in enumerate(live) if i not in keep]
+        lost = [t for t in twins if any(t.zone is z for z in cut)]
+        if not lost:
+            break
+        # a shared twin past the limit gives its nets back: they stay on the gate of the zone's own windows
+        for t in lost:
+            _untwin(built, t)
+            undone.append(
+                f"zone {t.zone.id}: past {MAX_ZONES} zones, not built; its {len(t.zone.crossing)} net(s) "
+                f"stay on zone {t.source.id}, behind that partition's own windows"
+            )
+        twins = [t for t in twins if not any(t is u for u in lost)]
+    notes.extend(t.note for t in twins)
+    notes.extend(undone)
+    notes.extend(f"zone {z.id}: past {MAX_ZONES} zones, not built" for z in cut)
+    live = [z for i, z in enumerate(live) if i in keep]
     if not live:
         _unknowns(notes, (ad_ctx, gnd_ctx, adu_ctx, speed_ctx))
         return ZonePlan(zp.mode, zp.zone_mult, (), (), {}, (), tuple(notes), grid.p, len(lay.specs))

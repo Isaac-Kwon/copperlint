@@ -1,5 +1,5 @@
 ---
-translates: 214673cfdde7
+translates: abcedbdcaf59
 ---
 
 # Router une copie
@@ -122,7 +122,10 @@ recherche voit les axes des pistes entre les points de la grille, pas la courte 
 Là où deux partitions partagent un contour, une traversée y compte une fois. Un net que les deux partitions jugent
 peut traverser le tronçon commun à une fenêtre de l'une ou l'autre partition, car la règle y accepte les deux : sa
 bande figure sous `<id de partition>:shared` et s'ouvre aux fenêtres des deux partitions là où les deux contours
-suivent une même droite avec les régions de part et d'autre. Un net que seule l'une des deux partitions juge s'en
+suivent une même droite avec les régions de part et d'autre. Une partition qui a plusieurs voisines de ce genre
+reçoit une bande par ensemble de voisines qui jugent les mêmes nets, sous
+`<id de partition>:shared:<ids des voisines reliés par +>` ; chacune ne s'ouvre qu'aux fenêtres de la partition
+elle-même et à celles de ces voisines. Un net que seule l'une des deux partitions juge s'en
 tient aux fenêtres de cette partition. La recherche compte les
 traversées comme la règle (une courte excursion de moins de `min_excursion_mm` ne compte pas), sur tout le cuivre d'un
 net pris ensemble, et laisse de côté un endroit qu'elle ne peut pas juger avec certitude (près d'une fenêtre, à un

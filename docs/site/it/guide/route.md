@@ -1,5 +1,5 @@
 ---
-translates: 214673cfdde7
+translates: abcedbdcaf59
 ---
 
 # Routing di una copia
@@ -119,7 +119,10 @@ finestre (la ricerca vede gli assi delle piste tra i punti della griglia, non il
 un pad). Dove due partizioni condividono un contorno, un attraversamento lì conta una volta. Un net che entrambe
 le partizioni giudicano può attraversare il tratto comune a una finestra dell'una o dell'altra partizione, perché la
 regola lì le accetta entrambe: la sua fascia è elencata come `<id della partizione>:shared` e si apre alle finestre di
-entrambe le partizioni dove i due contorni corrono lungo una stessa retta con le regioni su lati opposti. Un net che
+entrambe le partizioni dove i due contorni corrono lungo una stessa retta con le regioni su lati opposti. Una
+partizione con più vicine di questo tipo riceve una fascia per ogni insieme di vicine che giudicano gli stessi net,
+elencata come `<id della partizione>:shared:<id delle vicine uniti da +>`; ciascuna si apre solo alle finestre della
+partizione stessa e a quelle di tali vicine. Un net che
 solo una delle due partizioni giudica resta alle finestre di quella partizione. La ricerca conta gli attraversamenti come la regola (una breve escursione entro
 `min_excursion_mm` non conta), su tutto il rame di un net insieme, e tralascia un punto che non può giudicare con
 certezza (accanto a una finestra, a un angolo del contorno che una pista taglia, accanto a una breve estremità di un

@@ -414,7 +414,7 @@ def test_a_crossing_limit_of_a_net_changes_no_wall_and_outside_crossings_have_no
     by = {n.net: n for n in plan.nets}
     assert by["N1"].wall_gate & (1 << ana.index) and not by["N1"].price_gate & (1 << ana.index)
     assert all(z.limit == 0 for z in plan.zones) and ana.w_cross_q16 > 0
-    assert not any(c.reason == "net_limit" for c in plan.cost_only if c.net == "N1")
+    assert not [c for c in plan.cost_only if (c.net, c.zone) == ("N1", "ANA")], "walled, so not listed"
 
 
 def test_without_a_crossing_rule_there_is_no_gate_wall_and_the_weight_word_is_zero(
@@ -1410,6 +1410,29 @@ def test_past_the_zone_limit_the_partitions_own_zones_are_kept_first(monkeypatch
     assert not (u.wall_in | u.wall_gate | u.price_in | u.price_gate)
 
 
+def test_a_shared_twin_past_the_zone_limit_gives_its_nets_back_to_the_zone_they_came_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With room for it S is on ``DIG:shared`` and DIG's own zone holds no crossing net. Past the limit the
+    twin is not built, and S may not lose its place on DIG's boundary with it: it goes back on DIG's own
+    zone (priced there, DIG has no window of its own), and the plan is the one of a builder that makes no
+    twin at all, but for the note."""
+    assert gate_nets(crossing_plan(), "DIG:shared") == {"S"}
+    monkeypatch.setattr(zmod, "MAX_ZONES", 2)
+    plan = crossing_plan()
+    assert [z.id for z in plan.zones] == ["ANA", "DIG"]
+    ana, dig = plan.zones
+    assert gate_nets(plan, "DIG") == {"S"} and dig.fold_nm == ana.fold_nm > 0 and dig.window_cells > 0
+    assert ("S", "DIG", "no_window") in {(c.net, c.zone, c.reason) for c in plan.cost_only}
+    note = "zone DIG:shared: past 2 zones, not built; its 1 net(s) stay on zone DIG, behind that partition's"
+    assert [n for n in plan.notes if n.startswith(note)], plan.notes
+    assert not [n for n in plan.notes if "may cross the shared outline" in n], "no twin, no note of one"
+    monkeypatch.setattr(zmod, "_shared_twins", lambda *a, **k: [])
+    plain = crossing_plan()
+    assert (plan.zones, plan.nets, plan.cost_only) == (plain.zones, plain.nets, plain.cost_only)
+    assert [n for n in plan.notes if not n.startswith(note)] == list(plain.notes)
+
+
 def test_the_fold_is_clamped_to_the_largest_length_the_kernel_takes(monkeypatch: pytest.MonkeyPatch) -> None:
     crossing_rule(monkeypatch, excursion=LIM)
     plan = crossing_plan()
@@ -1677,6 +1700,83 @@ def test_the_net_both_partitions_judge_goes_on_the_twin_and_the_others_stay_behi
     assert s.wall_gate == 1 << twin.index | 1 << dig.index
     priced = {(c.net, c.zone, c.reason) for c in plan.cost_only}
     assert ("OWN", "ANA", "no_window") in priced and not [c for c in priced if c[0] == "S"]
+
+
+GRID3 = Grid(-4 * MM, -4 * MM, 100_000, 260, 260)
+"""Covers the three squares of ``corner_trio`` (0 to 20 mm both ways)."""
+
+
+def corner_trio(own_window: bool = True) -> tuple[Any, Any, dict[str, Any], dict[str, Any]]:
+    """ANA (analog, drawn 0..10 mm square) shares its east edge with DIG (digital, x 10..20 mm) and its north
+    edge with AN2 (analog, y 10..20 mm). B1 on the east edge is DIG's boundary part alone, B2 on the north
+    edge AN2's alone, and B0 on ANA's west edge ANA's own (left out without ``own_window``). S runs from ANA
+    to DIG, T from ANA to AN2, R to both; OWN stays in ANA."""
+    parts = [
+        Part("A1", [("1", 0, 0, "S")], at=(5 * MM, 5 * MM)),
+        Part("A2", [("1", 0, 0, "OWN")], at=(2 * MM, 2 * MM)),
+        Part("A3", [("1", 0, 0, "T")], at=(3 * MM, 7 * MM)),
+        Part("A4", [("1", 0, 0, "OWN")], at=(4 * MM, 2 * MM)),
+        Part("A5", [("1", 0, 0, "R")], at=(7 * MM, 7 * MM)),
+        Part("A6", [("1", 0, 0, "Q")], at=(2 * MM, 5 * MM)),
+        Part("B0", [("1", 0, 0, "Q")], at=(0, 5 * MM)),
+        Part("B1", [("1", 0, 0, "W")], at=(10 * MM, 5 * MM)),
+        Part("B2", [("1", 0, 0, "V")], at=(5 * MM, 10 * MM)),
+        Part("C1", [("1", 0, 0, "T")], at=(3 * MM, 15 * MM)),
+        Part("C2", [("1", 0, 0, "R")], at=(7 * MM, 15 * MM)),
+        Part("C3", [("1", 0, 0, "V")], at=(5 * MM, 17 * MM)),
+        Part("D1", [("1", 0, 0, "S")], at=(15 * MM, 5 * MM)),
+        Part("D2", [("1", 0, 0, "R")], at=(15 * MM, 7 * MM)),
+        Part("D3", [("1", 0, 0, "W")], at=(17 * MM, 5 * MM)),
+    ]
+    static, pl, _ = build_parts(parts)
+    ana = entry(
+        "ANA",
+        "analog",
+        ["A1", "A2", "A3", "A4", "A5", "A6"],
+        boundary=["B0"] if own_window else [],
+        region=square(0, 0, 10, 10),
+    )
+    dig = entry("DIG", "digital", ["D1", "D2", "D3"], boundary=["B1"], region=square(10, 0, 20, 10))
+    an2 = entry("AN2", "analog", ["C1", "C2", "C3"], boundary=["B2"], region=square(0, 10, 10, 20))
+    return static, pl, {"partitions": [ana, dig, an2]}, simple_facts(static)
+
+
+@pytest.mark.parametrize("own_window", [True, False])
+def test_a_partition_between_two_neighbours_gets_a_twin_per_set_of_neighbours_that_judge_a_net(
+    own_window: bool,
+) -> None:
+    """The partner of a shared twin is chosen per net. ANA lies between DIG and AN2, each with its one
+    window on the edge it shares with ANA. S (ANA and DIG judge it) may leave ANA at DIG's window and not at
+    AN2's, T (ANA and AN2) the other way round, R (all three) at both; OWN only at ANA's own window. One
+    twin with every neighbour would hold no net here, and S and T would stay behind ANA's own windows."""
+    plan = pair_plan(corner_trio(own_window), GRID3)
+    ids = [z.id for z in plan.zones]
+    twins = ["ANA:shared:AN2", "ANA:shared:AN2+DIG", "ANA:shared:DIG"]
+    assert [i for i in ids if ":shared" in i] == twins, ids
+    assert ids.index("ANA") < ids.index(twins[0]) and ids.index(twins[2]) < ids.index("DIG")
+    zone = {z.id: z for z in plan.zones}
+    assert all(zone[t].role == "shared" and zone[t].w_q16 == 0 for t in twins)
+    assert [gate_nets(plan, t) for t in twins] == [{"T"}, {"R"}, {"S"}]
+    assert gate_nets(plan, "ANA") == {"OWN", "Q"}, "the nets ANA judges alone keep to its own windows"
+    assert {"S", "R"} <= gate_nets(plan, "DIG") and {"T", "R"} <= gate_nets(plan, "AN2")
+    by = {nz.net: nz for nz in plan.nets}
+    bit = lambda *zs: sum(1 << zone[zid].index for zid in zs)  # noqa: E731
+    assert (by["S"].wall_gate, by["S"].price_gate) == (bit("ANA:shared:DIG", "DIG"), 0)
+    assert (by["T"].wall_gate, by["T"].price_gate) == (bit("ANA:shared:AN2", "AN2"), 0)
+    assert (by["R"].wall_gate, by["R"].price_gate) == (bit("ANA:shared:AN2+DIG", "AN2", "DIG"), 0)
+    assert not [c for c in plan.cost_only if c.net in ("S", "T", "R")], plan.cost_only
+    at = lambda x, y: GRID3.cell(round((x * MM - GRID3.x0) / GRID3.p), round((y * MM - GRID3.y0) / GRID3.p))  # noqa: E731
+    gate = {zid: cells(zone[zid].gate) for zid in ("ANA", *twins)}
+    east, north, west = at(9.9, 5), at(5, 9.9), at(0.1, 5)  # ANA's band at B1, B2 and B0
+    assert [east in gate[t] for t in twins] == [True, False, False], "DIG's window: for S and R"
+    assert [north in gate[t] for t in twins] == [False, False, True], "AN2's window: for T and R"
+    assert east in gate["ANA"] and north in gate["ANA"], "no window of ANA's own"
+    assert all((west in gate[zid]) is (not own_window) for zid in gate), "ANA's own window opens every one"
+    priced = {(c.net, c.zone, c.reason) for c in plan.cost_only}
+    assert (("OWN", "ANA", "no_window") in priced) is (not own_window)
+    text = " ".join(plan.notes)
+    assert "zone ANA:shared:DIG: 1 net(s) that DIG judges too" in text
+    assert "zone ANA:shared:AN2+DIG: 1 net(s) that AN2, DIG judge too" in text
 
 
 @pytest.mark.parametrize(
