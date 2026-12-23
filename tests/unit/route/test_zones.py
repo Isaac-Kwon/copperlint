@@ -831,7 +831,7 @@ def test_crossing_walls_follow_the_nets_the_crossing_rule_judges() -> None:
     assert judged["ANA"] == {"OWN": "window", "S": "window", "U": "unzoned", "VDDA": "window"}
     by = {nz.net: nz for nz in plan.nets}
     unz = next(z for z in plan.zones if z.id == "ANA:unzoned")
-    assert by["U"].wall_gate == 1 << unz.index and not by["U"].wall_in, "walled on the closed band, no F13"
+    assert by["U"].wall_gate == 1 << unz.index and not by["U"].wall_in, "closed band, no inside cost"
     assert unz.window == () and unz.w_q16 == 0 and unz.w_cross_q16 > 0 and unz.gate_cells > 0
 
 

@@ -200,7 +200,7 @@ const TAG_CROSS: i64 = 7;
 const REF_GAP: u8 = 1;
 const REF_LAYER: u8 = 2;
 const REF_VIA: u8 = 4;
-/// Bounds of a net's yield factor in thousandths (spec: zone routing, aux tag 5).
+/// Bounds of a net's yield factor in thousandths.
 const YIELD_MIN: i64 = 250;
 const YIELD_MAX: i64 = 4000;
 /// A net whose factor is below this is last in the yield order: it never gives its wall away.
@@ -244,7 +244,7 @@ struct NetZones {
     mst: Vec<i64>,
 }
 
-/// The `ZONES` section (spec: zone routing section 8): per cell the zones whose interior, gate band or
+/// The `ZONES` section: per cell the zones whose interior, gate band or
 /// crossing window holds it, per layer the zones on that layer, per zone its costs, per net its masks.
 struct Zones {
     mult: i64,
@@ -517,7 +517,7 @@ fn portal_distance(
     d
 }
 
-/// F14's count of one net's routed `paths` on zone `zi`: the places where its copper crosses the zone's
+/// The crossing count of one net's routed `paths` on zone `zi`: the places where its copper crosses the zone's
 /// outline outside its windows, as the crossing rule reads copper (all paths as one).
 ///
 /// Each cell is on the outline (`CROSS`), inside (the zone's interior) or outside. A run is the net's copper on
@@ -755,7 +755,7 @@ impl<'q> ZoneQ<'q> {
         hit != 0 && self.exempt.binary_search(&s).is_err()
     }
 
-    /// F12 summed over the zones that price the cell for the net.
+    /// The gap-cell multiplier summed over the zones that price the cell for the net.
     fn price(&self, layer: usize, c: usize, step: i64) -> i64 {
         let hit = (self.z.zin[c] & self.price_in | self.z.zgate[c] & self.price_gate) & self.z.lmask[layer];
         if hit == 0 { 0 } else { i64::from(hit.count_ones()) * f12(step, self.z.mult) }
@@ -891,7 +891,7 @@ struct Refs {
     /// Weight (Q16) of the gap rule: a run over a gap costs `w + w * length / min_void`.
     gap_w: i64,
     min_void: i64,
-    /// F12 multiplier of a move into a gap cell, and the price of a move that starts a run there.
+    /// The gap-cell multiplier of a move into a gap cell, and the price of a move that starts a run there.
     gap_mult: i64,
     gap_entry: i64,
     /// A gap step whose cell centre lies within this distance (nm) of a via or an end of the connection's own
@@ -1041,7 +1041,7 @@ impl<'q> RefQ<'q> {
         (m != 0).then_some(RefQ { r, m })
     }
 
-    /// The price of a track move on `layer` from cell `c` to `c2` of length `step`: F12 over a gap cell, and
+    /// The price of a track move on `layer` from cell `c` to `c2` of length `step`: the gap-cell multiplier over a gap cell, and
     /// the run's start price when `c` is not over one.
     fn track(&self, layer: usize, c: usize, c2: usize, step: i64) -> i64 {
         let r = self.r;
@@ -1528,8 +1528,8 @@ fn search_once(
 
 /// One connection of one class (`maze.search`): a trace connection first searches the box of its sources and
 /// targets grown by the window margin, and doubles the margin while that finds no path, up to the board.
-/// A net with walls takes one more search on the whole board with its walls as prices (the relaxed retry,
-/// spec: zone routing section 8), with the units left, when `reach` is false (the flood under the walls
+/// A net with walls takes one more search on the whole board with its walls as prices (the relaxed retry),
+/// with the units left, when `reach` is false (the flood under the walls
 /// reached no target: the walled search is skipped), or when the walled search ends with no path, or on its
 /// cap while the stage has units left. The walled search (all its windows) may take half the per-search cap and
 /// the relaxed retry what is left of it, so one connection never takes more than the cap. Expansions add up.
@@ -1628,7 +1628,7 @@ fn moves(
     }
 }
 
-/// Which targets a walled net can reach with its walls closed (spec: zone routing section 8, check 4). Two
+/// Which targets a walled net can reach with its walls closed. Two
 /// ways, the same answer: a flood from the connection's sources (kept for the next connection of the same
 /// net, whose sources include these), and, for the searches of stage 1 (no occupancy test), labels of the
 /// components of the net's own access states, made once per net and call: there every move is reversible,
@@ -1876,7 +1876,7 @@ struct Router<'a> {
     /// Per net, the negotiation iterations in a row whose overuse its route holds on or next to a cell walled
     /// for it (walled nets that may give way and have not; 0 for every other net).
     near_wall: Vec<i64>,
-    /// The largest yield factor of the call (1000 without the section): F15 divides by it.
+    /// The largest yield factor of the call (1000 without the section): the yield-scaled present cost divides by it.
     top: i64,
 }
 
@@ -1931,7 +1931,7 @@ impl<'a> Router<'a> {
         }
     }
 
-    /// The present cost of a net's searches (F15): `pres * yield_permille / top`, one floor, so the nets of the
+    /// The present cost of a net's searches (the yield-scaled present cost): `pres * yield_permille / top`, one floor, so the nets of the
     /// largest factor pay `pres` as without the section and the others less.
     fn pres_of(&self, net: usize) -> i64 {
         self.yields.map_or(self.pres, |y| self.pres * y[net] / self.top)
@@ -2442,9 +2442,9 @@ impl<'a> Router<'a> {
         total.min(lim)
     }
 
-    /// The zone part of a net's `soft` (spec: zone routing F13, F14): per zone the net is foreign to, the
-    /// inside cost of its routed moves into the zone's interior (F13; a body zone F3), or, while a connection
-    /// is open, the cost of its pad tree; per zone it crosses, F14 on the places where its routed paths, read as
+    /// The zone part of a net's `soft`: per zone the net is foreign to, the
+    /// inside cost of its routed moves into the zone's interior (a body zone: its rule cost), or, while a connection
+    /// is open, the cost of its pad tree; per zone it crosses, the crossing cost on the places where its routed paths, read as
     /// one copper, cross the outline outside the windows (nothing while open). Each pair is capped at
     /// `PAIR_CAP`, the net's sum at `NET_ZONE_CAP`.
     fn zone_soft(&self, net: usize, conns: &Conns) -> i64 {
@@ -2492,7 +2492,7 @@ impl<'a> Router<'a> {
         soft.min(NET_ZONE_CAP)
     }
 
-    /// The routing key of the final routes (spec: router v2 sections 1 and 13.1): the sum of the per-net keys.
+    /// The routing key of the final routes: the sum of the per-net keys.
     fn key_of(&self, results: &[Conns]) -> Key {
         results.iter().enumerate().fold(Key::default(), |key, (net, conns)| key + self.net_key(net, conns))
     }
@@ -2540,7 +2540,7 @@ impl<'a> Router<'a> {
         }
     }
 
-    /// The large-neighbourhood search (spec: router v2 section 6.2): blames an open (or exact-check refused)
+    /// The large-neighbourhood search: blames an open (or exact-check refused)
     /// net, rips it with the nets in its way and one random net, reroutes them legally and keeps the result
     /// when the key does not get worse. The best routes seen are put back at the end. The Python twin is
     /// `solver/route/lns.py`; the random draws (the extra net, the accept test) happen in the same order.
@@ -3427,7 +3427,7 @@ mod tests {
     #[test]
     fn a_gate_wall_waits_for_a_crossing_weight() {
         // a crossing net walled on the gate of column 3 (the whole column is gate, no window): with no
-        // crossing weight the gate is not read, with one the relaxed search crosses and F14 counts 2 moves
+        // crossing weight the gate is not read, with one the relaxed search crosses and the crossing count is 2 moves
         let b = board(7, 5, 1, &[(14, 20)]);
         let column: Vec<(i64, i64)> = (0..5).map(|y| (y * 7 + 3, 1)).collect();
         let off = run2(&b, &v2_params(&b), &zone_section(2, &column, &column, PART, &[[0, 1, 0, 0, 0]])).unwrap();

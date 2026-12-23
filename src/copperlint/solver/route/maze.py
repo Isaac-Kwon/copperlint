@@ -6,14 +6,14 @@ search ends when the first sink pops, or, for a pour drop, when a state reached 
 layer pops. A state relaxes only on a strictly smaller cost.
 
 With zones (``ZoneQ``) a move into a cell walled for the net is not taken (its own access states excepted),
-and a move into a cell priced for it costs F12 more per zone. A connection that cannot reach its target with
-the walls closed (``Reach``), finds no path with them, or ends on the per-search cap is searched once more on
-the whole board with its walls as prices (the relaxed retry).
+and a move into a cell priced for it costs the gap multiplier more per zone. A connection that cannot reach
+its target with the walls closed (``Reach``), finds no path with them, or ends on the per-search cap is
+searched once more on the whole board with its walls as prices (the relaxed retry).
 
 With a ``REFS`` section (``RefQ``) a net it judges pays more for a track move into a gap of its layer's
-reference plane (F12, plus a start price where a run over gap cells begins), for a via landing on a layer
-without a reference, and for a via between two layers whose change needs a return via far from one. These are
-prices only: nothing is walled.
+reference plane (the gap multiplier, plus a start price where a run over gap cells begins), for a via landing
+on a layer without a reference, and for a via between two layers whose change needs a return via far from one.
+These are prices only: nothing is walled.
 """
 
 from __future__ import annotations
@@ -93,7 +93,7 @@ class Space:
 @dataclass(frozen=True, slots=True)
 class ZoneCells:
     """The cells of the kernel's ``ZONES`` section: per cell the zone bits of the interiors, gate bands and
-    windows, per layer the zones on it, the F12 multiplier and the grid pitch (nm); and the window maps of
+    windows, per layer the zones on it, the gap multiplier and the grid pitch (nm); and the window maps of
     ``window_maps`` (empty until it ran)."""
 
     zin: list[int]
@@ -236,7 +236,7 @@ class ZoneQ:
         return bool(hit) and s not in self.exempt
 
     def price(self, layer: int, c: int, step: int) -> int:
-        """F12 summed over the zones that price the cell for the net."""
+        """The gap multiplier summed over the zones that price the cell for the net."""
         z = self.cells
         hit = ((z.zin[c] & self.price_in) | (z.zgate[c] & self.price_gate)) & z.lmask[layer]
         return hit.bit_count() * f12(step, z.mult) if hit else 0
@@ -293,8 +293,8 @@ class RefQ:
     m: int
 
     def track(self, layer: int, c: int, c2: int, step: int) -> int:
-        """The price of a track move on ``layer`` from ``c`` to ``c2``: F12 over a gap cell, plus the run's
-        start price when ``c`` is not over one."""
+        """The price of a track move on ``layer`` from ``c`` to ``c2``: the gap multiplier over a gap cell,
+        plus the run's start price when ``c`` is not over one."""
         r = self.cells
         if not self.m & REF_GAP or not r.gap[layer * r.n + c2]:
             return 0

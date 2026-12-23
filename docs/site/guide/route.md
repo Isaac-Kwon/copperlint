@@ -146,7 +146,7 @@ commits the nets that never give way first within their group.
 With `--zones wall`, when the overused cells stop going down, a walled net that may give way and whose route has
 held overused cells on or next to its wall for more than three iterations in a row is routed through its walls (the
 one first in the order; on a tie the later one in the plan).
-A walled net left with an open connection is routed once more without its zones, unless `--yield off` is set (that
+A walled net left with an open connection is routed once more without its zones, unless the yield order is off (`--yield off` or `yield_by_speed: off`; that
 step belongs to the yield step; the search with its zones, described above, runs whatever `--yield` says). The result lists such
 connections under `partition_zones.relaxed` with the cause `yield` or `unzoned`, and `partition_zones.per_net`
 counts them per net with the net's rank, its factor and why it has that rank; `params.costs` holds the factor of

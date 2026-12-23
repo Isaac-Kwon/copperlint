@@ -1,5 +1,5 @@
 ---
-translates: c984f0111493
+translates: 8137143fd293
 ---
 
 # Eine Kopie routen
@@ -157,7 +157,7 @@ Mit `--zones wall` wird, wenn die überbelegten Zellen nicht mehr weniger werden
 darf und dessen Weg mehr als drei Iterationen in Folge überbelegte Zellen auf oder neben seiner Wand belegt hat,
 durch seine Wände geroutet (das in der Reihenfolge vorderste;
 bei Gleichstand das im Plan spätere). Ein ummauertes Netz mit einer offenen Verbindung wird noch einmal ohne seine
-Zonen geroutet, außer bei `--yield off` (dieser Schritt gehört zum Nachgeben; die oben beschriebene Suche mit den
+Zonen geroutet, außer wenn die Nachgabe-Reihenfolge aus ist (`--yield off` oder `yield_by_speed: off`; dieser Schritt gehört zum Nachgeben; die oben beschriebene Suche mit den
 Zonen läuft unabhängig von `--yield`). Das Ergebnis listet solche Verbindungen unter `partition_zones.relaxed` mit der Ursache `yield` oder
 `unzoned`, und `partition_zones.per_net` zählt sie pro Netz mit dem Rang des Netzes, seinem Faktor und dem Grund für
 den Rang; `params.costs` enthält den Faktor jedes Rangs. Die Reihenfolge wirkt nur, wenn eine Zone gebaut wird.

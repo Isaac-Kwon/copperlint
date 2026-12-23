@@ -1,6 +1,6 @@
 //! Work-unit budget for the routing stages (the later `cl-opt` crate lives in this module). One unit is one A*
 //! expansion. `Budget` is the pool, `Stage` a share of it; the Python twin is `solver/route/budget.py` and both
-//! use the same integers (spec: router v2 section 2.2).
+//! use the same integers.
 //!
 //! `left == -1` means unlimited: every stage cut from it is unlimited too and nothing is ever given back.
 

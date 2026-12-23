@@ -1,4 +1,4 @@
-"""Large-neighbourhood search on the open nets of the routing kernel (spec: router v2 section 6.2).
+"""Large-neighbourhood search on the open nets of the routing kernel.
 
 The Python reference of ``Router::lns`` in the native kernel; both give the same routes, counts and random
 draws. After the legal pass a net with an open connection (or one the exact check refused) is blamed in turn.

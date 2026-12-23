@@ -1,5 +1,5 @@
 ---
-translates: c984f0111493
+translates: 8137143fd293
 ---
 
 # Router une copie
@@ -158,7 +158,7 @@ jamais.
 Avec `--zones wall`, quand les cellules surutilisées cessent de diminuer, un net muré qui peut céder et dont le
 chemin a occupé des cellules surutilisées sur son mur ou à côté pendant plus de trois itérations de suite est routé
 à travers ses murs (celui placé en tête de l'ordre ; à égalité, le plus
-tardif dans le plan). Un net muré resté avec une connexion ouverte est routé une fois de plus sans ses zones, sauf avec `--yield off` (cette étape relève du passage de priorité ; la
+tardif dans le plan). Un net muré resté avec une connexion ouverte est routé une fois de plus sans ses zones, sauf si l'ordre de priorité est désactivé (`--yield off` ou `yield_by_speed: off` ; cette étape relève du passage de priorité ; la
 recherche avec ses zones, décrite plus haut, s'exécute quel que soit `--yield`). Le
 résultat liste ces connexions sous `partition_zones.relaxed` avec la cause `yield` ou `unzoned`, et
 `partition_zones.per_net` les compte par net avec le rang du net, son facteur et la raison de ce rang ;

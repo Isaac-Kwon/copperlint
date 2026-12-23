@@ -1,5 +1,5 @@
 ---
-translates: c984f0111493
+translates: 8137143fd293
 ---
 
 # Routing di una copia
@@ -156,7 +156,7 @@ mai.
 Con `--zones wall`, quando le celle sovrautilizzate smettono di diminuire, un net murato che può cedere e il cui
 percorso ha occupato celle sovrautilizzate sul suo muro o accanto per più di tre iterazioni di fila viene
 instradato attraverso i suoi muri (il primo nell'ordine; a parità, il più tardo
-nel piano). Un net murato rimasto con una connessione aperta viene instradato ancora una volta senza le sue zone, salvo con `--yield off` (questo passo appartiene alla cessione di precedenza; la
+nel piano). Un net murato rimasto con una connessione aperta viene instradato ancora una volta senza le sue zone, salvo se l'ordine di cessione è disattivato (`--yield off` o `yield_by_speed: off`; questo passo appartiene alla cessione di precedenza; la
 ricerca con le sue zone, descritta sopra, gira comunque, qualunque sia `--yield`). Il
 risultato elenca tali connessioni sotto `partition_zones.relaxed` con la causa `yield` o `unzoned`, e
 `partition_zones.per_net` le conta per net con il rango del net, il suo fattore e il motivo di quel rango;
