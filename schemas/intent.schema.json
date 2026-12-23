@@ -1223,7 +1223,7 @@
           }
         },
         "terms": {
-          "description": "Switch router terms on or off by lint rule id. A term steers only the quantity its rule reports; unlisted rules keep the default (on).",
+          "description": "Switch router terms on or off by lint rule id, for the nets of this entry's scope. A term steers only the quantity its rule reports; unlisted rules keep the default (on). The router builds terms for PART-AD and AN-DIG-UNDER (zone walls and prices), PART-CROSS (crossing walls and prices) and RET-PATH, RET-VIA and STACK-REF (reference-plane prices of a detour), all only while zones are on; `off` takes that rule's wall, price and cost in the routing key away from the entry's nets. A switch for any other rule changes nothing yet (the intent check warns). When two entries name the same net and rule, the entry later by id decides.",
           "type": "object",
           "propertyNames": {"$ref": "#/$defs/ruleId"},
           "additionalProperties": {"enum": ["on", "off"]}

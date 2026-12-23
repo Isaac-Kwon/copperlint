@@ -96,7 +96,12 @@ and analog boundary parts that `AN-DIG-UNDER` protects.
 
 Some pairs get a price even in `wall` mode, for example a net with a pad inside the partition. The result lists them
 with the reason under `partition_zones.cost_only`, and the summary prints them. Poured nets get no wall and no price,
-and the zones lie on the track layers only. A board without partitions builds no zone, so its result is the same
+and the zones lie on the track layers only. A net whose own `max_under_mm` for a protected body differs from the
+body's (an approved `limits` entry) gets no wall and no price on that body, because the zone holds one allowance; a
+note in the result names it. A routing entry can switch a rule's walls and prices off for the nets of its scope with
+`terms` (for example `terms: {PART-CROSS: off}`): this works for `PART-AD`, `AN-DIG-UNDER`, `PART-CROSS` and the
+reference-plane rules `RET-PATH`, `RET-VIA` and `STACK-REF`, and the intent check warns about a switch for any other
+rule. A board without partitions builds no zone, so its result is the same
 as with `--zones off`. When a board has partitions but no zone is built (for example `PART-AD` is off), a note in the result says why.
 
 While `PART-CROSS` runs, the nets it judges are also kept off the boundary band outside the crossing windows: nets
@@ -107,9 +112,13 @@ follows the pour's outline, where the rule measures; the nets foreign to that pa
 where a track leaves the region inside a window of that partition. So a walled net with no connection under
 `partition_zones.relaxed` makes no crossing that the rule reports outside the windows (the search sees the track
 centre lines between grid points, not the short connection from the grid to a pad). Where two partitions share an
-outline, a crossing there counts once, and each band opens at its own partition's windows only. The rule also accepts
-a window of the other partition there; a net that needs one is priced, or routed through its wall and listed under
-`partition_zones.relaxed`. The search counts crossings as the rule does (a short excursion within `min_excursion_mm`
+outline, a crossing there counts once. A net that both partitions judge may cross the shared stretch at a window of
+either partition, as the rule accepts either one there: its band is listed as `<partition id>:shared` and opens at
+both partitions' windows where the two outlines run along one straight line with the regions on opposite sides. A
+partition with several such neighbours gets one band per set of neighbours that judge the same nets, listed as
+`<partition id>:shared:<neighbour ids joined by +>`; each opens at the partition's own windows and at the windows of
+those neighbours only. A net
+that only one of the two partitions judges keeps to that partition's own windows. The search counts crossings as the rule does (a short excursion within `min_excursion_mm`
 does not count), on all the copper of a net together, and leaves out a place it cannot tell for sure (next to a
 window, at a corner of the outline that a track clips, next to a short end of a path), so it never counts more than
 the rule would report for the same copper.

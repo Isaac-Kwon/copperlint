@@ -44,7 +44,15 @@ the outline at all). Of a refused move the cell nearer the inside is walled (ins
 before outside; both when equal), and so is every cell of the inner band with no accepted move out. A route
 that keeps off those cells therefore has no crossing the rule reports outside the windows, and a corner the
 committer chamfers between two free cells is one more accepted move. The gate opens only at the zone's own
-windows: a net two partitions judge passes a shared outline where both are open. The *count* leaves out more
+windows, with one exception. Where two partitions share an outline the rule reads a crossing of both as one
+and accepts a window of either, so the nets both partitions judge by their windows go on a twin
+``<pid>:shared`` whose gate also opens at the other partition's windows, at the points where the two outlines
+are one straight line with the regions on opposite sides for the excursion length and two pitches around
+(``part_cross.mirrored``): there a crossing of one outline is a crossing of the other, read alike by both.
+The twin is built only when that opens a move the zone's own windows refuse; every other net of the zone
+keeps the gate of its own windows. The other partition is chosen per net: a partition with several such
+neighbours gets one twin per set of neighbours that judge the same nets (``<pid>:shared:<neighbour ids
+joined by +>``), each open at the windows of its own neighbours only. The *count* leaves out more
 than the rule does: the uncounted cells (``window``) are the windows grown by one cell, the ends of every move
 that meets the outline within a window of any zone of the family, and, for the later of two zones that share
 an outline (a cell of one within one cell of the other's), the earlier zone's cells there, which counts the
@@ -62,7 +70,10 @@ Per (net, zone) the net gets a mask bit in one of four masks: ``wall_in`` (close
 A pair is priced instead of walled when walling it cannot work (a pad of the net lies in the walled cells, no
 window opens the band of a crossing net's zone, or its nearest opening lies far off its pads' straight way),
 when the mode is ``cost``, or when ``zone_wall_min_speed`` says so;
-each such pair is listed in ``ZonePlan.cost_only`` and in the notes, never silently.
+each such pair is listed in ``ZonePlan.cost_only`` and in the notes, never silently. A digital net with a
+``max_under_mm`` of its own under a body gets no pair on that body zone at all (a note says so): the zone
+holds one allowance, the subject's, and a wall, a price or a cost by it would be none the lint reports.
+A routing entry's ``terms`` switch a rule's walls and prices off for the entry's nets (``terms_off``).
 
 Nothing here reads copper or writes a file: the builder returns a value; ``ZonePlan.aux_section`` is the
 ``ZONES`` payload the kernel call takes (tag 4), as ints, and ``ZonePlan.section`` the same for a call on
@@ -86,7 +97,7 @@ to throw-away contexts and come back as notes, once, so they do not pile up in a
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -117,6 +128,7 @@ from copperlint.rules.builtin import gnd_policy as gnd
 from copperlint.rules.builtin import part_ad as pad
 from copperlint.rules.builtin import part_cross as pcr
 from copperlint.rules.builtin._soft_common import poses
+from copperlint.rules.copper_terms import crossing_limit
 from copperlint.rules.engine import ActiveRule, rule_context
 from copperlint.rules.params import OverrideIndex, net_key, resolve_params, with_overrides
 from copperlint.rules.registry import REGISTRY
@@ -128,8 +140,14 @@ if TYPE_CHECKING:
 
 MAX_ZONES: Final = 16
 """At most 16 zones (heuristic, as ``MAX_CLASSES``): the kernel masks are 16 bits. Past it the partitions'
-main zones are kept first, then the twins (``:outline``, ``:unzoned``, ``:foreign``) and the body zones in
-build order; each dropped zone gets a note."""
+main zones are kept first, then the twins (``:outline``, ``:unzoned``, ``:foreign``, ``:shared``) and the
+body zones in build order; each dropped zone gets a note. The nets of a dropped ``:shared`` twin go back to
+the zone they came from, behind its own windows: they lose the other partition's windows, not their gate."""
+SEAM_PITCHES: Final = 2
+"""HEURISTIC. A point of a shared outline opens a ``:shared`` twin at the other partition's window only when
+the two outlines are one line with the regions on opposite sides within the crossing rule's
+``min_excursion_mm`` plus this many pitches of it: no run the rule folds (shorter than the excursion) leaves
+that stretch, and a move (under 1.5 pitches) lies in it whole."""
 FAR_WINDOW_FACTOR: Final = 3
 """A crossing net is priced on a zone's gate band, not walled, when the shortest way between a pad inside and
 a pad outside through an open gate cell is longer than this many times the straight distance between any pad
@@ -190,7 +208,7 @@ class Zone:
     l0_nm: int
     """Partition zone: the board's size constant. Body zone: ``max(allowance, 1 mm)``."""
     limit: int
-    """Crossings allowed by the crossing rule (0 while none is registered)."""
+    """Crossings outside the windows the crossing rule allows: 0 (``copper_terms.crossing_limit``)."""
     subject: str = ""
     """Partition id, or the key of the part whose body this is."""
     partition_kind: str = ""
@@ -208,7 +226,9 @@ class Zone:
     """``inside`` (the partition's PART-AD region: foreign nets, and crossing nets where the crossing rule
     measures the same outline), ``outline`` (the split ground's outline the crossing rule measures instead),
     ``unzoned`` (the analog region closed to nets of parts outside every partition, no windows), ``foreign``
-    (the split outline closed to the crossing rule's foreign nets, no windows), ``body``."""
+    (the split outline closed to the crossing rule's foreign nets, no windows), ``shared`` (the nets two
+    partitions with a shared outline both judge by their windows: the gate opens at the windows of either),
+    ``body``."""
     uncounted_cells: int = 0
     """Cells of the ``window`` runs: where a move across the outline is not counted (the windows grown by one
     cell, the ends of the moves that meet the outline within a window, and the cells next to an earlier zone
@@ -670,6 +690,22 @@ class _Z:
     """Cells of the zone's windows (its own, and a zone's it shares an outline with, near it)."""
     opened: NDArray[np.bool_] | None = None
     """Cells of the inner band with an accepted move to the outside."""
+    partners: tuple[tuple[gnd.Windows, tuple[Ring, ...]], ...] = ()
+    """A ``shared`` twin: per partition it shares its outline with, that partition's windows and outline. A
+    move may also leave the region where the two outlines mirror each other (``reach``) inside such a
+    window."""
+    reach: int = 0
+    """How far round a point the two outlines must mirror each other (nm), for ``partners``."""
+
+    def opens(self, q: tuple[int, int]) -> bool:
+        """Copper that leaves the region at ``q`` is in a window the crossing rule accepts for every net of
+        the zone: one of the zone's own partition, or, on a ``shared`` twin, one of a partner where a
+        crossing of this outline is a crossing of the partner's too."""
+        if self.own is not None and self.own.contains(q):
+            return True
+        return any(
+            w.contains(q) and pcr.mirrored(self.rings, rings, q, self.reach) for w, rings in self.partners
+        )
 
 
 def _known(mask: NDArray[np.bool_] | None) -> NDArray[np.bool_]:
@@ -775,12 +811,13 @@ def _regular(ka: int, kb: int, c: pcr.Cut) -> bool:
     return ka != kb and c.sides == (ka, kb) and len(c.points) == 1
 
 
-def _finish(live: Sequence[_Z], grid: Grid) -> None:
+def _finish(live: Sequence[_Z], grid: Grid, moves: dict[int, list[Move]] | None = None) -> None:
     """The walled cells (``gate``), the uncounted cells and the outline cells of each zone.
 
     Wall (a zone with crossing nets): every move that meets the outline is cut exactly (``outline_moves``). A
     move is refused when a point where its copper outside the region meets the outline is in no window of the
-    zone's own partition; on an ``unzoned`` zone, when copper inside the region meets the outline. Of a
+    zone's own partition (a ``shared`` twin also takes a partner's window where the two outlines mirror each
+    other, ``_Z.opens``); on an ``unzoned`` zone, when copper inside the region meets the outline. Of a
     refused move the cell nearer the inside is walled (both when equal). A cell of the inner band (an inside
     cell with a neighbour that is not) is walled too unless an accepted move leads from it to a free cell that
     is not inside; the whole band on an ``unzoned`` zone. So no route that keeps off the walled cells makes a
@@ -802,7 +839,8 @@ def _finish(live: Sequence[_Z], grid: Grid) -> None:
     partition zone without crossing nets keeps the plain band outside its grown windows (no net is walled or
     counted on it)."""
     near = {id(z): dilate(z.inside | z.on) for z in live if z.family}
-    moves: dict[int, list[Move]] = {}
+    if moves is None:
+        moves = {}
     wide = {
         id(z): z.own.grown(SHARED_TOL)
         for z in live
@@ -839,9 +877,7 @@ def _finish(live: Sequence[_Z], grid: Grid) -> None:
             z.opened = band & grown
             z.has_window = bool(z.opened.any())
             continue
-        mine = moves.get(id(z.rings))
-        if mine is None:
-            mine = moves[id(z.rings)] = outline_moves(z.rings, grid)
+        mine = _moves_of(z.rings, grid, moves)
         shape = z.inside.shape
         side = (z.inside.astype(np.int64) - (~z.inside & ~z.on).astype(np.int64)).ravel()
         wall = np.zeros(z.inside.size, dtype=np.bool_)
@@ -854,7 +890,7 @@ def _finish(live: Sequence[_Z], grid: Grid) -> None:
             if z.family == "unzoned":
                 bad = mv.cut.enters
             else:
-                bad = any(z.own is None or not z.own.contains(q) for q in mv.cut.exits)
+                bad = not all(z.opens(q) for q in mv.cut.exits)
             if bad:
                 wall[mv.a] |= ka >= kb
                 wall[mv.b] |= kb >= ka
@@ -893,6 +929,114 @@ def _finish(live: Sequence[_Z], grid: Grid) -> None:
         z.has_window = z.family == "window" and bool(z.opened.any())
         z.count_win = grown | exempt | uncounted.reshape(shape)
         z.on_count = on_count.reshape(shape)
+
+
+def _moves_of(rings: tuple[Ring, ...], grid: Grid, cache: dict[int, list[Move]]) -> list[Move]:
+    """``outline_moves`` of ``rings``, once per outline (zones of one partition hold the same tuple)."""
+    got = cache.get(id(rings))
+    if got is None:
+        got = cache[id(rings)] = outline_moves(rings, grid)
+    return got
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _Twin:
+    """A ``shared`` twin, the zone its nets came from, that zone's crossing nets before any twin took some,
+    and the twin's note."""
+
+    zone: _Z
+    source: _Z
+    before: tuple[str, ...]
+    note: str
+
+
+def _shared_twins(built: list[_Z], grid: Grid, reach: int, moves: dict[int, list[Move]]) -> list[_Twin]:
+    """Put the nets two partitions both judge by their windows on ``shared`` twins, in place in ``built``;
+    the twins come back, each with the zone its nets came from.
+
+    A zone of ``window`` nets has a partner in every other partition's zone of ``window`` nets that lies
+    within a cell of it, has windows, and whose windows would open a move across this zone's outline that
+    the zone's own windows refuse (``_Z.opens`` with that partner, ``reach`` nm of mirrored outline). The
+    partners are chosen per net: a net goes on a twin that holds the partners that judge that net, and no
+    other, so its gate opens at the windows of exactly the partitions the crossing rule accepts for it. The
+    nets with the same partners share one twin; a net no partner judges stays on the zone, behind its own
+    windows. One twin of a zone is ``<pid>:shared``; several are ``<pid>:shared:<partner ids, joined by
+    +>`` (a partition id holds neither ``:`` nor ``+``). The twins follow the partition's other zones, by
+    their partners' build order, so the order of the zones stays by partition."""
+    found: list[tuple[_Z, list[tuple[tuple[_Z, ...], tuple[str, ...]]]]] = []
+    for z in built:
+        if z.family != "window" or z.own is None or z.kind != "partition":
+            continue
+        here = dilate(z.inside | z.on)
+        partners: list[_Z] = []
+        for o in built:
+            if (
+                o is z
+                or o.family != "window"
+                or o.subject == z.subject
+                or o.own is None
+                or not o.own.rings
+                or not set(z.crossing) & set(o.crossing)
+                or not (here & (o.inside | o.on)).any()
+            ):
+                continue
+            trial = replace(z, partners=((o.own, o.rings),), reach=reach)
+            if any(
+                not all(z.opens(q) for q in mv.cut.exits) and all(trial.opens(q) for q in mv.cut.exits)
+                for mv in _moves_of(z.rings, grid, moves)
+            ):
+                partners.append(o)
+        # the nets by the partners that judge them (partners in build order, so the groups sort by it)
+        groups: dict[tuple[int, ...], list[str]] = {}
+        for n in z.crossing:
+            key = tuple(k for k, o in enumerate(partners) if n in o.crossing)
+            if key:
+                groups.setdefault(key, []).append(n)
+        if groups:
+            found.append(
+                (z, [(tuple(partners[k] for k in key), tuple(groups[key])) for key in sorted(groups)])
+            )
+    out: list[_Twin] = []
+    for z, sets in found:
+        before = z.crossing
+        for with_, nets in sets:
+            names = sorted({o.subject for o in with_})
+            twin = replace(
+                z,
+                id=f"{z.subject}:shared" if len(sets) == 1 else f"{z.subject}:shared:{'+'.join(names)}",
+                role="shared",
+                foreign=(),
+                crossing=nets,
+                w_q16=0,
+                partners=tuple((o.own, o.rings) for o in with_ if o.own is not None),
+                reach=reach,
+            )
+            judge = "judges" if len(names) == 1 else "judge"
+            note = (
+                f"zone {twin.id}: {len(nets)} net(s) that {', '.join(names)} {judge} too may cross the "
+                "shared outline at a window of either partition"
+            )
+            out.append(_Twin(twin, z, before, note))
+    # the partners are read above from the zones as built: only now do the nets move
+    for t in out:
+        z = t.source
+        z.crossing = tuple(n for n in z.crossing if n not in t.zone.crossing)
+        if not z.crossing:  # as a zone built without crossing nets
+            z.family, z.fold, z.rings, z.own = "", 0, (), None
+            z.on = np.zeros_like(z.inside)
+        last = max(i for i, o in enumerate(built) if o.subject == z.subject and o.kind == "partition")
+        built.insert(last + 1, t.zone)
+    return out
+
+
+def _untwin(built: list[_Z], t: _Twin) -> None:
+    """Take a ``shared`` twin out of ``built`` again and put its nets back on the zone they came from, in
+    their old order, behind that zone's own windows (as before the twin was made)."""
+    z, twin = t.source, t.zone
+    back = {*z.crossing, *twin.crossing}
+    z.crossing = tuple(n for n in t.before if n in back)
+    z.family, z.fold, z.rings, z.own, z.on = twin.family, twin.fold, twin.rings, twin.own, twin.on
+    built[:] = [o for o in built if o is not twin]
 
 
 def active_of(rule_id: str, active: Mapping[str, ActiveRule] | None, intent: Mapping[str, Any]) -> ActiveRule:
@@ -936,11 +1080,13 @@ def w_q16(act: ActiveRule) -> int:
 
 @dataclass(frozen=True, slots=True)
 class _Cross:
-    """The crossing rule as the builder needs it: its weight and ``min_excursion_mm`` (nm). Crossings
-    outside the windows have no allowance, so no limit of the rule changes a wall or a price."""
+    """The crossing rule as the builder needs it: its weight, ``min_excursion_mm`` (nm) and the allowance
+    for crossings outside the windows, which the term table's ``zone:cross`` row gives (0: the rule allows
+    none, so no limit of the rule changes a wall or a price)."""
 
     w_q16: int
     excursion_nm: int = 0
+    limit: int = 0
 
 
 CROSSING_RULE: Final = "PART-CROSS"
@@ -958,13 +1104,20 @@ def _crossing_rule(
     if CROSSING_RULE not in REGISTRY:
         notes.append("no crossing rule is registered: crossing nets are neither walled nor priced")
         return None
+    limit = crossing_limit(CROSSING_RULE)
+    if limit is None:
+        notes.append(
+            f"{CROSSING_RULE} has no crossing row in the router's term table: crossing nets are neither "
+            "walled nor priced"
+        )
+        return None
     act = active_of(CROSSING_RULE, active, intent)
     if not _usable(act):
         notes.append(f"{CROSSING_RULE} does not run: crossing nets are neither walled nor priced")
         return None
     ctx = rule_ctx(base, act, intent, overrides)
     excursion = pcr.min_excursion(ctx) if "min_excursion_mm" in act.rule.params else 0
-    return _Cross(w_q16(act), excursion)
+    return _Cross(w_q16(act), excursion, limit)
 
 
 def fold_nm(excursion: int, pitch: int) -> int:
@@ -989,6 +1142,7 @@ def build_zones(
     active: Mapping[str, ActiveRule] | None = None,
     overrides: OverrideIndex | None = None,
     speed_rank: Mapping[str, int] | None = None,
+    terms_off: Mapping[str, Collection[str]] | None = None,
 ) -> ZonePlan | None:
     """The zones of one routing call; ``None`` in mode ``off``. When no zone relates any net to a zone the
     plan has no zones and its ``aux_section`` is empty: the kernel call carries no ``ZONES`` section and its
@@ -1001,8 +1155,10 @@ def build_zones(
     rule id and ``overrides`` its per-instance override index: weights, parameters and the on / off state
     come from them as in the lint run (a rule that is off gives no zone). ``speed_rank`` replaces the
     ranks of the nets it lists (0 quiet .. 3 fast); every other net has the rank ``_signal.speed_rank``
-    gives it, so a quiet net is never taken for a slow one. The rules' unknowns come back in ``notes``;
-    nothing is logged elsewhere.
+    gives it, so a quiet net is never taken for a slow one. ``terms_off`` gives per rule id (PART-AD,
+    AN-DIG-UNDER, the crossing rule) the nets a routing entry's ``terms`` switched that rule's router term
+    off for: they get no wall, no price and no cost of that rule (a note per rule says how many). The rules'
+    unknowns come back in ``notes``; nothing is logged elsewhere.
     Deterministic: zones by partition id then part key, nets in the given order, no floats in the cell sets.
     """
     zp = params or ZoneParams(mode="wall")
@@ -1013,6 +1169,10 @@ def build_zones(
     cost_only: list[CostOnly] = []
     layer_mask = sum(1 << int(li) for li in layers)
     wanted = {n: k for k, n in enumerate(nets)}
+    off = {rid: frozenset(n for n in v if n in wanted) for rid, v in (terms_off or {}).items()}
+    off_ad, off_adu, off_cross = (
+        off.get(rid, frozenset[str]()) for rid in (PART_AD_RULE, adu.RULE_ID, CROSSING_RULE)
+    )
 
     # ---- the rules' own views, each with a context of its own
     ad_act = active_of(PART_AD_RULE, active, intent)
@@ -1071,9 +1231,16 @@ def build_zones(
     built: list[_Z] = []
     rel_of: dict[str, dict[str, Relation]] = {}
     mst_of: dict[str, dict[str, int]] = {}
-    own_allow: dict[str, set[str]] = {}
-    """Body zone id -> nets whose allowance differs from the subject's (priced, not walled)."""
     none = np.zeros((grid.ny, grid.nx), dtype=np.bool_)
+    switched: dict[str, set[str]] = {}
+    """Rule id -> the nets that lost a pair of that rule to ``terms_off``."""
+
+    def term_on(rid: str, names: Iterable[str], gone: frozenset[str]) -> tuple[str, ...]:
+        """``names`` without the nets ``gone`` (the rule's term is switched off for them)."""
+        every = tuple(names)
+        if gone:
+            switched.setdefault(rid, set()).update(n for n in every if n in gone)
+        return tuple(n for n in every if n not in gone)
 
     def partition_zone(
         zid: str,
@@ -1123,12 +1290,12 @@ def build_zones(
         wmask = window_mask(windows, grid) if windows.rings else none
         rel_of[sp.pid] = {n: r for n, r in per.items() if n in wanted}
         mst_of[sp.pid] = mst.get(sp.pid, {})
-        foreign = tuple(n for n in sp.foreign if n in wanted)
+        foreign = term_on(PART_AD_RULE, (n for n in sp.foreign if n in wanted), off_ad)
         jd = judged.get(sp.pid)
         judges = {n: j for n, j in jd.judges.items() if n in wanted} if jd is not None else {}
-        win_nets = tuple(n for n, j in judges.items() if j == "window")
-        unz_nets = tuple(n for n, j in judges.items() if j == "unzoned")
-        for_nets = tuple(n for n, j in judges.items() if j == "foreign")
+        win_nets = term_on(CROSSING_RULE, (n for n, j in judges.items() if j == "window"), off_cross)
+        unz_nets = term_on(CROSSING_RULE, (n for n, j in judges.items() if j == "unzoned"), off_cross)
+        for_nets = term_on(CROSSING_RULE, (n for n, j in judges.items() if j == "foreign"), off_cross)
         same = jd is None or jd.region is None or _same_region(jd.region, reg)
         cinside = inside
         if not same and jd is not None and jd.region is not None and (win_nets or unz_nets or for_nets):
@@ -1208,7 +1375,9 @@ def build_zones(
         if not polys:
             notes.append(f"zone {zid}: {fp.ref} has no courtyard and no pads; no zone")
             continue
-        foreign = tuple(n for n in adu.foreign_digital_nets(fp, digital) if n in wanted)
+        foreign = term_on(
+            adu.RULE_ID, (n for n in adu.foreign_digital_nets(fp, digital) if n in wanted), off_adu
+        )
         if not foreign:
             continue
         inside = polygon_mask(polys, grid)
@@ -1216,14 +1385,22 @@ def build_zones(
             notes.append(f"zone {zid}: the body holds no cell centre at pitch {grid.p} nm; no zone")
             continue
         allow = _allowance(adu_ctx, sub)
+        # a net with an allowance of its own: the zone holds one allowance (the subject's), so a wall, a
+        # price or a cost by it would be none the lint reports for that net; it gets no pair here
         own = tuple(
             n
             for n in foreign
             if mm_to_nm(float(adu_ctx.limit_for("max_under_mm", adu.PARAMS, (*sub.keys, net_key(n))).value))
             != allow
         )
-        if own:
-            own_allow[zid] = set(own)
+        for n in own:
+            notes.append(
+                f"net {n}, zone {zid}: no wall and no price (the net has a max_under_mm of its own, which "
+                "the zone's one allowance cannot follow)"
+            )
+        foreign = tuple(n for n in foreign if n not in own)
+        if not foreign:
+            continue
         rel_of[zid] = dict.fromkeys(foreign, "foreign")
         mst_of[zid] = {}
         built.append(
@@ -1249,24 +1426,49 @@ def build_zones(
 
     if cross is None and any("crossing" in r.values() for r in rel_of.values()):
         notes.extend(cross_notes)
+    for rid in sorted(switched):
+        if switched[rid]:
+            notes.append(
+                f"{rid}: no zone wall, price or cost for {len(switched[rid])} net(s) (switched off by a "
+                "routing entry's terms)"
+            )
+    moves: dict[int, list[Move]] = {}
+    twins = (
+        _shared_twins(built, grid, cross.excursion_nm + SEAM_PITCHES * grid.p, moves)
+        if cross is not None
+        else []
+    )
 
     # ---- relate: zones with no net pair are no zone at all
-    live = [z for z in built if z.foreign or z.crossing]
-    if len(live) > MAX_ZONES:
+    undone: list[str] = []
+    while True:
+        live = [z for z in built if z.foreign or z.crossing]
         # a partition's main zone first, then the twins and the body zones, each in build order
         keep = set(
             sorted(
                 range(len(live)), key=lambda i: (live[i].role != "inside" or live[i].kind != "partition", i)
             )[:MAX_ZONES]
         )
-        for i, z in enumerate(live):
-            if i not in keep:
-                notes.append(f"zone {z.id}: past {MAX_ZONES} zones, not built")
-        live = [z for i, z in enumerate(live) if i in keep]
+        cut = [z for i, z in enumerate(live) if i not in keep]
+        lost = [t for t in twins if any(t.zone is z for z in cut)]
+        if not lost:
+            break
+        # a shared twin past the limit gives its nets back: they stay on the gate of the zone's own windows
+        for t in lost:
+            _untwin(built, t)
+            undone.append(
+                f"zone {t.zone.id}: past {MAX_ZONES} zones, not built; its {len(t.zone.crossing)} net(s) "
+                f"stay on zone {t.source.id}, behind that partition's own windows"
+            )
+        twins = [t for t in twins if not any(t is u for u in lost)]
+    notes.extend(t.note for t in twins)
+    notes.extend(undone)
+    notes.extend(f"zone {z.id}: past {MAX_ZONES} zones, not built" for z in cut)
+    live = [z for i, z in enumerate(live) if i in keep]
     if not live:
         _unknowns(notes, (ad_ctx, gnd_ctx, adu_ctx, speed_ctx))
         return ZonePlan(zp.mode, zp.zone_mult, (), (), {}, (), tuple(notes), grid.p, len(lay.specs))
-    _finish(live, grid)
+    _finish(live, grid, moves)
     zones = tuple(
         Zone(
             k,
@@ -1282,7 +1484,7 @@ def build_zones(
             z.w_q16,
             z.min_nm,
             z.l0_nm,
-            0,
+            cross.limit if cross is not None and z.kind == "partition" else 0,
             z.subject,
             z.partition_kind,
             z.w_cross if z.kind == "partition" else 0,
@@ -1310,8 +1512,6 @@ def build_zones(
                 reason = "mode"
             elif zp.wall_min_speed > 0 and ranks.get(net, 0) < zp.wall_min_speed:
                 reason = "speed"
-            elif net in own_allow.get(zone.id, ()):
-                reason = "net_limit"
             elif cells_of(net).size and bool(inside_f[cells_of(net)].any()):
                 reason = "pin_inside"
             if reason:
@@ -1447,7 +1647,6 @@ def _cost_only(out: list[CostOnly], notes: list[str], net: str, zone: str, reaso
         "pin_inside": "a pad of the net lies in the walled cells",
         "no_window": "no crossing window opens the zone's boundary band",
         "speed": "its speed rank is below zone_wall_min_speed",
-        "net_limit": "the net has a limit of its own, which one wall cannot follow",
         "far_window": (
             f"its nearest window is over {FAR_WINDOW_FACTOR} times farther than its straight way and more "
             f"than {FAR_WINDOW_MIN_EXTRA_NM // 1_000_000} mm longer"

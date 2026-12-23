@@ -381,6 +381,7 @@ def _zone_plan(
         params=zp,
         active=active,
         overrides=overrides,
+        terms_off=plan.terms_off,
     )
     if built is None or not built.zones:
         # nothing to keep apart: the result stays as with zones off, with a word why when there are partitions
@@ -442,6 +443,7 @@ def _with_reference(
         returns=returns,
         skip=frozenset(n.name for n in plan.nets if n.method == POUR),
         via_radius=max((n.via for n in plan.nets), default=0) // 2,
+        terms_off=plan.terms_off,
     )
     if built is None:
         return zone_plan

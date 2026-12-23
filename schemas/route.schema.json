@@ -240,14 +240,14 @@
                 "required": ["id", "kind", "cells", "gate_cells", "window_cells", "layer_mask"],
                 "additionalProperties": false,
                 "properties": {
-                  "id": {"type": "string", "description": "Partition id, `<partition id>:outline` (a split ground crossed on its pour's outline), `<partition id>:unzoned` (the closed band an analog partition holds against digital nets of parts outside every partition), `<partition id>:foreign` (the closed band a split ground's outline holds against the nets PART-CROSS judges foreign to it), or `body:<part key>`."},
+                  "id": {"type": "string", "description": "Partition id, `<partition id>:outline` (a split ground crossed on its pour's outline), `<partition id>:unzoned` (the closed band an analog partition holds against digital nets of parts outside every partition), `<partition id>:foreign` (the closed band a split ground's outline holds against the nets PART-CROSS judges foreign to it), `<partition id>:shared` (the nets that this partition and one it shares an outline with both judge by their windows: the band also opens at the other partition's windows on the shared outline; a partition with several such neighbours has one such zone per set of neighbours that judge the same nets, `<partition id>:shared:<neighbour ids joined by +>`, each open at the windows of those neighbours only), or `body:<part key>`."},
                   "kind": {"enum": ["partition", "body"]},
                   "cells": {"$ref": "#/$defs/count"},
-                  "gate_cells": {"description": "Cells closed to a net walled on the zone's boundary: the inner band outside the openings, and the cells on or outside the outline from which a move would leave the region outside a window of the zone's own partition.", "$ref": "#/$defs/count"},
+                  "gate_cells": {"description": "Cells closed to a net walled on the zone's boundary: the inner band outside the openings, and the cells on or outside the outline from which a move would leave the region outside a window of the zone's own partition (for a `shared` zone: outside the windows of both partitions that share the outline).", "$ref": "#/$defs/count"},
                   "window_cells": {"description": "Cells of the zone's crossing windows (its own, and those of a zone it shares an outline with, near it); 0 when the zone has none.", "$ref": "#/$defs/count"},
                   "uncounted_cells": {"description": "Cells where a move across the outline is not counted: the windows grown by one cell, the ends of the moves that meet the outline in a window, the cells at a corner or a narrow gap of the outline that the grid cannot follow, and the cells next to an earlier zone that shares the outline. The wall does not follow them. Absent in bodies written before it existed.", "$ref": "#/$defs/count"},
                   "layer_mask": {"description": "Grid layers the zone is on (bit per track layer).", "type": "integer", "minimum": 0},
-                  "role": {"description": "`inside` (the partition's PART-AD region, or a body zone), `outline` (the pour's outline of a split ground, crossing only) `unzoned` (no window, crossing only) or `foreign` (the split outline, no window, crossing only). Absent in bodies written before it existed.", "enum": ["inside", "outline", "unzoned", "foreign"]}
+                  "role": {"description": "`inside` (the partition's PART-AD region), `outline` (the pour's outline of a split ground, crossing only), `unzoned` (no window, crossing only), `foreign` (the split outline, no window, crossing only), `shared` (the nets two partitions with a shared outline both judge, crossing only; the band opens at the windows of either) or `body` (a body zone). Absent in bodies written before it existed.", "enum": ["inside", "outline", "unzoned", "foreign", "shared", "body"]}
                 }
               }
             },
@@ -265,7 +265,7 @@
             "walled_pairs": {"$ref": "#/$defs/count"},
             "priced_pairs": {"$ref": "#/$defs/count"},
             "cost_only": {
-              "description": "(net, zone) pairs priced instead of walled, and why: `pin_inside` (a pad of the net lies in the walled cells), `no_window` (a crossing net and a zone whose boundary band no crossing window opens; the zone may still report window cells), `speed` (below `zone_wall_min_speed`), `net_limit` (the net has an allowance of its own under a body zone), `far_window` (a crossing net whose way through the nearest window is more than three times its straight way between pads inside and outside, and more than 10 mm longer).",
+              "description": "(net, zone) pairs priced instead of walled, and why: `pin_inside` (a pad of the net lies in the walled cells), `no_window` (a crossing net and a zone whose boundary band no crossing window opens; the zone may still report window cells), `speed` (below `zone_wall_min_speed`), `net_limit` (written by earlier versions only: a net with an allowance of its own under a body zone now gets no wall and no price there, with a note), `far_window` (a crossing net whose way through the nearest window is more than three times its straight way between pads inside and outside, and more than 10 mm longer).",
               "type": "array",
               "items": {
                 "type": "object",

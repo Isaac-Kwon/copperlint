@@ -192,6 +192,32 @@ def test_a_rule_that_is_off_builds_no_term() -> None:
     assert plan is None
 
 
+def test_a_rule_switched_off_for_a_net_prices_nothing_of_it_for_that_net() -> None:
+    """A routing entry's ``terms``: the net loses that rule's bit and keeps the others; a net the switch does
+    not name keeps its bits; a note counts the nets."""
+    zones = [_zone("In1.Cu", "GND", 0, 20), _zone("In1.Cu", "AGND", 20, 40)]
+    nets, base = _build(zones)
+    assert base is not None
+    was = dict(zip(nets, base.masks, strict=True))
+    assert was["SPI_SCLK"] == REF_GAP | REF_LAYER
+    _, plan = _build(zones, terms_off={"RET-PATH": {"SPI_SCLK", "LED"}, "PART-AD": {"SPI_SCLK"}})
+    assert plan is not None
+    now = dict(zip(nets, plan.masks, strict=True))
+    assert now["SPI_SCLK"] == was["SPI_SCLK"] & ~REF_GAP
+    assert all(now[n] == was[n] for n in nets if n != "SPI_SCLK")
+    assert [t for t in plan.notes if "terms" in t] == [
+        "RET-PATH: no reference price for 1 net(s) (switched off by a routing entry's terms)"
+    ]
+    every = {rid: {"SPI_SCLK"} for rid in ("RET-PATH", "RET-VIA", "STACK-REF")}
+    _, none = _build(zones, terms_off=every)
+    assert none is None or dict(zip(nets, none.masks, strict=True))["SPI_SCLK"] == 0
+    whole = [_zone("In1.Cu", "GND", 0, 40), _zone("In2.Cu", "+3V3", 0, 40)]
+    nets, base = _build(whole)
+    assert base is not None and dict(zip(nets, base.masks, strict=True))["SPI_SCLK"] == REF_VIA
+    _, plan = _build(whole, terms_off={"RET-VIA": {"SPI_SCLK"}})
+    assert plan is None or dict(zip(nets, plan.masks, strict=True))["SPI_SCLK"] == 0
+
+
 def test_the_section_follows_the_call_and_is_empty_without_bits() -> None:
     nets, plan = _build([_zone("In1.Cu", "GND", 0, 40), _zone("In2.Cu", "+3V3", 0, 40)])
     assert plan is not None

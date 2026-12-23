@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 import pytest
@@ -24,11 +25,13 @@ from copperlint.rules.copper_terms import (
     FIELD_PAYER,
     I9_TERMS,
     PAYER_DEFAULT,
+    ROUTER_BUILT,
     TERM_RULE_IDS,
     TermLink,
     check_registry,
     check_table,
     check_terms,
+    crossing_limit,
     default_margin_nm,
     field_roles,
     margin_floor_nm,
@@ -303,12 +306,53 @@ def test_every_row_names_a_rule_with_a_term_kind() -> None:
 
 def test_the_zone_rows_name_the_rules_the_router_zones_read() -> None:
     """The zone cost in the router's key is PART-AD's and AN-DIG-UNDER's reported cost, through their own
-    limits; a crossing row waits for a crossing rule."""
-    rows = {r.rule: r for r in I9_TERMS if r.kind == "zone:inside"}
-    assert sorted(rows) == ["AN-DIG-UNDER", "PART-AD"]
+    limits, and PART-CROSS's count of crossings outside the windows, which has no allowance."""
+    rows = {r.rule: r for r in I9_TERMS if r.kind.startswith("zone:")}
+    assert {k: r.kind for k, r in rows.items()} == {
+        "AN-DIG-UNDER": "zone:inside",
+        "PART-AD": "zone:inside",
+        "PART-CROSS": "zone:cross",
+    }
     assert rows["PART-AD"].limit_params == ("min_net_inside_mm",)
     assert rows["AN-DIG-UNDER"].limit_params == ("max_under_mm",)
-    assert not [p for p in check_table(REGISTRY.rules()) if p.startswith(("PART-AD/", "AN-DIG-UNDER/"))]
+    assert not [
+        p for p in check_table(REGISTRY.rules()) if p.startswith(("PART-AD/", "AN-DIG-UNDER/", "PART-CROSS/"))
+    ]
+
+
+def test_the_crossing_row_gives_crossings_outside_the_windows_no_allowance() -> None:
+    """PART-CROSS's ``max_crossings`` limits crossings inside the windows; the router's term is about the
+    crossings outside them, where the rule allows none. The row says so and the router reads the limit from
+    it (``crossing_limit``), so a limit parameter cannot slip into the wall or the key."""
+    (row,) = rows_for("PART-CROSS")
+    assert row.kind == "zone:cross" and row.tier == REGISTRY.get("PART-CROSS").tier
+    assert "max_crossings" not in row.limit_params and row.limit_params == ("min_excursion_mm",)
+    assert not row.limit_check and "the limit is 0" in row.limit_note
+    assert callable(getattr(sys.modules[type(REGISTRY.get("PART-CROSS")).__module__], row.measure_fn))
+    assert crossing_limit("PART-CROSS") == 0
+    assert crossing_limit("PART-AD") is None and crossing_limit("NO-SUCH-RULE") is None
+
+
+def test_the_rules_the_router_builds_a_term_for_are_the_zone_and_reference_rows() -> None:
+    """A routing entry's ``terms`` switch acts on these rules and on no other."""
+    assert sorted(ROUTER_BUILT) == [
+        "AN-DIG-UNDER",
+        "PART-AD",
+        "PART-CROSS",
+        "RET-PATH",
+        "RET-VIA",
+        "STACK-REF",
+    ]
+    assert ROUTER_BUILT <= TERM_RULE_IDS
+
+
+def test_the_gap_row_tells_a_split_from_a_void() -> None:
+    """RET-PATH's row describes the cost as the key takes it: the weight is added only for a run between two
+    plane islands; a void run costs from ``min_void_run_mm`` on."""
+    (row,) = rows_for("RET-PATH")
+    assert "every run counted as a split" not in row.limit_note
+    assert "void" in row.limit_note and "from min_void_run_mm on" in row.limit_note
+    assert "escape_mm" in row.limit_note
 
 
 def test_the_ref_rows_name_the_return_path_rules_the_router_prices() -> None:

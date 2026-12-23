@@ -1,5 +1,5 @@
 ---
-translates: d683ad66abcf
+translates: abcedbdcaf59
 ---
 
 # Router une copie
@@ -100,7 +100,12 @@ des références et des composants analogiques de frontière que protège `AN-DI
 
 Certaines paires reçoivent un prix même en mode `wall`, par exemple un net qui a un pad dans la partition. Le résultat
 les liste avec la raison sous `partition_zones.cost_only`, et le résumé les affiche. Les nets traités en plan de masse
-ne reçoivent ni mur ni prix, et les zones ne couvrent que les couches de pistes. Une carte sans partitions ne construit
+ne reçoivent ni mur ni prix, et les zones ne couvrent que les couches de pistes. Un net dont le `max_under_mm` propre
+pour un corps protégé diffère de celui du corps (une entrée `limits` approuvée) ne reçoit ni mur ni prix sur ce corps,
+car la zone ne porte qu'une tolérance ; une note du résultat le nomme. Une entrée de routage peut désactiver avec
+`terms` les murs et les prix d'une règle pour les nets de sa portée (par exemple `terms: {PART-CROSS: off}`) : cela
+vaut pour `PART-AD`, `AN-DIG-UNDER`, `PART-CROSS` et les règles de plan de référence `RET-PATH`, `RET-VIA` et
+`STACK-REF`, et le contrôle d'intention avertit d'un interrupteur pour toute autre règle. Une carte sans partitions ne construit
 aucune zone : son résultat est le même qu'avec `--zones off`. Quand une carte a des partitions mais qu'aucune zone
 n'est construite (par exemple `PART-AD` est désactivée), une note du
 résultat dit pourquoi.
@@ -114,9 +119,14 @@ contour de la zone de cuivre, là où la règle mesure ; les nets étrangers à 
 elle-même et ne s'ouvre que là où une piste quitte la région dans une fenêtre de cette partition. Un net muré sans
 connexion sous `partition_zones.relaxed` ne fait donc aucune traversée que la règle signale hors des fenêtres (la
 recherche voit les axes des pistes entre les points de la grille, pas la courte liaison de la grille à une pastille).
-Là où deux partitions partagent un contour, une traversée y compte une fois, et chaque bande ne s'ouvre qu'aux
-fenêtres de sa propre partition. La règle y accepte aussi une fenêtre de l'autre partition ; un net qui en a besoin
-reçoit un prix, ou passe à travers son mur et figure sous `partition_zones.relaxed`. La recherche compte les
+Là où deux partitions partagent un contour, une traversée y compte une fois. Un net que les deux partitions jugent
+peut traverser le tronçon commun à une fenêtre de l'une ou l'autre partition, car la règle y accepte les deux : sa
+bande figure sous `<id de partition>:shared` et s'ouvre aux fenêtres des deux partitions là où les deux contours
+suivent une même droite avec les régions de part et d'autre. Une partition qui a plusieurs voisines de ce genre
+reçoit une bande par ensemble de voisines qui jugent les mêmes nets, sous
+`<id de partition>:shared:<ids des voisines reliés par +>` ; chacune ne s'ouvre qu'aux fenêtres de la partition
+elle-même et à celles de ces voisines. Un net que seule l'une des deux partitions juge s'en
+tient aux fenêtres de cette partition. La recherche compte les
 traversées comme la règle (une courte excursion de moins de `min_excursion_mm` ne compte pas), sur tout le cuivre d'un
 net pris ensemble, et laisse de côté un endroit qu'elle ne peut pas juger avec certitude (près d'une fenêtre, à un
 coin du contour qu'une piste coupe, près d'une courte extrémité de chemin) : elle n'en compte donc jamais plus que la

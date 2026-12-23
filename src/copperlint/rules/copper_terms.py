@@ -39,11 +39,12 @@ from copperlint.rules.base import (
 
 TermKind = str
 """One of ``field:at_most``, ``field:at_least``, ``path:length``, ``path:vias``, ``net:skew``,
-``net:length``, ``zone:inside``, ``ref:gap``, ``ref:via``, ``ref:layer``. A ``zone`` row is no term a rule
-declares: the router builds the zone itself (``solver.route.zones``) from the rule's own measure, walls the
-net there or prices it, and puts the rule's reported cost into ``soft``. A ``ref`` row is the same for the
-reference-plane prices (``solver.route.refs``): built from the rule's own scope and parameters, prices only,
-for the fast and medium nets the rule judges while a zone is built."""
+``net:length``, ``zone:inside``, ``zone:cross``, ``ref:gap``, ``ref:via``, ``ref:layer``. A ``zone`` row is
+no term a rule declares: the router builds the zone itself (``solver.route.zones``) from the rule's own
+measure, walls the net there or prices it, and puts the rule's reported cost into ``soft`` (``zone:inside``:
+the length inside a region; ``zone:cross``: the crossings of a region's outline). A ``ref`` row is the same
+for the reference-plane prices (``solver.route.refs``): built from the rule's own scope and parameters,
+prices only, for the fast and medium nets the rule judges while a zone is built."""
 
 BandForm = Literal["", "diameter", "radius"]
 Role = Literal["aggressor", "victim"]
@@ -223,14 +224,30 @@ I9_TERMS: Final[tuple[TermRow, ...]] = (
         measure_fn="_evaluate",
     ),
     TermRow(
+        "PART-CROSS",
+        "zone:cross",
+        "crossings of a partition's outline outside the crossing windows (count)",
+        "SOFT",
+        ("min_excursion_mm",),
+        "gate wall or price on the cells from which a move leaves the region outside a window; soft gets "
+        "the weight per crossing outside the windows, counted with min_excursion_mm as the rule folds "
+        "(checks outside, unzoned and foreign: none of them has an allowance, so the limit is 0; "
+        "max_crossings limits the crossings inside the windows, which the router neither walls nor prices)",
+        limit_check=False,
+        measure_fn="crossings",
+    ),
+    TermRow(
         "RET-PATH",
         "ref:gap",
         "length of a run over a gap in the reference plane (nm)",
         "SOFT",
         ("min_void_run_mm", "min_ref_coverage"),
         "price on track cells over no plane-zone outline of a qualifying adjacent layer, or on a border "
-        "between two plane nets; soft gets per run the weight plus F3 of its length over min_void_run_mm "
-        "(every run counted as a split)",
+        "between two plane nets; soft gets per run (it ends at the path's ends and vias) the rule's cost "
+        "of its length, without the steps within escape_mm plus a via radius of those ends and vias: a run "
+        "between two plane islands (a split or slot) the weight plus F3 of the length over "
+        "min_void_run_mm; a run over a void (one island on both sides, or a run that reaches an end or a "
+        "via) F3 alone, and only from min_void_run_mm on",
         measure_fn="judged_nets",
     ),
     TermRow(
@@ -260,6 +277,21 @@ the rule to expose that measure."""
 
 TERM_RULE_IDS: Final[frozenset[str]] = frozenset(r.rule for r in I9_TERMS)
 """Rules allowed to implement ``CopperShapingRule``. Key fields (ROUTE-OPEN, exact check) are not terms."""
+
+BUILT_KINDS: Final = ("zone", "ref")
+"""The row families the router builds today (``solver.route.zones``, ``solver.route.refs``); no rule
+declares a ``field``, ``path`` or ``net`` term yet."""
+
+ROUTER_BUILT: Final[frozenset[str]] = frozenset(
+    r.rule for r in I9_TERMS if r.kind.split(":")[0] in BUILT_KINDS
+)
+"""Rules whose router term exists: a routing entry's ``terms`` switch acts on these and on no other."""
+
+
+def crossing_limit(rule_id: str) -> int | None:
+    """The allowance of the ``zone:cross`` row of ``rule_id`` for crossings outside the windows: 0, the
+    rule allows none; ``None`` when the rule has no such row (the router then builds no crossing wall)."""
+    return 0 if any(r.rule == rule_id and r.kind == "zone:cross" for r in I9_TERMS) else None
 
 
 @dataclass(frozen=True, slots=True)
