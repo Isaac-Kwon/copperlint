@@ -1,5 +1,5 @@
 ---
-translates: 57f4a40929a5
+translates: b706ed43b4c8
 ---
 
 # Routing di una copia
@@ -91,9 +91,11 @@ dei componenti analogici di confine che `AN-DIG-UNDER` protegge.
   connessione successiva, come ogni termine di costo. Il risultato la conta in
   `stats.zone_relaxed` e la elenca con il suo net sotto `partition_zones.relaxed`.
 - `--zones cost` aggiunge invece un prezzo a ogni passo verso una tale cella (`zone_mult` nei `params` di routing, in
-  millesimi di un passo base). Quando un percorso ha pagato un tale prezzo, la connessione viene cercata ancora una volta in una finestra più ampia che contiene le zone con prezzo, così può aggirare una regione con prezzo quando costa meno; il nuovo percorso è tenuto solo se è strettamente più economico.
+  millesimi di un passo base).
 - `--zones off` instrada senza zone. Senza l'opzione decide il parametro di routing `zone_mode`; il valore predefinito
   è `off`.
+
+Quando il percorso di una connessione ha pagato un prezzo di zona (anche per le coppie che hanno un prezzo solo in modalità `wall`) o un prezzo per un vuoto nel piano di riferimento, e la regione con prezzo supera la finestra di ricerca, la connessione viene cercata ancora una volta in una finestra più ampia che contiene quelle zone e le celle del vuoto, così può aggirare una regione con prezzo quando costa meno. Il nuovo percorso è tenuto solo se è strettamente più economico.
 
 Alcune coppie ricevono un prezzo anche in modalità `wall`, per esempio un net con un pad dentro la partizione. Il
 risultato le elenca con il motivo sotto `partition_zones.cost_only`, e il riepilogo le stampa. I net in pour non

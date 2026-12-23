@@ -90,9 +90,11 @@ and analog boundary parts that `AN-DIG-UNDER` protects.
   can block a later connection's via site, as any cost term can. The result counts it in `stats.zone_relaxed` and lists it with
   its net under `partition_zones.relaxed`.
 - `--zones cost` adds a price for each step into such a cell instead (`zone_mult` in the routing `params`, in
-  thousandths of a base step). When a path has paid such a price, the connection is searched once more in a wider window that holds the priced zones, so it can go round a priced region when that costs less; the new path is kept only if it is strictly cheaper.
+  thousandths of a base step).
 - `--zones off` routes without zones. Without the option, the `zone_mode` routing parameter decides; its default is
   `off`.
+
+When a connection's path has paid a zone price (including the pairs that are priced only in `wall` mode) or a reference-plane gap price, and the priced region reaches past the search window, the connection is searched once more in a wider window that holds those zones and the gap cells, so it can go round a priced region when that costs less. The new path is kept only if it is strictly cheaper.
 
 Some pairs get a price even in `wall` mode, for example a net with a pad inside the partition. The result lists them
 with the reason under `partition_zones.cost_only`, and the summary prints them. Poured nets get no wall and no price,

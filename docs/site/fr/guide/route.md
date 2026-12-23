@@ -1,5 +1,5 @@
 ---
-translates: 57f4a40929a5
+translates: b706ed43b4c8
 ---
 
 # Router une copie
@@ -94,9 +94,11 @@ des références et des composants analogiques de frontière que protège `AN-DI
   connexion ultérieure, comme tout terme de coût. Le résultat la compte dans
   `stats.zone_relaxed` et la liste avec son net sous `partition_zones.relaxed`.
 - `--zones cost` ajoute plutôt un prix à chaque pas vers une telle cellule (`zone_mult` dans les `params` de routage, en
-  millièmes d'un pas de base). Quand un chemin a payé un tel prix, la connexion est cherchée une fois de plus dans une fenêtre plus large qui contient les zones à prix, afin de contourner une région à prix quand cela coûte moins ; le nouveau chemin n'est gardé que s'il est strictement moins cher.
+  millièmes d'un pas de base).
 - `--zones off` route sans zones. Sans l'option, le paramètre de routage `zone_mode` décide ; sa valeur par défaut est
   `off`.
+
+Quand le chemin d'une connexion a payé un prix de zone (y compris pour les paires qui n'ont un prix qu'en mode `wall`) ou un prix de trou dans le plan de référence, et que la région à prix dépasse la fenêtre de recherche, la connexion est cherchée une fois de plus dans une fenêtre plus large qui contient ces zones et les cellules du trou, afin de contourner une région à prix quand cela coûte moins. Le nouveau chemin n'est gardé que s'il est strictement moins cher.
 
 Certaines paires reçoivent un prix même en mode `wall`, par exemple un net qui a un pad dans la partition. Le résultat
 les liste avec la raison sous `partition_zones.cost_only`, et le résumé les affiche. Les nets traités en plan de masse
