@@ -1,5 +1,5 @@
 ---
-translates: 64c0f685e3cc
+translates: b706ed43b4c8
 ---
 
 # Router une copie
@@ -97,6 +97,8 @@ des références et des composants analogiques de frontière que protège `AN-DI
   millièmes d'un pas de base).
 - `--zones off` route sans zones. Sans l'option, le paramètre de routage `zone_mode` décide ; sa valeur par défaut est
   `off`.
+
+Quand le chemin d'une connexion a payé un prix de zone (y compris pour les paires qui n'ont un prix qu'en mode `wall`) ou un prix de trou dans le plan de référence, et que la région à prix dépasse la fenêtre de recherche, la connexion est cherchée une fois de plus dans une fenêtre plus large qui contient ces zones et les cellules du trou, afin de contourner une région à prix quand cela coûte moins. Le nouveau chemin n'est gardé que s'il est strictement moins cher.
 
 Certaines paires reçoivent un prix même en mode `wall`, par exemple un net qui a un pad dans la partition. Le résultat
 les liste avec la raison sous `partition_zones.cost_only`, et le résumé les affiche. Les nets traités en plan de masse

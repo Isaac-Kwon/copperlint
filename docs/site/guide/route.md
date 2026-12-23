@@ -94,6 +94,8 @@ and analog boundary parts that `AN-DIG-UNDER` protects.
 - `--zones off` routes without zones. Without the option, the `zone_mode` routing parameter decides; its default is
   `off`.
 
+When a connection's path has paid a zone price (including the pairs that are priced only in `wall` mode) or a reference-plane gap price, and the priced region reaches past the search window, the connection is searched once more in a wider window that holds those zones and the gap cells, so it can go round a priced region when that costs less. The new path is kept only if it is strictly cheaper.
+
 Some pairs get a price even in `wall` mode, for example a net with a pad inside the partition. The result lists them
 with the reason under `partition_zones.cost_only`, and the summary prints them. Poured nets get no wall and no price,
 and the zones lie on the track layers only. A net whose own `max_under_mm` for a protected body differs from the

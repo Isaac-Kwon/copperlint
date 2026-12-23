@@ -1,5 +1,5 @@
 ---
-translates: 64c0f685e3cc
+translates: b706ed43b4c8
 ---
 
 # Eine Kopie routen
@@ -97,6 +97,8 @@ und analogen Grenzbauteile, die `AN-DIG-UNDER` schützt.
   in Tausendsteln eines Grundschritts).
 - `--zones off` routet ohne Zonen. Ohne die Option entscheidet der Routing-Parameter `zone_mode`; sein Standard ist
   `off`.
+
+Hat der Pfad einer Verbindung einen Zonenpreis bezahlt (auch bei den Paaren, die nur im Modus `wall` einen Preis erhalten) oder einen Preis für eine Lücke in der Bezugsebene, und reicht das bepreiste Gebiet über das Suchfenster hinaus, wird die Verbindung noch einmal in einem größeren Fenster gesucht, das diese Zonen und die Lückenzellen enthält; so kann sie um ein bepreistes Gebiet herumgehen, wenn das weniger kostet. Der neue Pfad wird nur behalten, wenn er echt billiger ist.
 
 Manche Paare erhalten auch im Modus `wall` nur einen Preis, zum Beispiel ein Netz mit einem Pad in der Partition. Das
 Ergebnis listet sie mit dem Grund unter `partition_zones.cost_only`, und die Zusammenfassung gibt sie aus. Gepourte
