@@ -1,5 +1,5 @@
 ---
-translates: 64c0f685e3cc
+translates: 57f4a40929a5
 ---
 
 # Eine Kopie routen
@@ -94,7 +94,7 @@ und analogen Grenzbauteile, die `AN-DIG-UNDER` schützt.
   Verbindung sperren, wie jeder Kostenterm. Das Ergebnis zählt sie in
   `stats.zone_relaxed` und listet sie mit ihrem Netz unter `partition_zones.relaxed`.
 - `--zones cost` berechnet stattdessen für jeden Schritt in eine solche Zelle einen Preis (`zone_mult` in den Routing-`params`,
-  in Tausendsteln eines Grundschritts).
+  in Tausendsteln eines Grundschritts). Hat ein Pfad einen solchen Preis bezahlt, wird die Verbindung noch einmal in einem weiteren Fenster gesucht, das die bepreisten Zonen enthält; so kann sie um ein bepreistes Gebiet herumgehen, wenn das weniger kostet. Der neue Pfad wird nur behalten, wenn er echt billiger ist.
 - `--zones off` routet ohne Zonen. Ohne die Option entscheidet der Routing-Parameter `zone_mode`; sein Standard ist
   `off`.
 

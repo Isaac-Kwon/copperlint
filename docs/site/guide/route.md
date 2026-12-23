@@ -90,7 +90,7 @@ and analog boundary parts that `AN-DIG-UNDER` protects.
   can block a later connection's via site, as any cost term can. The result counts it in `stats.zone_relaxed` and lists it with
   its net under `partition_zones.relaxed`.
 - `--zones cost` adds a price for each step into such a cell instead (`zone_mult` in the routing `params`, in
-  thousandths of a base step).
+  thousandths of a base step). When a path has paid such a price, the connection is searched once more in a wider window that holds the priced zones, so it can go round a priced region when that costs less; the new path is kept only if it is strictly cheaper.
 - `--zones off` routes without zones. Without the option, the `zone_mode` routing parameter decides; its default is
   `off`.
 

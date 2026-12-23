@@ -1,5 +1,5 @@
 ---
-translates: 64c0f685e3cc
+translates: 57f4a40929a5
 ---
 
 # Router une copie
@@ -94,7 +94,7 @@ des références et des composants analogiques de frontière que protège `AN-DI
   connexion ultérieure, comme tout terme de coût. Le résultat la compte dans
   `stats.zone_relaxed` et la liste avec son net sous `partition_zones.relaxed`.
 - `--zones cost` ajoute plutôt un prix à chaque pas vers une telle cellule (`zone_mult` dans les `params` de routage, en
-  millièmes d'un pas de base).
+  millièmes d'un pas de base). Quand un chemin a payé un tel prix, la connexion est cherchée une fois de plus dans une fenêtre plus large qui contient les zones à prix, afin de contourner une région à prix quand cela coûte moins ; le nouveau chemin n'est gardé que s'il est strictement moins cher.
 - `--zones off` route sans zones. Sans l'option, le paramètre de routage `zone_mode` décide ; sa valeur par défaut est
   `off`.
 
