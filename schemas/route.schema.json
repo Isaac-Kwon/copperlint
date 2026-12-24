@@ -95,7 +95,7 @@
             "vias": {"$ref": "#/$defs/count"},
             "fanout_vias": {"description": "Of `vias`: the dog-bone vias of plane nets.", "$ref": "#/$defs/count"},
             "zones": {"$ref": "#/$defs/count"},
-            "force_closed": {"description": "Length of `body.force_closed`.", "$ref": "#/$defs/count"},
+            "force_closed": {"description": "Length of `body.force_closed`: entries (one per finding and routed net), not connections.", "$ref": "#/$defs/count"},
             "needs_sim": {"description": "Length of `body.needs_sim`.", "$ref": "#/$defs/count"},
             "joins": {
               "type": "object",

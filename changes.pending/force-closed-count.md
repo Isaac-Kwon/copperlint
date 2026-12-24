@@ -1,0 +1,1 @@
+- Routing: the force-closed count of a Variants candidate (the table row and the warning under the picture) now counts entries, one per HARD finding and routed net, the same unit as `counts.force_closed` of the route result; before, it counted connections. The summary line of `copperlint route` names both, for example `FORCE-CLOSED: 2 entries on 3 connection(s)`.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { varForcedCount, varRouteLine, varBoxes, varHeatTiles, varKeyAction, varRefusal, varSort, varStale, varStep, varViewBox } from "../../src/copperlint/dashboard/static/pure.js";
+import { varRouteLine, varBoxes, varHeatTiles, varKeyAction, varRefusal, varSort, varStale, varStep, varViewBox } from "../../src/copperlint/dashboard/static/pure.js";
 
 const rows = [
   { id: "c", rank: 3, label: "C", hard: 0, route: null },
@@ -47,12 +47,12 @@ const forcedItem = (net, connections, magnitude_nm = 1500000) => ({ net, rule: "
 
 test("route line: force-closed from the full document and from the row", () => {
   const items = [forcedItem("CLK", 2), forcedItem("CLK", 2, 0), forcedItem(null, 0)];
-  const full = varRouteLine({ route: { force_closed: 9 } }, { full: { completion: 1, vias: [], open: [], force_closed: items, force_closed_more: 4 } });
-  assert.equal(full.forced, 2 + 4);
+  const full = varRouteLine({ route: { force_closed: 7 } }, { full: { completion: 1, vias: [], open: [], force_closed: items, force_closed_more: 4 } });
+  assert.equal(full.forced, 3 + 4); // entries, not connections: three kept and four more
   assert.deepEqual(full.forcedItems, items);
   assert.equal(full.forcedMore, 4);
   const row = varRouteLine({ route: { completion: 1, vias: 0, open: 0, force_closed: 3 } }, null);
   assert.deepEqual([row.forced, row.forcedItems], [3, []]);
   assert.equal(varRouteLine({}, { coarse: { open: 2 } }).forced, 0);
-  assert.equal(varForcedCount([forcedItem(null, 0), forcedItem(null, 0)]), 2);
+  assert.equal(varRouteLine({ route: { force_closed: 2 } }, { full: { completion: 1, vias: [], open: [], force_closed: [] } }).forced, 2);
 });

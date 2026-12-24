@@ -229,7 +229,8 @@ def test_route_doc_shape(board: Path, tmp_path: Path) -> None:
         (Path(__file__).resolve().parents[3] / "schemas" / "variants.schema.json").read_text("utf-8")
     )
     assert not list(Draft202012Validator(schema).iter_errors(doc))
-    assert full.metrics["force_closed"] >= len(full.doc["force_closed"])
+    kept = len(full.doc["force_closed"]) + full.doc.get("force_closed_more", 0)
+    assert full.metrics["force_closed"] == kept  # entries, as route@0 counts.force_closed
     placed = variant()
     placed["metrics"] = metrics(route=full.metrics)
     assert validate(placed) == "variant"

@@ -108,7 +108,7 @@ def test_summary_prints_the_block_only_with_entries() -> None:
         "force_closed": entry,
     }
     text = summary_text({"body": body})
-    assert "FORCE-CLOSED: 2 connection(s)" in text
+    assert "FORCE-CLOSED: 1 entry on 2 connection(s)" in text
     assert "CLK: TIMING-LEN over by 1.234 mm (TIMING-LEN:0a1b2c3d4e5f)" in text
     body["force_closed"] = []
     assert "FORCE-CLOSED" not in summary_text({"body": body})
@@ -180,7 +180,7 @@ def test_the_block_comes_right_after_the_first_line_and_counts_a_net_once() -> N
         }
     ]
     lines = summary_text({"body": body}).splitlines()
-    assert lines[1].startswith("FORCE-CLOSED: 2 connection(s)")
+    assert lines[1].startswith("FORCE-CLOSED: 2 entries on 2 connection(s)")
     assert lines[4].startswith("pad joins")
 
 

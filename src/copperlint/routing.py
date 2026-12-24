@@ -847,7 +847,9 @@ def pitch_from_mm(mm: float | None) -> int:
 
 
 def forced_count(entries: Sequence[Mapping[str, Any]]) -> int:
-    """Connections named by force-closed entries, each net counted once (the entry count when that is 0)."""
+    """Connections named by force-closed entries, each net counted once (the entry count when that is 0).
+    For the summary text only: every count field (route@0 ``counts.force_closed``, variants@0
+    ``route_metrics.force_closed``) counts entries."""
     per_net = {str(e["net"]): int(e["connections"]) for e in entries if e["net"] is not None}
     return sum(per_net.values()) or len(entries)
 
@@ -878,8 +880,10 @@ def summary_text(doc: Mapping[str, Any]) -> str:
     forced = b.get("force_closed", [])
     forced_rows = 0
     if forced:
+        n = len(forced)
         block = [
-            f"FORCE-CLOSED: {forced_count(forced)} connection(s) closed although they break a HARD rule:"
+            f"FORCE-CLOSED: {n} {'entry' if n == 1 else 'entries'} on {forced_count(forced)} connection(s) "
+            "closed although they break a HARD rule:"
         ]
         for e in forced:
             what = (
