@@ -24,7 +24,7 @@ class Job:
     session: str
     status: str = "queued"
     result: dict[str, Any] | None = None
-    error: dict[str, str] | None = None
+    error: dict[str, Any] | None = None
     meta: dict[str, Any] = field(default_factory=lambda: {})
     cancel: threading.Event = field(default_factory=threading.Event)
     """Set by a cancel request; a placer job polls it at every budget check."""
@@ -96,7 +96,7 @@ class JobRegistry:
         status: str,
         *,
         result: dict[str, Any] | None = None,
-        error: dict[str, str] | None = None,
+        error: dict[str, Any] | None = None,
     ) -> None:
         with self._lock:
             job.status = status

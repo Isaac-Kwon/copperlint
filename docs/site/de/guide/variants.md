@@ -1,5 +1,5 @@
 ---
-translates: 1ecc896ae7c4
+translates: d88e1dd555ba
 ---
 
 # Platzierungsvarianten
@@ -20,10 +20,17 @@ lesen; der Satz erscheint dann auch in diesem Tab.
 
 Gleiche Eingaben ergeben gleiche Kandidaten, ein Satz lässt sich also mit demselben Ergebnis neu erzeugen.
 
+Ein Satz wird in einem Ordner `variants` neben der Design-Intent-Datei (neben `assembly.yaml`) aufbewahrt, so dass der
+Satz und der Vermerk einer Wahl auch nach einem Neustart des Daemons noch da sind. Ein neuer Satz desselben Scopes
+ersetzt den älteren. Die Kopien eines vollen Routings bleiben in einem temporären Ordner.
+
 Für die ganze Platine nimmt jeder Kandidat alle Gruppen von der Platine und setzt sie alle neu, danach ordnet er
 die einzelnen Bauteile. Eine Gruppe, deren Bauteile von Leiterbahnen gehalten werden, wird nicht neu gesetzt; der
 Satz führt sie als behalten. Ihre Bauteile ohne Leiterbahn können sich beim Ordnen der einzelnen Bauteile noch etwas bewegen. Der Satz enthält außerdem die Platine, wie sie jetzt ist, als Vergleichsreferenz; sie ist
 kein Kandidat und kann nicht gewählt werden.
+
+Für eine Gruppe innerhalb einer anderen Gruppe macht copperlint einen Lauf: Eine solche Gruppe wird dort neu gesetzt, wo
+sie steht, und keine Strategie ändert das; der Satz hat also einen Kandidaten, und der Tab sagt es.
 
 Ein Satz, der nicht erzeugt werden kann, sagt sofort warum, und es entsteht kein Kandidat:
 
@@ -32,6 +39,8 @@ Ein Satz, der nicht erzeugt werden kann, sagt sofort warum, und es entsteht kein
   Leiterbahnen in KiCad entfernen);
 - auf der Platine wurde noch nichts mit Assemble platziert (zuerst Assemble ausführen).
 
+Scheitert ein Satz oder ein volles Routing, nachdem es begonnen hat, sagt der Tab über der Tabelle warum.
+
 ## Die Tabelle lesen
 
 Jede Zeile ist ein Kandidat: **Rank**, **Name**, **Strategy**, HARD, SOFT, **Moved** (Bauteile), **Open (coarse)** und
@@ -39,7 +48,7 @@ bei gerouteten Kandidaten **Routed** (Fertigstellung), **Vias** und **Open**. Be
 
 Die Rangfolge setzt zuerst weniger HARD-Befunde, dann deren Größe, dann die grobe Zahl offener Verbindungen, dann SOFT.
 Die grobe Zahl ist eine Schätzung. Ein auf einer Kopie gerouteter Kandidat wird unter den gerouteten nach dem Lint dieser
-Kopie neu eingeordnet. Andere Spalten, etwa die Streuung, dienen nur zum Lesen. Ein Kandidat, der nicht fertig wurde, zeigt **failed**. Einer, der sein Zeitlimit erreichte (capped), zeigt eine Rangnummer, steht aber hinter allen fertigen. Keinen von beiden können Sie wählen (das Fenster sagt „This candidate did not finish, so it cannot be picked“), und keinen können Sie vollständig routen.
+Kopie neu eingeordnet. Andere Spalten, etwa die Streuung, dienen nur zum Lesen. Ein Kandidat, der nicht fertig wurde, zeigt **failed**, hat keine Zahlen (er steht hinter den anderen) und sagt unter seinem Bild, warum er nicht fertig wurde. Einer, der sein Zeitlimit erreichte (capped), zeigt eine Rangnummer, steht aber hinter allen fertigen. Keinen von beiden können Sie wählen (das Fenster sagt „This candidate did not finish, so it cannot be picked“), und keinen können Sie vollständig routen.
 
 ## Zwei vergleichen
 
@@ -57,7 +66,8 @@ Schalter für die Bilder:
 
 **Route fully (R)** routet den gewählten Kandidaten auf einer Kopie, damit sein Bild echte Leiterbahnen zeigt. Routing ist
 nur eine Vorschau: Die Bahnen werden nie auf Ihre Platine angewendet, und die Kopie bleibt nicht neben ihr liegen. Die Kopie wird von der Platine so erstellt, wie sie jetzt in Ihrer Sitzung vorliegt, daher zählen nicht gespeicherte Verschiebungen und Bahnen mit. Geroutet wird mit den Netzklassen und Via-Regeln der
-KiCad-Projektdatei neben Ihrer Platine (`.kicad_pro`), wie bei `copperlint route`.
+KiCad-Projektdatei neben Ihrer Platine (`.kicad_pro`), wie bei `copperlint route`. Konnte ein Satz einen Kandidaten
+nicht auf einer Kopie routen, sagt sein Bild warum (zum Beispiel: KiCad war beschäftigt).
 
 Hat der Router eine Verbindung geschlossen, obwohl eine HARD-Regel verletzt wird, sagt das eine Warnung unter dem Bild
 und nennt die ersten fünf. Das Routing-Dokument eines Kandidaten listet unter `needs_sim` außerdem die gekoppelten Strecken, die `MS-DIG-AWAY`, `MS-CLK-ADC` und `NOISE-3W` durchlassen, aber nicht beurteilen (dieselben Einträge wie in der Ergebnisdatei von route; die ersten 50, der Rest wird in `needs_sim_more` gezählt). Prüfen Sie sie in einer Schaltungssimulation. Das Fenster zeigt die Anzahl unter dem Bild, mit den ersten Einträgen.

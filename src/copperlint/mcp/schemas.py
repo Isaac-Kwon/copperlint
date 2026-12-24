@@ -296,7 +296,7 @@ _JOB_OUT = _out(
             },
         },
         "result": {"type": "object"},
-        "error": obj({"code": _S, "message": _S}, ["code", "message"]),
+        "error": obj({"code": _S, "message": _S, "details": {"type": "object"}}, ["code", "message"]),
     },
     ["job", "kind", "status"],
 )

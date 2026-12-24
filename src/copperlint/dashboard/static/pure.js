@@ -2918,7 +2918,7 @@ export function mapCellFacts(v, c) {
 
 // ---- placement variants panel: rows, keys, pictures from the daemon's variants documents ---------------
 // The daemon's table row: {id, rank, label, strategy, status, hard, hard_mag, soft, moved, coarse_open, basis,
-// route?: {completion, vias, open}}. A route document: {coarse, rudy: {tile_mm, grid: [nx, ny], origin_mm, util_permille},
+// route?: {completion, vias, open}, error?}; a failed row has null numbers and its reason in `error`. A route document: {coarse, rudy: {tile_mm, grid: [nx, ny], origin_mm, util_permille},
 // full: null | {completion, vias, layers, tracks: [[layer_i, x0, y0, x1, y1, w]], open: [[net, x0, y0, x1, y1]]}}.
 
 /** The valid rows of a variants answer (an array, possibly empty). */
@@ -2929,9 +2929,15 @@ export function varRows(doc) {
 
 export const VAR_COLUMNS = Object.freeze(["rank", "label", "strategy", "hard", "soft", "moved", "coarse_open", "completion", "vias", "open"]);
 
-/** One cell value of a row for sorting and showing; null when the row has no such number (a route not made). */
+const VAR_NUMBERS = Object.freeze(["hard", "hard_mag", "soft", "moved", "coarse_open"]);
+
+/**
+ * One cell value of a row for sorting and showing; null when the row has no such number (a route not made, or a
+ * candidate that did not finish: it has no score, so it is never shown as clean nor sorted first).
+ */
 export function varCell(row, col) {
   if (col === "completion" || col === "vias" || col === "open") return row.route && Number.isFinite(row.route[col]) ? row.route[col] : null;
+  if (row.status === "failed" && VAR_NUMBERS.includes(col)) return null;
   const v = row[col];
   return v === undefined ? null : v;
 }
@@ -3067,7 +3073,28 @@ export function varRouteLine(row, route) {
     return { kind: "full", completion: f.completion, vias: Array.isArray(f.vias) ? f.vias.length : f.vias, open: Array.isArray(f.open) ? f.open.length : f.open, stale: !!route.stale, forced, forcedItems: items, forcedMore: more };
   }
   if (row?.route) return { kind: "full", completion: row.route.completion, vias: row.route.vias, open: row.route.open, stale: false, forced: Number(row.route.force_closed) || 0, forcedItems: [], forcedMore: 0 };
-  return { kind: "coarse", open: route?.coarse?.open ?? row?.coarse_open ?? null, stale: !!route?.stale, forced: 0, forcedItems: [], forcedMore: 0 };
+  // `note`: why the set made no full route of this candidate (the route document's full_note), or ""
+  const note = typeof route?.full_note === "string" ? route.full_note : "";
+  return { kind: "coarse", open: route?.coarse?.open ?? row?.coarse_open ?? null, stale: !!route?.stale, forced: 0, forcedItems: [], forcedMore: 0, note };
+}
+
+/**
+ * The last variants job of the scope when it failed, from `body.failed_job`: {what: "run" | "route", code, message,
+ * reason, parts}; null when there is none. `reason` and `parts` come from the refusal's details.
+ */
+export function varFailedJob(doc) {
+  const f = doc?.body?.failed_job;
+  if (!f || typeof f !== "object") return null;
+  const d = f.details && typeof f.details === "object" ? f.details : {};
+  const parts = Array.isArray(d.parts) ? d.parts.map(String) : d.parts && typeof d.parts === "object" ? Object.values(d.parts).flat().map(String) : [];
+  const kept = Array.isArray(d.kept) ? d.kept.filter((k) => k && typeof k.cluster === "string").map((k) => k.cluster) : [];
+  return {
+    what: f.what === "route" ? "route" : "run",
+    code: String(f.code || "failed"),
+    message: String(f.message || ""),
+    reason: typeof d.reason === "string" ? d.reason : "",
+    parts: parts.concat(kept).slice(0, 12),
+  };
 }
 
 /** The board as it is, from the table answer's `body.reference`, as a row-shaped object; null when the set has none. */

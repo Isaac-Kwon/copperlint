@@ -164,7 +164,7 @@ def validate(doc: Any) -> str:
             d,
             "$",
             ("schema", "kind", "set", "scope", "base", "request", "variants", "dropped", "picked"),
-            ("reference", "kept"),
+            ("reference", "kept", "note"),
         )
         _scope(d["scope"], "$.scope")
         _request(d["request"], "$.request")
@@ -197,6 +197,8 @@ def validate(doc: Any) -> str:
                     f"$.kept[{i}]",
                     "strings",
                 )
+        if "note" in d:  # why the set has fewer runs (a group inside another group: one)
+            _need(isinstance(d["note"], str) and 0 < len(d["note"]) <= 300, "$.note", "1 to 300 characters")
         if d["picked"] is not None:
             p = _mapping(d["picked"], "$.picked")
             _keys(p, "$.picked", ("id", "by", "at", "txn", "state_hash_after"), ("login",))
@@ -220,7 +222,7 @@ def validate(doc: Any) -> str:
                 "score",
                 "metrics",
             ),
-            ("error", "bodies", "statuses", "local"),
+            ("error", "bodies", "statuses", "local", "on_copper"),
         )
         _id(d["id"], "va-", "$.id")
         s = _mapping(d["strategy"], "$.strategy")
@@ -240,6 +242,14 @@ def validate(doc: Any) -> str:
             )
             keys.append(str(md["id"]))
         _need(len(set(keys)) == len(keys), "$.moves", "a key moves once")
+        if "error" in d:
+            err = _mapping(d["error"], "$.error")
+            _keys(err, "$.error", ("code", "message"))
+            _need(all(isinstance(err[k], str) for k in ("code", "message")), "$.error", "strings")
+        if "on_copper" in d:  # progress.on_copper entries a pick writes (null: the entry goes)
+            oc = _mapping(d["on_copper"], "$.on_copper")
+            for k, e in oc.items():
+                _need(e is None or isinstance(e, Mapping), f"$.on_copper.{k}", "an object or null")
         _score(d["score"], "$.score")
         _metrics(d["metrics"], "$.metrics")
     else:

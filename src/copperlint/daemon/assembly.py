@@ -875,7 +875,11 @@ class AssemblyService:
                 status, result = body(job)
             reg.update(job, status, result=result)
         except (AssemblyError, ServiceError) as exc:
-            reg.update(job, "failed", error={"code": exc.code, "message": exc.message})
+            error: JsonDict = {"code": exc.code, "message": exc.message}
+            details = getattr(exc, "details", None)
+            if isinstance(details, dict) and details:  # what a refusal names (kept groups, parts, a reason)
+                error["details"] = details
+            reg.update(job, "failed", error=error)
         except Exception as exc:  # noqa: BLE001 - the job must end
             reg.update(job, "failed", error={"code": "internal", "message": str(exc)})
         finally:
