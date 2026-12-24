@@ -453,6 +453,73 @@ def test_a_pick_writes_the_copper_its_steps_put_parts_onto() -> None:
     assert dv.on_copper_delta(before, after, moved) == {"a": None, "b": after["progress"]["on_copper"]["b"]}
 
 
+class FakeStore:
+    def __init__(self, doc: dict[str, Any]) -> None:
+        self.doc, self.writes = doc, 0
+
+    def read(self) -> dict[str, Any]:
+        return self.doc
+
+    def write(self, doc: dict[str, Any]) -> None:
+        self.doc, self.writes = doc, self.writes + 1
+
+
+def test_a_pick_updates_the_plans_copper_records(svc: dv.VariantService) -> None:
+    """The copper records a variant carries go into the plan after the commit: ``None`` drops an entry, a
+    record replaces one, and entries of parts the variant did not move stay."""
+    new = {"pose": [5, 0, 0, 0], "copper": [[1, 2]]}
+    folder = svc._folder(SET)  # pyright: ignore[reportPrivateUsage]
+    dv._write(folder / f"{OK}.json", {**_variant(OK), "on_copper": {"a": None, "b": new}})  # pyright: ignore[reportPrivateUsage]
+    keep = {"pose": [9, 0, 0, 0], "copper": []}
+    old = {"pose": [0, 0, 0, 0], "copper": []}
+    store = FakeStore({"plan_hash": None, "clusters": [], "progress": {"on_copper": {"a": old, "z": keep}}})
+    svc.asm._store_for = lambda: store  # type: ignore[attr-defined]
+    out = svc.pick(args(), "human:ui")
+    assert out["applied"] and out["plan_recorded"] and store.writes == 1
+    assert store.doc["progress"]["on_copper"] == {"b": new, "z": keep}
+
+
+def test_a_nested_scope_set_has_one_run_and_says_why(
+    svc: dv.VariantService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A group inside another group is placed again where it stands: the service plans one run and the set's
+    index carries the note that says so."""
+    from copperlint.solver.variants import plan as vplan
+
+    start = SimpleNamespace(nested=True, kept=())
+    monkeypatch.setattr(dv, "prepare_scope", lambda snap, doc, scope: start)
+    planned: list[Any] = []
+
+    def runs(start_: Any, rs: Any, base: Any, n: int, *a: Any) -> tuple[list[dv.RunResult], int]:
+        planned.extend(rs)
+        moves = {"a": (1_000_000, 2_000_000, 90_000)}
+        return [dv.RunResult(rs[0], OK, "ready", moves=moves, final=object())], 1  # type: ignore[arg-type]
+
+    cp = SimpleNamespace(
+        rudy={"tile_mm": 1.0, "grid": [1, 1], "origin_mm": [0.0, 0.0], "peak_utilisation": 0.1,
+              "util_permille": [1]},
+        open=0, connections=4, expansions=1, pitch_nm=1_000_000, budget=10,
+    )  # fmt: skip
+    summary = {"hard": 0, "hard_magnitude": 0.0, "soft_cost": 0.0, "by_rule": {}}
+    monkeypatch.setattr(dv, "compute_runs", runs)
+    monkeypatch.setattr(dv, "lint", lambda *a, **k: {"body": {"summary": summary}})
+    monkeypatch.setattr(dv, "coarse_preview", lambda *a, **k: cp)
+    monkeypatch.setattr(dv, "spread_ratio", lambda *a, **k: 0.1)
+    monkeypatch.setattr(dv, "hpwl_mm", lambda *a, **k: 3.0)
+
+    def snapshot() -> Any:
+        snap = FakeSession.assembly_snapshot(svc.s)  # type: ignore[arg-type]
+        snap.routing, snap.facts = None, None
+        return snap
+
+    monkeypatch.setattr(svc.s, "assembly_snapshot", snapshot)
+    job: Any = SimpleNamespace(cancel=threading.Event())
+    status, out = svc._run_body(job, "one", vplan.Request(n=2, route_top_k=0))  # pyright: ignore[reportPrivateUsage]
+    assert status == "done" and len(planned) == 1 and out["note"] == dv.NESTED_NOTE
+    idx = svc._index("one")  # pyright: ignore[reportPrivateUsage]
+    assert idx is not None and idx["note"] == dv.NESTED_NOTE and len(idx["variants"]) == 1
+
+
 def test_the_service_refuses_a_run_without_a_plan_before_a_job(svc: dv.VariantService) -> None:
     launched: list[Any] = []
     svc.s.assembly_plan_path = lambda: "plan.yaml"  # type: ignore[attr-defined]
