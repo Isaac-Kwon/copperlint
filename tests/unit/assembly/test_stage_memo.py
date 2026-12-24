@@ -238,6 +238,7 @@ def test_a_pick_inside_a_root_keeps_the_roots_body_so_no_part_is_held(tmp_path: 
     assert ctx is not None and not ctx.doc["progress"].get("held")
 
     start = dv.prepare_scope(be.snapshot(), be.read_plan(), "one")
+    assert start.nested and not dv.prepare_scope(be.snapshot(), be.read_plan(), "blk").nested  # one run
     run = Run(0, "floor_order", (("round", 0),), 7)
     res = dv.run_one(start, run, {"state_hash": "x"}, None, lambda: False)
     assert res.status == "ready", res.error

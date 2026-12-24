@@ -41,7 +41,7 @@ from copperlint.pipeline import (
     load_intent,
 )
 from copperlint.placing import check_output_path
-from copperlint.routing import forced_count, route_file, sim_rows_nm
+from copperlint.routing import route_file, sim_rows_nm
 from copperlint.rules.engine import lint
 from copperlint.rules.report import score_key
 from copperlint.solver.place.config import PlaceConfig
@@ -289,7 +289,7 @@ def full_preview(
     if len(sims) > MAX_SIM:
         doc["needs_sim_more"] = len(sims) - MAX_SIM
     metrics: dict[str, Any] = {
-        "force_closed": forced_count(forced),
+        "force_closed": len(forced),  # entries, as route@0 counts.force_closed
         "completion": completion,
         "vias": len(vias),
         "open": int(c["unrouted"]),

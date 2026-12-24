@@ -1,4 +1,4 @@
-"""AS-13: after legalise and polish every tethered row is within its radius or no farther than at the start;
+"""After legalise and polish every tethered row is within its radius or no farther than at the start;
 radius 0 keeps pose and rotation."""
 
 from __future__ import annotations

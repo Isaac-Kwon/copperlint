@@ -3,9 +3,11 @@
 ``VariantService`` belongs to one ``AssemblyService`` (one per board session). A run takes the board and the
 plan as they are, replays the assembly steps of the scope on an in-memory copy once per strategy and seed
 (``MemBackend``: nothing reaches KiCad, the plan file or the board file), ranks the results from row
-quantities (``solver.variants.rank``) and writes ``copperlint/variants@0`` documents under the session's
-scratch folder (``<tmp_dir>/variants/<set>/``, never beside the board). The coarse routing preview is made
-for every variant, the full one for the top K (``variants_route``).
+quantities (``solver.variants.rank``) and writes ``copperlint/variants@0`` documents beside the intent
+(``<intent dir>/variants/<set>/``, next to ``assembly.yaml``), so a set and its pick record outlive a daemon
+restart; a new set of a scope replaces the scope's older sets. The coarse routing preview is made for every
+variant, the full one for the top K (``variants_route``); the routed scratch copies stay in the session's
+scratch folder, never beside the board or the intent.
 
 Who may do what: an agent may run and read; only a person picks (``variants_pick``, ``human:`` actors, the
 window's login). A pick is checked in this order: the set is not stale, the variant exists and is ready,
@@ -46,6 +48,7 @@ from copperlint.assembling import (
     _copper_note,  # pyright: ignore[reportPrivateUsage]
     _copper_refs,  # pyright: ignore[reportPrivateUsage]
     _copper_stop,  # pyright: ignore[reportPrivateUsage]
+    _run_copper,  # pyright: ignore[reportPrivateUsage]
     lift_redone,
 )
 from copperlint.core.model import Placement, fab_hash, intent_hash
@@ -102,6 +105,12 @@ _COPY_NOTES: Final = {
 SET_ID: Final = re.compile(r"vs-[0-9a-f]{10}")
 VARIANT_ID: Final = re.compile(r"va-[0-9a-f]{10}")
 LOCKED_CODES: Final = ("locked", "held", "hand_group")
+NESTED_NOTE: Final = (
+    "a group inside another group is placed again where it stands and no strategy changes that, "
+    "so the set has one candidate"
+)
+SET_FILES: Final = re.compile(r"(?:index|va-[0-9a-f]{10}(?:\.route)?)\.json(?:\.tmp)?")
+"""The files a set folder holds (all written here); pruning an old set removes only these."""
 
 
 # ---------------------------------------------------------------------------------------------- memory board
@@ -172,7 +181,8 @@ def _h(seed: int, text: str) -> int:
 def hooks_for(kind: str, seed: int, roots: Sequence[str] = ()) -> StrategyHooks | None:
     """The assembler hooks of a strategy: only the order or set of what a run tries, never a pose.
     ``roots``: the clusters the run places again (the ``seed`` strategy drops the best clean site of one of
-    them, picked by the seed)."""
+    them, picked by the seed). ``None`` for a strategy with no hook (``seed`` with no roots changes only the
+    plan's seed; ``vplan.NOT_BUILT`` strategies are refused before any run)."""
     if kind == "floor_order":
 
         def order(plan: Any, snap: Snapshot, cur: dict[str, tuple[int, int]]) -> dict[str, tuple[int, int]]:
@@ -233,6 +243,8 @@ class Start:
     """Cluster scope: the clusters of the subtree."""
     inside: frozenset[int] | None = None
     """Cluster scope: the rows of the subtree's members."""
+    nested: bool = False
+    """Cluster scope: the cluster has a parent, so it is placed again where it stands (one run)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,6 +258,10 @@ class RunResult:
     final: Placement | None = None
     bodies: dict[str, Any] = field(default_factory=lambda: {})
     statuses: dict[str, str] = field(default_factory=lambda: {})
+    on_copper: dict[str, Any] = field(default_factory=lambda: {})
+    """``progress.on_copper`` entries of moved parts the run changed (``None``: the entry goes): a pick writes
+    them, so a part a step of the run put onto its own net's copper is not held by that copper afterwards."""
+    error_code: str = "failed"
 
     def moves_hash(self) -> str | None:
         """The run's ``moves_hash``; ``None`` for a failed run."""
@@ -279,9 +295,13 @@ def prepare_scope(base: Snapshot, doc: Mapping[str, Any] | None, scope: str) -> 
     ``no_plan`` (no assembly plan), ``copper_held`` (tracks hold every part a run could move, or every
     placed group of the scope), ``nothing_placed`` (nothing in the scope was placed by Assemble), or the
     plan's own refusal of placing the cluster again. A board scope places every free top cluster again
-    together; a top cluster whose parts include one its tracks hold is left out (``kept``)."""
+    together; a top cluster whose parts include one its tracks hold is left out (``kept``). Copper a committed
+    step put a part onto (the plan's ``progress.on_copper``) holds nothing here, as in an Assemble run."""
     if doc is None:
         raise Refusal("no_plan", "there is no assembly plan: propose and approve an assembly plan first")
+    run_copper = _run_copper(doc)
+    if run_copper:
+        base = dataclasses.replace(base, run_copper=run_copper)
     if _copper_stop(base):
         raise Refusal("copper_held", _copper_note(base), {"parts": _copper_refs(base)[:20]})
     held = base.copper_held
@@ -312,7 +332,8 @@ def prepare_scope(base: Snapshot, doc: Mapping[str, Any] | None, scope: str) -> 
         # its rows are frozen, so no step can place or move them
         outside = frozenset(set(range(len(base.static.footprints))) - inside)
         snap = dataclasses.replace(base, frozen=base.frozen | outside)
-        return Start(base, snap, work, scope, (scope,), (), frozenset(sub), frozenset(inside))
+        nested = by[scope].get("parent") is not None
+        return Start(base, snap, work, scope, (scope,), (), frozenset(sub), frozenset(inside), nested)
     placed = [op["cluster"] for op in replace_ops(work, scope)]
     if not placed:
         raise Refusal(
@@ -367,11 +388,11 @@ def run_one(
         base_ref, scope_doc(scope), {"kind": run.kind, "params": dict(run.params)}, run.seed
     )
 
-    def fail(msg: str) -> RunResult:
-        return RunResult(run, vid, "failed", error=msg[:300])
+    def fail(msg: str, code: str) -> RunResult:
+        return RunResult(run, vid, "failed", error=msg[:300], error_code=code)
 
-    if run.kind == "layout_from":
-        return fail("layout_from needs a source cluster; it is not part of this run")
+    if run.kind in vplan.NOT_BUILT:  # refused with the request; a direct call says the same
+        return fail(f"the {run.kind} strategy is not built yet", "not_built")
     work: dict[str, Any] = copy.deepcopy(start.doc)
     if run.kind == "seed":
         work.setdefault("progress", {})["seed"] = run.seed
@@ -396,9 +417,9 @@ def run_one(
                     ran["stopped"] = "done"
                     break
     except AssemblyError as exc:
-        return fail(f"{exc.code}: {exc.message}")
+        return fail(exc.message, exc.code)
     if ran["stopped"] != "done":
-        return fail(f"the run stopped: {ran['stopped']}")
+        return fail(f"the run stopped: {ran['stopped']}", "stopped")
     capped = bool(ran.get("time_capped"))
     base = start.base
     moves = diff_moves(base, mem.snap.placement)
@@ -423,6 +444,7 @@ def run_one(
         mem.snap.placement,
         bodies,
         statuses,
+        on_copper_delta(start.doc, mem.doc, moves),
     )
 
 
@@ -632,6 +654,16 @@ def plan_delta(before: Mapping[str, Any], after: Mapping[str, Any]) -> tuple[Jso
     return bodies, dict(sorted(statuses.items()))
 
 
+def on_copper_delta(
+    before: Mapping[str, Any], after: Mapping[str, Any], moved: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The ``progress.on_copper`` entries of the ``moved`` parts that differ after a run (``None``: the run
+    took the entry away, the part no longer stands on copper a step put it onto)."""
+    ob = (before.get("progress") or {}).get("on_copper") or {}
+    nb = (after.get("progress") or {}).get("on_copper") or {}
+    return {k: copy.deepcopy(nb.get(k)) for k in sorted(moved) if nb.get(k) != ob.get(k)}
+
+
 # ---------------------------------------------------------------------------------------------- numbers
 
 
@@ -718,16 +750,25 @@ class VariantService:
         self.asm = asm
         self.s = session
         self._latest: dict[str, str] = {}
-        """Scope -> the newest set id this session made (the set a read without ``set`` shows)."""
+        """Scope -> the newest set id (the set a read without ``set`` shows); filled from the sets beside the
+        intent when this session has made none of the scope yet."""
         self._guard = threading.Lock()
 
     # -- storage
 
     def _root(self) -> Path:
+        """``variants/`` beside the intent (the folder of ``assembly.yaml``), where the sets are kept."""
+        plan = self.s.assembly_plan_path()
+        if plan is None:
+            raise ServiceError("unavailable", "the session has no project folder for variants")
+        return Path(plan).parent / "variants"
+
+    def _scratch(self) -> Path:
+        """The session's scratch folder: a full route's routed copies go there, never beside the intent."""
         tmp = self.s._tmp_dir  # pyright: ignore[reportPrivateUsage]
         if tmp is None:
             raise ServiceError("unavailable", "the session has no scratch folder for variants")
-        return Path(tmp) / "variants"
+        return Path(tmp)
 
     def _folder(self, set_id: str) -> Path:
         """The set's folder; the id is checked and the path must stay inside the session's variants folder."""
@@ -740,10 +781,59 @@ class VariantService:
         return folder
 
     def _index(self, scope: str, set_id: str | None = None) -> JsonDict | None:
-        sid = set_id or self._latest.get(scope)
-        if sid is None:
-            return None
-        return _read(self._folder(sid) / "index.json")
+        if set_id:
+            return _read(self._folder(set_id) / "index.json")
+        with self._guard:
+            sid = self._latest.get(scope)
+        idx = None if sid is None else _read(self._folder(sid) / "index.json")
+        if idx is None:  # none made here yet, or another session of the board replaced it: the newest kept
+            sid = self._kept_set(scope)
+            idx = None if sid is None else _read(self._folder(sid) / "index.json")
+            with self._guard:
+                if idx is None:
+                    self._latest.pop(scope, None)
+                else:
+                    self._latest[scope] = str(sid)
+        return idx
+
+    def _sets_of(self, scope: str) -> list[tuple[int, str]]:
+        """``(mtime_ns, set id)`` of the readable sets of ``scope`` beside the intent."""
+        try:
+            root = self._root()
+            folders = [f for f in root.iterdir() if f.is_dir() and SET_ID.fullmatch(f.name)]
+        except (OSError, ServiceError):
+            return []
+        want = scope_doc(scope)
+        out: list[tuple[int, str]] = []
+        for f in folders:
+            idx = _read(f / "index.json")
+            if idx is not None and idx.get("scope") == want and idx.get("set") == f.name:
+                try:
+                    out.append(((f / "index.json").stat().st_mtime_ns, f.name))
+                except OSError:
+                    continue
+        return sorted(out)
+
+    def _kept_set(self, scope: str) -> str | None:
+        """The newest set of ``scope`` kept beside the intent (after a daemon restart), or ``None``."""
+        sets = self._sets_of(scope)
+        return sets[-1][1] if sets else None
+
+    def _prune(self, scope: str, keep: str) -> None:
+        """A new set of a scope replaces the older ones: their files go (only the files a set holds; a folder
+        with anything else in it stays)."""
+        for _mt, sid in self._sets_of(scope):
+            if sid == keep:
+                continue
+            folder = self._folder(sid)
+            try:
+                for f in folder.iterdir():
+                    if f.is_file() and SET_FILES.fullmatch(f.name):
+                        f.unlink()
+                if not any(folder.iterdir()):
+                    folder.rmdir()
+            except OSError as exc:
+                LOG.warning("variants: an older set could not be removed: %s", type(exc).__name__)
 
     def _variant(self, set_id: str, vid: str) -> JsonDict | None:
         if not VARIANT_ID.fullmatch(vid):
@@ -782,6 +872,7 @@ class VariantService:
         if self.s.assembly_plan_path() is None:
             raise ServiceError("unavailable", "the session has no project folder for variants")
         self._root()
+        self._scratch()
         try:  # one clear refusal now, before a job starts (no plan, copper, nothing placed)
             prepare_scope(self.s.assembly_snapshot(), self.asm.plan_doc(), scope)
         except Refusal as exc:
@@ -790,7 +881,7 @@ class VariantService:
         def body(job: Any) -> tuple[str, JsonDict]:
             return self._run_body(job, scope, req)
 
-        job = self.asm._launch(actor, 0.0, body, variants=True)  # pyright: ignore[reportPrivateUsage]
+        job = self.asm._launch(actor, 0.0, body, variants="run", scope=scope)  # pyright: ignore[reportPrivateUsage]
         return {"kind": "variants_run", "scope": scope, "job": job.id, "applied": False}
 
     def _run_body(self, job: Job, scope: str, req: vplan.Request) -> tuple[str, JsonDict]:
@@ -802,7 +893,7 @@ class VariantService:
             start = prepare_scope(snap, doc, scope)
         except Refusal as exc:
             raise exc.service_error() from exc
-        runs = vplan.plan_runs(scope, True, req)
+        runs = vplan.plan_runs(scope, True, req, nested=start.nested)
         workers = worker_count(len(runs))
         notes: list[str] = []
         results, _computed = compute_runs(start, runs, base, req.n, workers, cancelled, notes)
@@ -816,9 +907,13 @@ class VariantService:
             "mode": req.mode,
         }
         sid = vids.set_id(base, scope_doc(scope), request)
-        out = self.build_set(snap, base, scope, sid, request, req, results, cancelled, left=start.kept)
+        note = NESTED_NOTE if start.nested else None
+        out = self.build_set(
+            snap, base, scope, sid, request, req, results, cancelled, left=start.kept, note=note
+        )
         with self._guard:
             self._latest[scope] = sid
+        self._prune(scope, sid)
         emit = getattr(self.s, "_emit", None)
         if emit is not None:
             emit("variants", set=sid, scope=scope)
@@ -829,6 +924,7 @@ class VariantService:
             "dropped": len(out["dropped"]),
             "workers": 1 if notes else workers,
             "fallback": notes[0] if notes else None,
+            **({"note": note} if note else {}),
         }
 
     def build_set(
@@ -843,10 +939,11 @@ class VariantService:
         cancelled: Callable[[], bool],
         *,
         left: Sequence[tuple[str, str]] = (),
+        note: str | None = None,
     ) -> JsonDict:
         """Score, dedup, rank and write a set. Pure of the board except for the files it writes. The index
-        carries the board as it is as a ``reference`` row (no moves, never picked, not one of the N) and the
-        clusters the runs left where they are (``kept``)."""
+        carries the board as it is as a ``reference`` row (no moves, never picked, not one of the N), the
+        clusters the runs left where they are (``kept``) and ``note``, why the set has fewer runs."""
         folder = self._folder(sid)
         ready = [r for r in results if r.status != "failed"]
         failed = [r for r in results if r.status == "failed"]
@@ -912,7 +1009,7 @@ class VariantService:
                 continue
             try:
                 full = full_preview(
-                    board_file, by_vid[vid].moves, self._root().parent, vid,
+                    board_file, by_vid[vid].moves, self._scratch(), vid,
                     fab=self._fab_spec(snap), intent=snap.intent, seed=by_vid[vid].run.seed,
                     source_text=source,
                 )  # fmt: skip
@@ -942,8 +1039,10 @@ class VariantService:
                 "score": i["score"], "metrics": i["metrics"],
                 "bodies": r.bodies, "statuses": r.statuses,
             }  # fmt: skip
+            if r.on_copper and c.status != "failed":
+                vdoc["on_copper"] = r.on_copper
             if r.error:
-                vdoc["error"] = r.error
+                vdoc["error"] = {"code": r.error_code, "message": r.error}
             _write(folder / f"{c.id}.json", vdoc)
             if c.id in coarse:
                 f = fulls.get(c.id)
@@ -959,6 +1058,8 @@ class VariantService:
         }  # fmt: skip
         if left:
             index["kept"] = [{"cluster": c, "reason": r} for c, r in left]
+        if note:
+            index["note"] = note
         _write(folder / "index.json", index)
         return index
 
@@ -995,6 +1096,9 @@ class VariantService:
         running = job is not None and bool(job.meta.get("variants")) and job.status in ("queued", "running")
         if running and job is not None:
             out.update(status="running", job=job.id)
+        failed = _failed_job(job, scope)
+        if failed is not None:  # the last variants job of this scope ended without a result: say why
+            out["body"]["failed_job"] = failed
         idx = self._index(scope)
         if idx is None:
             return out
@@ -1016,15 +1120,27 @@ class VariantService:
             }  # fmt: skip
         if idx.get("kept"):
             body["kept"] = idx["kept"]
+        if idx.get("note"):
+            body["note"] = idx["note"]
+        if failed is not None:
+            body["failed_job"] = failed
         out["body"] = body
         if not running:
             out["status"] = "ready"
         if variant is not None:
             return self._show(idx, variant, out, cur)
-        rows = [_table_row(r) for r in idx["variants"]]
+        rows = [_table_row(r, self._error_of(idx["set"], r)) for r in idx["variants"]]
         out["rows"] = rows[:ROWS_PER_PAGE]
         out["page"] = {"total": len(rows), "returned": len(out["rows"]), "next_cursor": None}
         return out
+
+    def _error_of(self, set_id: str, row: Mapping[str, Any]) -> str | None:
+        """Why a failed row did not finish (its variant file's ``error``); ``None`` for any other row."""
+        if row["status"] != "failed":
+            return None
+        v = self._variant(set_id, str(row["id"]))
+        err = None if v is None else v.get("error")
+        return str(err["message"]) if isinstance(err, Mapping) else None
 
     def _route_of(self, set_id: str, vid: str) -> JsonDict | None:
         if not VARIANT_ID.fullmatch(vid):
@@ -1045,13 +1161,14 @@ class VariantService:
             **out["body"],
             "variant": row["id"],
             "label": row["label"],
-            "row": _table_row(row),
+            "row": _table_row(row, self._error_of(idx["set"], row)),
         }
         if v is not None:
             body["strategy"] = v["strategy"]["kind"]
             body["deterministic"] = v["deterministic"]
             if "error" in v:
-                body["error"] = v["error"]
+                body["error"] = v["error"]["message"]
+                body["error_code"] = v["error"]["code"]
         if route is not None and offset == 0:
             body["route"] = _route_view(route, vm.route_stale(route["base"], cur))
         moves = (
@@ -1178,7 +1295,7 @@ class VariantService:
         def body(job: Any) -> tuple[str, JsonDict]:
             try:
                 full = full_preview(
-                    board, moves, self._root().parent, vid, fab=self._fab_spec(snap), intent=snap.intent,
+                    board, moves, self._scratch(), vid, fab=self._fab_spec(snap), intent=snap.intent,
                     seed=int(v["seed"]), source_text=source,
                 )  # fmt: skip
             except (PreviewError, PipelineError, OSError, ValueError) as exc:
@@ -1195,7 +1312,7 @@ class VariantService:
             self._record_route(idx["set"], vid, full.metrics)
             return "done", {"id": vid, "completion": full.metrics["completion"], "open": full.metrics["open"]}
 
-        job = self.asm._launch(actor, 0.0, body, variants=True)  # pyright: ignore[reportPrivateUsage]
+        job = self.asm._launch(actor, 0.0, body, variants="route", scope=scope)  # pyright: ignore[reportPrivateUsage]
         return {"kind": "variants_route", "id": vid, "job": job.id, "applied": False}
 
     def _record_route(self, set_id: str, vid: str, metrics: Mapping[str, Any]) -> None:
@@ -1248,8 +1365,9 @@ class VariantService:
         if row is None or v is None:
             raise ServiceError("unknown_variant", f"no variant {vid!r} in this set", http_status=404)
         if v["status"] != "ready":
+            err = v.get("error") or {}
             raise ServiceError(
-                "variant_failed", str(v.get("error") or "this variant did not finish"), http_status=409
+                "variant_failed", str(err.get("message") or "this variant did not finish"), http_status=409
             )
         poses = self._free_poses(snap, v["moves"])
         return idx, row, v, poses, cur["state_hash"], snap
@@ -1351,17 +1469,29 @@ class VariantService:
         }  # fmt: skip
 
     def _record_plan(self, idx: Mapping[str, Any], v: Mapping[str, Any]) -> bool:
-        """After the commit: the variant's cluster bodies and statuses go into the plan file, when the plan is
-        still the one the set was made on. Only with the assembly lock held."""
+        """After the commit: the variant's cluster bodies, statuses and the copper its steps put parts onto
+        (``progress.on_copper``) go into the plan file, when the plan is still the one the set was made on.
+        Only with the assembly lock held."""
         bodies, statuses = v.get("bodies") or {}, v.get("statuses") or {}
-        if not bodies and not statuses:
+        on_copper: Mapping[str, Any] = v.get("on_copper") or {}
+        if not bodies and not statuses and not on_copper:
             return True
         store = self.asm._store_for()  # pyright: ignore[reportPrivateUsage]
         doc = store.read()
         if doc is None or str(doc.get("plan_hash") or "") != str(idx["base"].get("plan_hash") or ""):
             return False
         prog = doc.setdefault("progress", {})
-        prog.setdefault("bodies", {}).update(copy.deepcopy(bodies))
+        if bodies:
+            prog.setdefault("bodies", {}).update(copy.deepcopy(bodies))
+        if on_copper:
+            rec: dict[str, Any] = prog.setdefault("on_copper", {})
+            for key, entry in sorted(on_copper.items()):
+                if entry is None:
+                    rec.pop(key, None)
+                else:
+                    rec[key] = copy.deepcopy(entry)
+            if not rec:
+                del prog["on_copper"]
         for c in doc["clusters"]:
             if c["id"] in statuses:
                 c["status"] = statuses[c["id"]]
@@ -1404,6 +1534,25 @@ def _reason(exc: Exception) -> str:
     return _PATH_RE.sub("<path>", str(exc))[:300]
 
 
+def _failed_job(job: Any, scope: str) -> JsonDict | None:
+    """The last variants job of ``scope`` when it failed: what it was (``run``, ``route``) and its error, with
+    the details the refusal gave (``kept``, ``parts``, ``reason``)."""
+    if job is None or job.status != "failed" or not job.meta.get("variants"):
+        return None
+    if job.meta.get("scope", vplan.BOARD) != scope:
+        return None
+    err = dict(job.error or {})
+    out: JsonDict = {
+        "job": job.id,
+        "what": str(job.meta["variants"]) if isinstance(job.meta["variants"], str) else "run",
+        "code": str(err.get("code") or "failed"),
+        "message": str(err.get("message") or ""),
+    }
+    if isinstance(err.get("details"), Mapping):
+        out["details"] = err["details"]
+    return out
+
+
 def _failed_info(r: RunResult) -> JsonDict:
     zero: JsonDict = {"hard": 0, "hard_mag": 0.0, "soft": 0.0, "by_rule": {}}
     return {
@@ -1416,15 +1565,21 @@ def _failed_info(r: RunResult) -> JsonDict:
     }  # fmt: skip
 
 
-def _table_row(row: Mapping[str, Any]) -> JsonDict:
+def _table_row(row: Mapping[str, Any], error: str | None = None) -> JsonDict:
     """A rank-table row for a reader: rank quantities, no detail (a full route made after the set is in the
-    row's ``metrics.route``, written by the route job)."""
+    row's ``metrics.route``, written by the route job). A failed row has no numbers (``None``, so it is
+    neither read as clean nor sorted first) and carries ``error``, why it did not finish."""
     sc, m = row["score"], row["metrics"]
     out: JsonDict = {
         "id": row["id"], "rank": row["rank"], "label": row["label"], "strategy": row["strategy"],
         "status": row["status"], "hard": sc["hard"], "hard_mag": sc["hard_mag"], "soft": sc["soft"],
         "moved": m["moved"], "coarse_open": m["coarse"]["open"], "basis": row["rank_basis"],
     }  # fmt: skip
+    if row["status"] == "failed":
+        out.update(hard=None, hard_mag=None, soft=None, moved=None, coarse_open=None)
+        if error:
+            out["error"] = error
+        return out
     r = m.get("route")
     if r is not None:
         out["route"] = {

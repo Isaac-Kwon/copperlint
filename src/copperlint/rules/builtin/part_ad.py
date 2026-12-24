@@ -8,7 +8,7 @@ the convex hulls of the clusters of its members' courtyards (courtyards of both 
 board; clusters by single linkage with courtyard gap <= ``link_gap_mm``). Boundary parts are members of no
 hull.
 
-Three kinds of finding, each with a cost term of the 08 form:
+Three kinds of finding, each with its own cost term:
 
 * intruder: a part that is not a member and not a boundary part, and whose courtyard penetrates the region,
   when it is a member of a partition of the other kind or (complement mode: an analog partition and no

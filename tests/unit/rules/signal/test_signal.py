@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from mixed_support import BoardSpec, PadSpec, PartSpec, entry, facts_of, finish
 
 from copperlint.rules.base import RuleContext
@@ -149,6 +150,42 @@ def test_a_report_with_every_signal_unknown_validates_against_the_schema() -> No
     schema = json.loads((root / "schemas" / "report.schema.json").read_text(encoding="utf-8"))
     check = Draft202012Validator(schema, format_checker=FormatChecker())
     assert [e.message for e in check.iter_errors(report)] == []
+
+
+@pytest.mark.parametrize("case", ["routed", "unrouted", "route_detour_off"])
+def test_record_notes_are_listed_once_whether_or_not_route_detour_runs(case: str) -> None:
+    from mixed_support import trk
+
+    import copperlint.rules.builtin  # noqa: F401
+    from copperlint.rules.engine import lint
+    from copperlint.rules.registry import REGISTRY, RuleSet, load_catalog
+
+    parts = [
+        PartSpec("R0", [PadSpec("1", (0, 0), "N")], at=(0, 0)),
+        PartSpec("R1", [PadSpec("1", (0, 0), "N")], at=(20, 0)),
+    ]
+    tracks = [] if case == "unrouted" else [trk(0, 0, 20, 0, net="N")]
+    static, pl, routing = BoardSpec(parts=parts, tracks=tracks).build()
+    a = rec_entry("A", ["N", "NOPE"], edge_rise_ps=500, basis={"edge_rise_ps": "heuristic"})
+    b = rec_entry("B", ["N"], edge_rise_ps=2000, basis={"edge_rise_ps": "heuristic"})
+    intent: dict[str, Any] = {"net_signals": [a, b]}
+    if case == "route_detour_off":
+        intent["priorities"] = {"rules": {"ROUTE-DETOUR": "off"}}
+    ruleset = RuleSet.from_registry(REGISTRY, load_catalog(), "0.1.0")
+    body = lint(static, pl, routing, intent, {}, ruleset, generated_at="2026-01-01T00:00:00Z")["body"]
+    status = body["ruleset"]["rules"]["ROUTE-DETOUR"].get("status")
+    assert status == {"routed": "ran", "unrouted": "not_applicable", "route_detour_off": "skipped"}[case]
+    rows = [u for u in body["summary"]["unknowns"] if u["kind"].startswith("SIGNAL:")]
+    assert sorted(u["kind"] for u in rows) == ["SIGNAL:net_in_two_records", "SIGNAL:net_missing"]
+
+
+def test_record_issues_is_empty_without_approved_records() -> None:
+    static, _, _ = board()
+    assert sg.record_issues(static, {}) == ()
+    proposed = rec_entry("P", ["NOPE"], status="proposed")
+    assert sg.record_issues(static, {"net_signals": [proposed]}) == ()
+    (u,) = sg.record_issues(static, {"net_signals": [rec_entry("A", ["NOPE"])]})
+    assert u.kind == "SIGNAL:net_missing" and u.ids == ()
 
 
 def test_unknown_victim_is_intolerant_and_a_datasheet_number_lifts_it() -> None:

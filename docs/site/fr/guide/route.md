@@ -1,5 +1,5 @@
 ---
-translates: b706ed43b4c8
+translates: f0edff5e5cda
 ---
 
 # Router une copie
@@ -229,7 +229,7 @@ Le code de sortie est 2 pour une erreur d'utilisation ou d'entrée, 1 lorsque `-
 DRC, et 0 sinon. **Un code de sortie 0 ne signifie pas que tous les nets sont routés** : vérifiez le résumé ou le fichier
 de résultat.
 
-Le routeur peut fermer une connexion même si cela enfreint une règle HARD, par exemple un chemin plus long que la limite de longueur. Chaque connexion de ce type figure sous `force_closed` dans le fichier de résultat et s'affiche comme `FORCE-CLOSED` dans le résumé ; le rapport de lint de la copie contient le constat.
+Le routeur peut fermer une connexion même si cela enfreint une règle HARD, par exemple un chemin plus long que la limite de longueur. Chaque constat HARD fermé ainsi figure sous `force_closed` dans le fichier de résultat, une entrée par constat et par net routé avec le nombre de ses connexions, et s'affiche comme `FORCE-CLOSED` dans le résumé ; `counts.force_closed` et l'onglet **Variants** comptent ces entrées. Le rapport de lint de la copie contient le constat.
 
 Le fichier de résultat liste aussi, sous `needs_sim`, les tronçons couplés que `MS-DIG-AWAY`, `MS-CLK-ADC` et `NOISE-3W` laissent passer parce qu'ils restent dans leur tolérance, mais près de celle-ci (à `sim_margin_ratio` au plus en dessous, 20 % par défaut), ou, sur un réseau dont l'enregistrement `net_signals` approuvé marque la victime comme intolérante, parce qu'ils atteignent `sim_margin_ratio` (20 % par défaut) de la tolérance. Un tronçon couplé en dessous de cette part n'est pas listé, même sur un réseau sensible. Le lint ne les juge pas : vérifiez-les dans une simulation de circuit. Le résumé les affiche sous `NEEDS SIMULATION`. La liste utilise les paramètres par défaut des règles (la commande route n'a pas de `--param`) : un lint avec des paramètres modifiés peut donc lister d'autres tronçons. Elle est purement informative et ne modifie jamais un constat ni un coût.
 

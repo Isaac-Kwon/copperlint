@@ -304,6 +304,22 @@ def sim_row(i: int, link: bool = False) -> dict[str, Any]:
     return row
 
 
+def sim_id(i: int) -> str:
+    return f"MS-CLK-ADC:sim:{i:012d}"
+
+
+def sim_ids(c: McpClient, cursor: str) -> list[str]:
+    """The ids of every needs-simulation row from ``cursor`` on, following ``needs_sim_next``."""
+    out: list[str] = []
+    nxt: str | None = cursor
+    while nxt:
+        page = c.ok("get_lint_report", cursor=nxt)
+        assert page["violations"] == [] and page["page"]["next_cursor"] == page.get("needs_sim_next")
+        out += [r["id"] for r in page["needs_sim"]]
+        nxt = page.get("needs_sim_next")
+    return out
+
+
 def with_sims(n: int, monkeypatch: Any) -> None:
     from mcp_fakes import FakeBoard
 
@@ -326,9 +342,14 @@ def test_needs_sim_first_page_rows_total_and_pointer(make_env: MakeEnv, monkeypa
     assert out["needs_sim_total"] == 25 and len(out["needs_sim"]) == 10
     assert out["needs_sim"][0]["id"] == "MS-CLK-ADC:sim:000000000000"
     assert out["needs_sim"][0]["link"] == "clocks/CLK1|U2.1" and "link" not in out["needs_sim"][1]
-    assert "body.needs_sim" in out["needs_sim_more"]
-    assert "needs_sim" not in c.ok("get_lint_report", view="summary")
-    assert c.ok("get_lint_report", view="summary")["needs_sim_total"] == 25
+    assert "needs_sim_next" in out["needs_sim_more"]
+    rest = c.ok("get_lint_report", cursor=out["needs_sim_next"])
+    assert [r["id"] for r in rest["needs_sim"]] == [sim_id(i) for i in range(10, 25)]
+    assert rest["violations"] == [] and rest["needs_sim_total"] == 25
+    assert rest["page"] == {"total": 25, "returned": 15, "next_cursor": None} and "needs_sim_next" not in rest
+    summary = c.ok("get_lint_report", view="summary")
+    assert "needs_sim" not in summary and summary["needs_sim_total"] == 25
+    assert sim_ids(c, summary["needs_sim_next"]) == [sim_id(i) for i in range(25)]
     few = c.ok("get_lint_report", top=1)
     assert few["needs_sim_total"] == 25
 
@@ -339,9 +360,13 @@ def test_needs_sim_count_survives_a_busy_first_page(make_env: MakeEnv, monkeypat
     c = e.client()
     e.open_board(c)
     out = c.ok("get_lint_report", top=50)
-    assert out["needs_sim_total"] == 25 and len(out["needs_sim"]) <= 10
-    assert (len(out["needs_sim"]) == 10) or "needs_sim_more" in out
-    assert all("id" in r for r in out["needs_sim"])
+    shown = out.get("needs_sim", [])
+    assert out["needs_sim_total"] == 25 and len(shown) <= 10
+    assert "needs_sim_more" in out  # 25 items never fit the first page
+    assert all("id" in r for r in shown)
+    # the rows the first page left out come through needs_sim_next, each once and in report order
+    got = [r["id"] for r in shown] + sim_ids(c, out["needs_sim_next"])
+    assert got == [sim_id(i) for i in range(25)]
 
 
 def test_needs_sim_without_runs_writes_nothing(env: Env) -> None:

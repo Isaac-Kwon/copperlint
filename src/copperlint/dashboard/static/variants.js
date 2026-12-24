@@ -7,7 +7,7 @@
 // POST variants/route, POST variants/preview, POST variants/pick (window only).
 import { $, clear, el } from "./dom.js";
 import { t } from "./i18n.js";
-import { errorText, varBoxes, varGhostTracks, varHeatTiles, varKeyAction, varKept, varNeedsSim, varNextPage, varOpenLines, varPercent, varReference, varRefusal, varRouteLine, varRows, varSort, varStale, varStep, varViewBox, varCell } from "./pure.js";
+import { errorText, varBoxes, varFailedJob, varGhostTracks, varHeatTiles, varKeyAction, varKept, varNeedsSim, varNextPage, varOpenLines, varPercent, varReference, varRefusal, varRouteLine, varRows, varSort, varStale, varStep, varViewBox, varCell } from "./pure.js";
 
 const NS = "http://www.w3.org/2000/svg";
 const POLL_MS = 1500;
@@ -27,9 +27,10 @@ const V = {
   show: { tracks: true, heat: false, ratsnest: false, diff: true },
   runN: 4,
   busy: false,
-  noSvg: false, // the daemon has no picture route: draw in the browser
+  svgFailed: {}, // picture url -> true: that picture request failed, so this picture is drawn in the browser
   preview: null, // {id, label, view, hash}
   note: "", // a status or refusal line
+  noteJob: false, // the note is a job's "making" or "routing" line: it goes when no variants job runs
   refusal: null,
   timer: null,
   loading: false,
@@ -60,7 +61,7 @@ export function initVariants(deps) {
 /** Forget everything (session change). */
 export function clearVariants() {
   stopPoll();
-  Object.assign(V, { doc: null, sel: -1, a: "", b: "", moves: {}, routes: {}, preview: null, note: "", refusal: null, busy: false, loading: false });
+  Object.assign(V, { doc: null, sel: -1, a: "", b: "", moves: {}, routes: {}, svgFailed: {}, preview: null, note: "", noteJob: false, refusal: null, busy: false, loading: false });
 }
 
 function stopPoll() {
@@ -87,10 +88,17 @@ export async function loadVariants(quiet = false) {
     if (before !== doc?.body?.set) {
       V.moves = {};
       V.routes = {};
+      V.svgFailed = {};
       V.preview = null;
     } else if (wasRunning && doc?.status !== "running") {
       // a job just ended (a full route among them): a route document read while it ran is the one before it
       V.routes = {};
+    }
+    // the "making candidates" or "routing" line ends with its job (however fast); a failed job says why
+    // (body.failed_job)
+    if (V.noteJob && doc?.status !== "running") {
+      V.note = "";
+      V.noteJob = false;
     }
     const rows = rowsSorted();
     if (!rows.some((r) => r.id === V.a)) V.a = rows[0]?.id ?? "";
@@ -146,11 +154,13 @@ async function run() {
   try {
     await d.api().variantsRun(sid, { scope: V.scope, n: V.runN });
     V.note = t("var.msg.started", "Making {n} candidates. Nothing on the board changes.", { n: V.runN });
+    V.noteJob = true;
     V.busy = false;
     await loadVariants(true);
     startPoll();
   } catch (e) {
     V.busy = false;
+    V.noteJob = false;
     V.note = e?.code === "assembly_busy" ? t("var.msg.busy", "Another assembly job is running on this scope. Wait for it, then run again.") : errorText(e);
     renderVariants();
   }
@@ -167,11 +177,13 @@ async function routeFully(id) {
     await d.api().variantsRoute(sid, { scope: V.scope, id });
     delete V.routes[id];
     V.note = t("var.msg.routing", "Routing {label} on a copy. The board is not touched.", { label: row.label });
+    V.noteJob = true;
     V.busy = false;
     await loadVariants(true);
     startPoll();
   } catch (e) {
     V.busy = false;
+    V.noteJob = false;
     V.note = e?.code === "board_copy_failed" ? t("var.msg.unsaved", "copperlint could not copy the board as it is now in this session. Check that KiCad is still connected and not busy, then route again.") : errorText(e);
     renderVariants();
   }
@@ -220,6 +232,7 @@ async function apply() {
     const r = await d.api().variantsPick(sid, { scope: V.scope, id: p.id, set: V.doc?.body?.set, expected_state_hash: p.hash });
     V.preview = null;
     V.refusal = null;
+    V.noteJob = false;
     if (r.applied === false && r.pending) V.note = t("var.msg.pending", "{label} is waiting for KiCad. Nothing is final until it answers.", { label: p.label });
     else if (r.applied === false) V.note = t("var.msg.rolled-back", "{label} was rolled back by the check. Nothing changed.", { label: p.label });
     else V.note = t("var.msg.picked", "{label} applied: {n} parts moved, one undo in KiCad.", { label: p.label, n: r.moved ?? "?" });
@@ -320,8 +333,11 @@ export function renderVariants() {
   root.append(controls());
   if (V.note) root.append(el("p", { id: "var-note", role: "status", text: V.note }));
   if (V.refusal) root.append(refusalView(V.refusal));
+  const failed = running() ? null : varFailedJob(V.doc);
+  if (failed) root.append(failedJobView(failed));
   const rows = rowsSorted();
   if (running()) root.append(el("p", { id: "var-progress", role: "status", text: t("var.running", "Making candidates...") }));
+  if (typeof V.doc?.body?.note === "string" && V.doc.body.note) root.append(el("p", { id: "var-set-note", class: "muted", text: t("var.set-note", "This set: {note}.", { note: V.doc.body.note }) }));
   if (V.doc && isStale()) root.append(el("p", { id: "var-stale", class: "plan-warn", text: t("var.stale", "The board or the plan changed since these were made. Run them again; a pick would be refused.") }));
   if (!rows.length) {
     if (!running()) root.append(el("p", { class: "muted", id: "var-none", text: t("var.none", "There are no candidates for this scope yet. Run a set to compare them here.") }));
@@ -390,7 +406,7 @@ function table(rows) {
     body.append(tr);
   }
   rows.forEach((r, i) => {
-    const tr = el("tr", { class: `var-row${i === V.sel ? " sel" : ""}${stale ? " stale" : ""}${r.status === "failed" ? " failed" : ""}`, "data-var": r.id, "aria-selected": String(i === V.sel) });
+    const tr = el("tr", { class: `var-row${i === V.sel ? " sel" : ""}${stale ? " stale" : ""}${r.status === "failed" ? " failed" : ""}`, "data-var": r.id, "aria-selected": String(i === V.sel), title: r.status === "failed" && typeof r.error === "string" ? r.error : null });
     for (const [key] of cols) {
       let text = varCell(r, key);
       if (key === "completion") text = text === null ? "" : varPercent(text);
@@ -451,13 +467,18 @@ function slot(letter, id) {
   box.append(el("figcaption", { text: row ? `${letter}: ${row.label} (${row.strategy})` : `${letter}: ${t("var.empty-slot", "none chosen")}` }));
   if (!row) return box;
   box.append(picture(row));
+  if (row.status === "failed") {
+    const why = typeof row.error === "string" && row.error ? row.error : t("var.failed.unknown", "no reason was recorded");
+    box.append(el("p", { class: "plan-warn var-failed-why", role: "status", text: t("var.failed.why", "This candidate did not finish: {why}", { why }) }));
+  }
   const route = V.routes[id] ?? null;
-  if (V.noSvg && V.show.ratsnest && !route?.full) box.append(el("p", { class: "muted var-open-note", text: t("var.open.after-route", "Open links show here after a full route.") }));
+  if (V.svgFailed[svgUrl(row)] && V.show.ratsnest && !route?.full) box.append(el("p", { class: "muted var-open-note", text: t("var.open.after-route", "Open links show here after a full route.") }));
   const line = varRouteLine(row, route);
   const text = line.kind === "full"
     ? t("var.route.full", "Routed {pct}, {vias} vias, {open} open", { pct: varPercent(line.completion) || "?", vias: line.vias ?? "?", open: line.open ?? "?" })
     : t("var.route.coarse", "Coarse only: {open} open links", { open: line.open ?? "?" });
   box.append(el("p", { class: "muted var-routeline", text: line.stale ? `${text} ${t("var.route.stale", "(out of date)")}` : text }));
+  if (line.kind !== "full" && line.note) box.append(el("p", { class: "muted var-route-note", text: t("var.route.none", "No full route yet: {note}", { note: line.note }) }));
   if (line.forced > 0) {
     box.append(el("p", { class: "plan-warn var-forced", role: "status", text: t("var.route.forced", "{n} force-closed: the router closed them although a HARD rule breaks", { n: line.forced }) }));
     const shown = line.forcedItems.slice(0, 5);
@@ -486,20 +507,27 @@ function slot(letter, id) {
   return box;
 }
 
+/** The daemon's picture of a variant with the current toggles; the version names the board and the route document. */
+function svgUrl(row) {
+  const d = V.deps;
+  // a picture taken before a full route is not reused after it
+  const routeTag = (V.routes[row.id]?.full?.route_hash ?? "").slice(7, 19);
+  return d.api().variantSvgUrl(d.sid(), row.id, { scope: V.scope, tracks: V.show.tracks, congestion: V.show.heat, ratsnest: V.show.ratsnest, diff: V.show.diff, v: `${stateHash().slice(0, 12)}${routeTag}` });
+}
+
 /** One variant as an inline SVG in board millimetres: parts, differences, heat, ghost tracks, open links. */
 function picture(row) {
   const d = V.deps;
-  if (!V.noSvg) {
-    // the daemon draws the picture; if a picture request fails the client-side drawing below takes over.
+  const url = svgUrl(row);
+  if (!V.svgFailed[url]) {
+    // the daemon draws the picture; if this picture request fails (KiCad busy, a set just replaced), the
+    // client-side drawing below takes over for this picture only, and a new board state or route asks again.
     // Open links (N): the links a full route left open, or before one the airwires; Differences (D): the parts
     // moved from the board, whatever slot B holds. The browser drawing marks the same moved parts, but it has
     // no airwires: before a full route it draws no open links and the slot says so.
-    // the version names the board and the route document, so a picture taken before a full route is not reused
-    const routeTag = (V.routes[row.id]?.full?.route_hash ?? "").slice(7, 19);
-    const url = d.api().variantSvgUrl(d.sid(), row.id, { scope: V.scope, tracks: V.show.tracks, congestion: V.show.heat, ratsnest: V.show.ratsnest, diff: V.show.diff, v: `${stateHash().slice(0, 12)}${routeTag}` });
     const img = el("img", { class: "var-svg", src: url, alt: t("var.pic-aria", "Candidate {label}", { label: row.label }) });
     img.addEventListener("error", () => {
-      V.noSvg = true;
+      V.svgFailed[url] = true;
       renderVariants();
     });
     return img;
@@ -536,6 +564,18 @@ function pickBar(rows) {
   bar.append(btn("var-apply", t("var.apply", "Apply {label}", { label: p.label }), apply, { disabled: V.busy, title: t("var.apply-title", "One undo step in KiCad; the HARD check can still refuse it") }));
   bar.append(btn("var-discard", t("var.discard", "Discard"), discard));
   return bar;
+}
+
+/** Why the last variants job of this scope ended without a result (a run or a full route). */
+function failedJobView(f) {
+  const box = el("div", { id: "var-job-failed", class: "alert bad", role: "alert" });
+  const head = f.what === "route"
+    ? t("var.job.route-failed", "The full route did not finish: {message}", { message: f.message || f.code })
+    : t("var.job.run-failed", "The candidates could not be made: {message}", { message: f.message || f.code });
+  box.append(el("span", { text: head }));
+  if (f.reason) box.append(el("span", { class: "muted", text: ` ${f.reason}` }));
+  if (f.parts.length) box.append(el("span", { class: "muted", text: ` ${f.parts.join(", ")}` }));
+  return box;
 }
 
 function refusalView(r) {

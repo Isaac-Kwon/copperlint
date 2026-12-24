@@ -1,0 +1,1 @@
+- Route result schema (`copperlint/route@0`): `force_closed`, `needs_sim`, `fab_hash`, `project_hash` and the two matching counts are now required, as every run already writes them, so a result without the force-closed list no longer validates. The example result shows them.

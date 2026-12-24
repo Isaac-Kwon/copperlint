@@ -161,3 +161,30 @@ def test_route_metrics_may_carry_force_closed() -> None:
         v["metrics"]["route"]["force_closed"] = bad
         with pytest.raises(VariantsError):
             validate(v)
+
+
+def test_a_set_note_a_run_error_and_on_copper_follow_the_schema_and_the_validator() -> None:
+    schema = Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8")))
+    doc = index()
+    doc["note"] = "one candidate"
+    v = variant()
+    v["error"] = {"code": "stopped", "message": "the run stopped: copper"}
+    v["on_copper"] = {"k1": {"pose": [1, 2, 0, 0], "copper": [[1, 2]]}, "k2": None}
+    for d in (doc, v):
+        assert validate(d) and loads(dumps(d)) == d
+        assert not list(schema.iter_errors(d))
+    for bad in (
+        lambda d: d.update(error="the run stopped"),  # the error is an object, as the schema says
+        lambda d: d.update(error={"code": "x"}),
+        lambda d: d.update(on_copper={"k1": 3}),
+    ):
+        broken = copy.deepcopy(v)
+        bad(broken)
+        assert list(schema.iter_errors(broken))
+        with pytest.raises(VariantsError):
+            validate(broken)
+    for note in ("", "x" * 301):
+        broken = {**doc, "note": note}
+        assert list(schema.iter_errors(broken))
+        with pytest.raises(VariantsError):
+            validate(broken)

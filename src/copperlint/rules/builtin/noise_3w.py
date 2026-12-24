@@ -25,6 +25,9 @@ marks it sensitive and the run is at least ``sim_margin_ratio`` of the allowance
 only: no cost, nothing the solver optimises. Whether such a run is good enough is a circuit-simulation
 question.
 
+Since version 3 a ``sim_margin_ratio`` above 1 is refused as a bad parameter value; version 2 reported it as
+applied with the given value while 1 was used. Findings and listed runs are otherwise unchanged.
+
 Routed-only. Placement moves do not move copper, so ``delta_cost`` is zero.
 
 Not judged yet: tracks on different layers (broadside coupling over a thin dielectric), pours, pads, and
@@ -95,6 +98,7 @@ PARAMS: Mapping[str, Param] = {
         "ratio",
         ns.RATIO_SOURCE,
         minimum=0.0,
+        maximum=1.0,
         keys=_KEYS,
         stricter="higher",
     ),
@@ -274,7 +278,7 @@ def _measure(
 
 class Noise3W(sw.RoutedRule):
     id = RULE_ID
-    version = 2
+    version = 3
     params: Mapping[str, Param] = PARAMS
     not_applicable_reason = "no aggressor net (a high_speed or clock net class, a clock or fast-signal name, a regulator switch node) or no victim net (analog nets, a sensitive net class, regulator feedback nets)"
 

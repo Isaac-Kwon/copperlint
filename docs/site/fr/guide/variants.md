@@ -1,5 +1,5 @@
 ---
-translates: 1ecc896ae7c4
+translates: d88e1dd555ba
 ---
 
 # Variantes de placement
@@ -21,10 +21,17 @@ demander la même chose avec `run_placer` et son argument `variants`, et lire le
 
 Les mêmes entrées donnent les mêmes candidats : un ensemble peut être refait avec le même résultat.
 
+Un ensemble est conservé dans un dossier `variants` à côté du fichier d'intention (à côté de `assembly.yaml`) : l'ensemble
+et la trace d'un choix sont toujours là après un redémarrage du daemon. Un nouvel ensemble du même périmètre remplace
+l'ancien. Les copies d'un routage complet restent dans un dossier temporaire.
+
 Pour toute la carte, chaque candidat retire tous les groupes de la carte et les replace tous, puis range les
 composants isolés. Un groupe dont des composants sont tenus par des pistes n'est pas replacé, et l'ensemble le signale
 comme conservé ; ses composants qu'aucune piste ne tient peuvent encore bouger un peu quand les composants isolés sont rangés. L'ensemble porte aussi la carte telle qu'elle est, comme référence de comparaison ; ce n'est pas un
 candidat et on ne peut pas la choisir.
+
+Pour un groupe à l'intérieur d'un autre groupe, copperlint fait une seule exécution : un tel groupe est replacé là où il
+se trouve, et aucune stratégie n'y change rien ; l'ensemble a donc un seul candidat, et l'onglet le dit.
 
 Un ensemble qui ne peut pas être créé le dit tout de suite, et aucun candidat n'est produit :
 
@@ -33,6 +40,8 @@ Un ensemble qui ne peut pas être créé le dit tout de suite, et aucun candidat
   (supprimez ces pistes dans KiCad) ;
 - rien sur la carte n'a encore été placé par Assemble (lancez Assemble d'abord).
 
+Si un ensemble ou un routage complet échoue après son début, l'onglet dit pourquoi au-dessus du tableau.
+
 ## Lire le tableau
 
 Chaque ligne est un candidat : **Rank**, **Name**, **Strategy**, HARD, SOFT, **Moved** (composants), **Open (coarse)** et,
@@ -40,7 +49,7 @@ pour les candidats routés, **Routed** (taux), **Vias** et **Open**. À la créa
 
 Le classement place d'abord le moins de constats HARD, puis leur ampleur, puis le nombre approximatif de liaisons
 ouvertes, puis SOFT. Ce nombre approximatif est une estimation. Un candidat routé sur une copie est reclassé parmi les
-routés d'après le lint de cette copie. Les autres colonnes, comme la dispersion, ne servent qu'à la lecture. Un candidat qui n'a pas abouti affiche **failed**. Un candidat qui a atteint sa limite de temps (capped) affiche un numéro de rang mais passe après tous les candidats terminés. Vous ne pouvez choisir ni l'un ni l'autre (la fenêtre dit « This candidate did not finish, so it cannot be picked »), ni les router entièrement.
+routés d'après le lint de cette copie. Les autres colonnes, comme la dispersion, ne servent qu'à la lecture. Un candidat qui n'a pas abouti affiche **failed**, n'a pas de nombres (il passe après les autres) et dit sous son image pourquoi il n'a pas abouti. Un candidat qui a atteint sa limite de temps (capped) affiche un numéro de rang mais passe après tous les candidats terminés. Vous ne pouvez choisir ni l'un ni l'autre (la fenêtre dit « This candidate did not finish, so it cannot be picked »), ni les router entièrement.
 
 ## En comparer deux
 
@@ -58,7 +67,8 @@ Boutons d'affichage :
 
 **Route fully (R)** route le candidat choisi sur une copie pour que son image montre de vraies pistes. Le routage n'est
 qu'un aperçu : les pistes ne sont jamais appliquées à votre carte et la copie n'est pas gardée à côté d'elle. La copie est faite à partir de la carte telle qu'elle est maintenant dans votre session, donc les déplacements et pistes non enregistrés comptent. Le routage utilise les classes de net et les règles de via
-du fichier de projet KiCad à côté de votre carte (`.kicad_pro`), comme `copperlint route`.
+du fichier de projet KiCad à côté de votre carte (`.kicad_pro`), comme `copperlint route`. Quand un ensemble n'a pas
+pu router un candidat sur une copie, son image dit pourquoi (par exemple : KiCad était occupé).
 
 Si le routeur a fermé une connexion alors qu'une règle HARD est enfreinte, un avertissement sous l'image l'indique et
 liste les cinq premières. Le document de routage d'un candidat énumère aussi, sous `needs_sim`, les tronçons couplés que `MS-DIG-AWAY`, `MS-CLK-ADC` et `NOISE-3W` laissent passer sans les juger (les mêmes entrées que le fichier de résultat de route ; les 50 premières, le reste est compté dans `needs_sim_more`). Vérifiez-les dans une simulation de circuit. La fenêtre affiche le nombre sous l'image, avec les premiers.

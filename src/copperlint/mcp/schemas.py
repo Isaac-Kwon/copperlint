@@ -296,7 +296,7 @@ _JOB_OUT = _out(
             },
         },
         "result": {"type": "object"},
-        "error": obj({"code": _S, "message": _S}, ["code", "message"]),
+        "error": obj({"code": _S, "message": _S, "details": {"type": "object"}}, ["code", "message"]),
     },
     ["job", "kind", "status"],
 )
@@ -533,6 +533,7 @@ _LINT_OUT = _out(
         ),
         "needs_sim_total": _I,
         "needs_sim_more": _S,
+        "needs_sim_next": ref("cursor"),
         "group_fixes": arr(
             obj(
                 {
@@ -651,7 +652,8 @@ TOOLS: tuple[ToolDef, ...] = (
         "new/resolved/changed. stale_routing: routing findings on parts moved since open. "
         "group_fixes (first page): one action set per rule whose findings repeat one fix, for "
         'apply_actions. view="summary": under 1 kB (counts by tier and rule, outline-finding parts, top '
-        "10 parts); use it first on a big board. A cursor takes no other argument. violation: <id> alone "
+        "10 parts); use it first on a big board. needs_sim: coupled runs to simulate; cursor=needs_sim_next "
+        "pages the rest. A cursor takes no other argument. violation: <id> alone "
         "(since_hash: did it exist there) gives that finding in full (ids, nets, pins) with its fixes; "
         "apply_fix takes the fix index (a fix with group moves its parts together).",
         _in(

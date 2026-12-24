@@ -1,0 +1,1 @@
+- MCP: `get_lint_report` pages the "needs simulation" list. When the first page (or `view="summary"`) does not show every item, it returns `needs_sim_next`, a cursor; `get_lint_report` with that cursor returns the next items (up to 50 a page) and, while more remain, the next cursor. `needs_sim_more` used to point at the report file, which no MCP tool returns.

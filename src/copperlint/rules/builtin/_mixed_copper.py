@@ -5,11 +5,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from fractions import Fraction
 from math import isqrt
 
 from copperlint.copper import Capsule, CopperModel, Ring, polyline_covered_length, segment_polygon_intervals
-from copperlint.copper.kernels import Pt, isqrt_round, seg_seg_d2n
+from copperlint.copper.kernels import Pt, isqrt_round, seg_seg_d2n, segment_covered_intervals
 from copperlint.core.model import Polygon
 
 
@@ -116,13 +117,77 @@ def coupled_length(
 class Coupling:
     """What :func:`coupled_length` measured, with where and how closely: the layers with coupled length (stack
     index order), the smallest edge-to-edge gap (floor 0) and the track widths of the closest pair, and the
-    start of the longest coupled victim segment."""
+    start of the longest coupled stretch: the point where the longest run of victim centreline inside the
+    aggressor band begins, nm rounded half to even. The band has round ends, so the point sits up to one band
+    radius before the aggressor's end projected onto the victim. Pieces on victim segments of one layer that
+    meet at a shared end, both covered there, are one run."""
 
     total: int
     layers: tuple[int, ...]
     gap: int
     widths: tuple[int, int]
     at: Pt | None
+
+
+def _round_pt(x: Decimal, y: Decimal) -> Pt:
+    return (
+        int(x.to_integral_value(rounding=ROUND_HALF_EVEN)),
+        int(y.to_integral_value(rounding=ROUND_HALF_EVEN)),
+    )
+
+
+def _longest_run(pieces: Sequence[tuple[Seg, Decimal, Decimal, Decimal]]) -> Pt | None:
+    """Start of the longest run of ``pieces`` (segment, interval ends ``lo`` / ``hi``, length), in victim
+    order. Pieces of one layer that cover a shared segment end (``t = 1`` of one meeting ``t = 0`` or ``1`` of
+    another at the same point) join one run; the longest run wins, the first one on a tie. A run starts at its
+    first free piece end that is a ``lo`` (coupling begins along the segment's own direction), else at its
+    first free end, else (a closed loop) at its first piece's ``lo``."""
+    if not pieces:
+        return None
+    parent = list(range(len(pieces)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    ends: dict[tuple[int, Pt], list[tuple[int, bool]]] = {}
+    for i, (v, lo, hi, _) in enumerate(pieces):
+        if lo == 0:
+            ends.setdefault((v.layer, v.a), []).append((i, True))
+        if hi == 1:
+            ends.setdefault((v.layer, v.b), []).append((i, False))
+    joined: set[tuple[int, bool]] = set()
+    for at in ends.values():
+        if len(at) < 2:
+            continue
+        joined.update(at)
+        for i, _ in at[1:]:
+            parent[find(i)] = find(at[0][0])
+    runs: dict[int, list[int]] = {}
+    for i in range(len(pieces)):
+        runs.setdefault(find(i), []).append(i)
+    best: list[int] | None = None
+    best_len = Decimal(0)
+    with localcontext() as ctx:
+        ctx.prec = 50
+        for members in runs.values():  # in order of each run's first piece
+            ln = sum((pieces[i][3] for i in members), Decimal(0))
+            if best is None or ln > best_len:
+                best, best_len = members, ln
+        assert best is not None
+        free_lo = [i for i in best if (i, True) not in joined]
+        free_hi = [i for i in best if (i, False) not in joined]
+        if free_lo:
+            i, use_lo = free_lo[0], True
+        elif free_hi:
+            i, use_lo = free_hi[0], False
+        else:
+            i, use_lo = best[0], True
+        v, lo, hi, _ = pieces[i]
+        t = lo if use_lo else hi
+        return _round_pt(Decimal(v.a[0]) + t * (v.b[0] - v.a[0]), Decimal(v.a[1]) + t * (v.b[1] - v.a[1]))
 
 
 def coupled_detail(
@@ -135,8 +200,7 @@ def coupled_detail(
     total = 0
     layers: set[int] = set()
     best: tuple[int, int, int, int] | None = None  # (gap, centre distance, victim width, aggressor width)
-    longest = 0
-    at: Pt | None = None
+    pieces: list[tuple[Seg, Decimal, Decimal, Decimal]] = []
     for v in victim:
         if v.via:
             continue
@@ -155,13 +219,21 @@ def coupled_detail(
             near.append((g, d))
         if not shapes:
             continue
-        n = polyline_covered_length([v.a, v.b], shapes)
-        if n <= 0:
+        ivs = segment_covered_intervals(v.a, v.b, shapes)
+        if not ivs:
             continue
+        with localcontext() as ctx:  # the rounding of polyline_covered_length over [v.a, v.b]
+            ctx.prec = 50
+            seg_len = Decimal((v.b[0] - v.a[0]) ** 2 + (v.b[1] - v.a[1]) ** 2).sqrt()
+            covered = Decimal(0)
+            for lo, hi in ivs:
+                covered += hi - lo
+            n = int((covered * seg_len).to_integral_value(rounding=ROUND_HALF_EVEN))
+            if n <= 0:
+                continue
+            pieces.extend((v, lo, hi, (hi - lo) * seg_len) for lo, hi in ivs)
         total += n
         layers.add(v.layer)
-        if n > longest:
-            longest, at = n, v.a
         within: list[tuple[int, int, int, int]] = []
         every: list[tuple[int, int, int, int]] = []
         for g, d in near:
@@ -174,6 +246,7 @@ def coupled_detail(
         pick = min(within or every)
         if best is None or pick < best:
             best = pick
+    at = _longest_run(pieces)
     if best is None:
         return Coupling(total, tuple(sorted(layers)), 0, (0, 0), at)
     return Coupling(total, tuple(sorted(layers)), best[0], (best[2], best[3]), at)

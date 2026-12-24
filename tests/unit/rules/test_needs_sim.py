@@ -275,9 +275,85 @@ def test_versions_and_the_new_param() -> None:
 
     for rid in RULES:
         rule = REGISTRY.get(rid)
-        assert rule.version == 2
+        assert rule.version == 3
         p = rule.params["sim_margin_ratio"]
-        assert (p.default, p.minimum, p.unit) == (0.2, 0.0, "ratio") and "(heuristic)" in p.source
+        assert (p.default, p.minimum, p.maximum, p.unit) == (
+            0.2,
+            0.0,
+            1.0,
+            "ratio",
+        ) and "(heuristic)" in p.source
+
+
+@pytest.mark.parametrize("rule", RULES)
+def test_a_ratio_above_one_is_refused_not_applied(rule: str) -> None:
+    from copperlint.rules.params import ParamError, check_value, resolve_params
+    from copperlint.rules.registry import REGISTRY
+
+    r = REGISTRY.get(rule)
+    p = r.params["sim_margin_ratio"]
+    assert check_value(rule, "sim_margin_ratio", p, 1) == 1
+    with pytest.raises(ParamError, match="above the maximum 1"):
+        check_value(rule, "sim_margin_ratio", p, 1.5)
+    intent = {"rules": {rule: {"status": "approved", "params": {"sim_margin_ratio": 1.5}}}}
+    got, issues = resolve_params(r, intent, {})
+    assert got["sim_margin_ratio"].value == 0.2 and got["sim_margin_ratio"].origin == "default"
+    assert len(issues) == 1 and "above the maximum" in issues[0].detail
+
+
+def test_the_item_points_at_the_start_of_the_coupled_stretch() -> None:
+    """A victim from 0 to 40 mm beside an aggressor from 26 to 30 mm (0.5 mm apart): the item points where the
+    aggressor's band starts along the victim, not at the victim segment's first end."""
+    spec = BoardSpec(
+        parts=[
+            PartSpec("U1", [PadSpec("1", (0, 0), "AIN"), PadSpec("2", (1, 0), "SCLK")], at=(0, 0)),
+            PartSpec("U2", [PadSpec("1", (0, 0), "CLK")], at=(40, 0)),
+        ],
+        tracks=[trk(0, 0, 40, 0, w=0.2, net="AIN"), trk(26, 0.5, 30, 0.5, w=0.2, net="CLK")],
+    )
+    b = finish(spec)
+    rule = MsDigAway()
+    ctx = RuleContext(
+        rule.id, 3.0, {}, facts=facts_of(b[0], {"U1": "ic", "U2": "ic"}), params={"max_coupled_mm": 5.0}
+    )
+    (it,) = rule.needs_simulation(b[0], b[1], b[2], dig_intent(), ctx)
+    # the band is 1.2 mm wide (3 widths each side): it meets the victim sqrt(0.6^2 - 0.5^2) mm before x = 26
+    assert abs(it.at[0] - (nm(26) - 331_662)) <= 1 and it.at[1] == 0
+
+    parts = [
+        PartSpec("U1", [PadSpec("1", (0, 0), "CLK")], at=(0, 0)),
+        PartSpec("U2", [PadSpec("1", (0, 0), "CLK"), PadSpec("2", (0, 3), "AIN")], at=(20, 0)),
+    ]
+    tracks = [trk(0, 0, 20, 0, w=0.2, net="CLK"), trk(12, 0.5, 16, 0.5, w=0.2, net="AIN")]
+    c = finish(BoardSpec(parts=parts, tracks=tracks))
+    clk = MsClkAdc()
+    ctx = RuleContext(
+        clk.id, 9.0, {}, facts=facts_of(c[0], {"U1": "ic", "U2": "ic"}), params={"max_coupled_mm": 5.0}
+    )
+    (hit,) = clk.needs_simulation(c[0], c[1], c[2], clk_intent(), ctx)
+    assert nm(11) < hit.at[0] < nm(12) and hit.at[1] == 0  # on the clock copper, where the AIN band begins
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_the_stretch_start_carries_across_a_vertex_of_the_victim(reverse: bool) -> None:
+    """The victim is two tracks meeting at x = 20 mm; the aggressor runs from 18 to 30 mm beside it. The run
+    is one stretch across the vertex, so the item points where the band enters the first track, not at the
+    vertex (the start of the longer piece). The second track drawn backwards joins the same way."""
+    second = trk(40, 0, 20, 0, w=0.2, net="AIN") if reverse else trk(20, 0, 40, 0, w=0.2, net="AIN")
+    spec = BoardSpec(
+        parts=[
+            PartSpec("U1", [PadSpec("1", (0, 0), "AIN"), PadSpec("2", (1, 0), "SCLK")], at=(0, 0)),
+            PartSpec("U2", [PadSpec("1", (0, 0), "CLK")], at=(40, 0)),
+        ],
+        tracks=[trk(0, 0, 20, 0, w=0.2, net="AIN"), second, trk(18, 0.5, 30, 0.5, w=0.2, net="CLK")],
+    )
+    b = finish(spec)
+    rule = MsDigAway()
+    ctx = RuleContext(
+        rule.id, 3.0, {}, facts=facts_of(b[0], {"U1": "ic", "U2": "ic"}), params={"max_coupled_mm": 15.0}
+    )
+    (it,) = rule.needs_simulation(b[0], b[1], b[2], dig_intent(), ctx)
+    assert abs(it.at[0] - (nm(18) - 331_662)) <= 1 and it.at[1] == 0
 
 
 def test_the_report_schema_accepts_the_item_and_refuses_an_unknown_field() -> None:

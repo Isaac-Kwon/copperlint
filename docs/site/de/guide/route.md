@@ -1,5 +1,5 @@
 ---
-translates: b706ed43b4c8
+translates: f0edff5e5cda
 ---
 
 # Eine Kopie routen
@@ -226,7 +226,7 @@ Der Exit-Code ist 2 bei einem Bedienungs- oder Eingabefehler, 1, wenn `--verify-
 0. **Ein Exit-Code von 0 bedeutet nicht, dass alle Netze geroutet sind**: Prüfen Sie die Zusammenfassung oder die
 Ergebnisdatei.
 
-Der Router kann eine Verbindung schließen, obwohl dadurch eine HARD-Regel verletzt wird, etwa ein längerer Pfad als die Längengrenze erlaubt. Jede solche Verbindung steht unter `force_closed` in der Ergebnisdatei und wird in der Zusammenfassung als `FORCE-CLOSED` ausgegeben; der Lint-Bericht der Kopie enthält den Befund.
+Der Router kann eine Verbindung schließen, obwohl dadurch eine HARD-Regel verletzt wird, etwa ein längerer Pfad als die Längengrenze erlaubt. Jeder so geschlossene HARD-Befund steht unter `force_closed` in der Ergebnisdatei, ein Eintrag je Befund und geroutetem Netz mit der Zahl seiner Verbindungen, und wird in der Zusammenfassung als `FORCE-CLOSED` ausgegeben; `counts.force_closed` und der Tab **Variants** zählen diese Einträge. Der Lint-Bericht der Kopie enthält den Befund.
 
 Die Ergebnisdatei listet außerdem unter `needs_sim` die gekoppelten Abschnitte, die `MS-DIG-AWAY`, `MS-CLK-ADC` und `NOISE-3W` durchlassen, weil sie innerhalb ihres Grenzwerts liegen, aber nahe daran (höchstens `sim_margin_ratio`, Standard 20 %, darunter), oder, auf einem Netz, dessen freigegebener `net_signals`-Eintrag das Victim als nicht tolerant kennzeichnet, weil sie `sim_margin_ratio` (Standard 20 %) des Grenzwerts erreichen. Ein gekoppelter Abschnitt unter diesem Anteil wird auch auf einem empfindlichen Netz nicht aufgelistet. Der Lint beurteilt sie nicht: Prüfen Sie sie in einer Schaltungssimulation. Die Zusammenfassung gibt sie als `NEEDS SIMULATION` aus. Die Liste verwendet die Standardparameter der Regeln (der Befehl route kennt kein `--param`); ein Lint mit geänderten Parametern kann daher andere Abschnitte auflisten. Sie dient nur der Information und ändert nie einen Befund oder einen Kostenwert.
 

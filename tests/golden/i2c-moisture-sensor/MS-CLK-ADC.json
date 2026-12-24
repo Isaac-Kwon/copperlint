@@ -31,7 +31,7 @@
     "reason": "no approved clocks entry of kind sample (an entry with a converter clock pin)",
     "status": "not_applicable",
     "tier": "SOFT",
-    "version": 2,
+    "version": 3,
     "weight": 9.0
   },
   "violations": []

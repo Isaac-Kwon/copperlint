@@ -271,6 +271,18 @@ def test_every_language_config_lists_all_languages_with_relative_links() -> None
         assert "http" not in cfg.split("alternate:")[1].split("nav:")[0]
 
 
+def test_english_config_lists_every_language() -> None:
+    text = (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
+    entries = "\n".join(build_docs.alternate_lines("en")[2:])
+    assert entries in text.replace("\r\n", "\n")
+
+
+def test_escape_angle_leaves_code_spans_alone() -> None:
+    esc = build_docs._escape_angle
+    assert esc("a <b> ``x/<id>`` and `<y>`") == "a &lt;b> ``x/<id>`` and `<y>`"
+    assert esc("``a`b<c``") == "``a`b<c``"
+
+
 def test_english_build_excludes_translation_sources(tmp_path: Path) -> None:
     out = ROOT / "build" / "test-docs-src"
     try:

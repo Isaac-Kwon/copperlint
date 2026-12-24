@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { varForcedCount, varRouteLine, varBoxes, varHeatTiles, varKeyAction, varRefusal, varSort, varStale, varStep, varViewBox } from "../../src/copperlint/dashboard/static/pure.js";
+import { varCell, varFailedJob, varRouteLine, varBoxes, varHeatTiles, varKeyAction, varRefusal, varSort, varStale, varStep, varViewBox } from "../../src/copperlint/dashboard/static/pure.js";
 
 const rows = [
   { id: "c", rank: 3, label: "C", hard: 0, route: null },
@@ -47,12 +47,30 @@ const forcedItem = (net, connections, magnitude_nm = 1500000) => ({ net, rule: "
 
 test("route line: force-closed from the full document and from the row", () => {
   const items = [forcedItem("CLK", 2), forcedItem("CLK", 2, 0), forcedItem(null, 0)];
-  const full = varRouteLine({ route: { force_closed: 9 } }, { full: { completion: 1, vias: [], open: [], force_closed: items, force_closed_more: 4 } });
-  assert.equal(full.forced, 2 + 4);
+  const full = varRouteLine({ route: { force_closed: 7 } }, { full: { completion: 1, vias: [], open: [], force_closed: items, force_closed_more: 4 } });
+  assert.equal(full.forced, 3 + 4); // entries, not connections: three kept and four more
   assert.deepEqual(full.forcedItems, items);
   assert.equal(full.forcedMore, 4);
   const row = varRouteLine({ route: { completion: 1, vias: 0, open: 0, force_closed: 3 } }, null);
   assert.deepEqual([row.forced, row.forcedItems], [3, []]);
   assert.equal(varRouteLine({}, { coarse: { open: 2 } }).forced, 0);
-  assert.equal(varForcedCount([forcedItem(null, 0), forcedItem(null, 0)]), 2);
+  assert.equal(varRouteLine({ route: { force_closed: 2 } }, { full: { completion: 1, vias: [], open: [], force_closed: [] } }).forced, 2);
+});
+
+test("a failed candidate has no numbers and sorts after the finished ones", () => {
+  const failed = { id: "f", rank: 1, label: "F", status: "failed", hard: 0, soft: 0, moved: 0, coarse_open: 0, error: "stopped" };
+  const ok = { id: "o", rank: 2, label: "O", status: "ready", hard: 3, soft: 1, moved: 2, coarse_open: 1 };
+  assert.equal(varCell(failed, "hard"), null);
+  assert.equal(varCell(failed, "label"), "F");
+  assert.equal(varCell(ok, "hard"), 3);
+  assert.deepEqual(varSort([failed, ok], "hard", 1).map((r) => r.id), ["o", "f"]);
+});
+
+test("a failed job and a route note say why", () => {
+  assert.equal(varFailedJob({ body: {} }), null);
+  const f = varFailedJob({ body: { failed_job: { what: "route", code: "route_failed", message: "refused", details: { reason: "no path", parts: { held: ["R1"] } } } } });
+  assert.deepEqual(f, { what: "route", code: "route_failed", message: "refused", reason: "no path", parts: ["R1"] });
+  assert.deepEqual(varFailedJob({ body: { failed_job: { code: "copper_held", message: "m", details: { kept: [{ cluster: "c1", reason: "copper" }] } } } }).parts, ["c1"]);
+  assert.equal(varRouteLine({}, { coarse: { open: 2 }, full: null, full_note: "KiCad was busy" }).note, "KiCad was busy");
+  assert.equal(varRouteLine({}, { coarse: { open: 2 } }).note, "");
 });

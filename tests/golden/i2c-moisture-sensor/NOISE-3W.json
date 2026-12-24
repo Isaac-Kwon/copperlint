@@ -27,7 +27,7 @@
     "reason": "no aggressor net (a high_speed or clock net class, a clock or fast-signal name, a regulator switch node) or no victim net (analog nets, a sensitive net class, regulator feedback nets)",
     "status": "not_applicable",
     "tier": "SOFT",
-    "version": 2,
+    "version": 3,
     "weight": 3.0
   },
   "violations": []

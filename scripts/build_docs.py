@@ -298,8 +298,10 @@ def _cell(text: object) -> str:
 
 
 def _escape_angle(text: str) -> str:
-    """Escape ``<`` outside inline code so docstrings cannot open HTML tags."""
-    parts = re.split(r"(`[^`\n]*`)", text)
+    """Escape ``<`` outside inline code so docstrings cannot open HTML tags.
+
+    Double-backtick spans are matched first, so a single backtick or a ``<`` inside one stays as written."""
+    parts = re.split(r"(``[^\n]*?``|`[^`\n]*`)", text)
     return "".join(
         p if p.startswith("`") and p.endswith("`") and len(p) > 1 else p.replace("<", "&lt;") for p in parts
     )
@@ -342,8 +344,8 @@ def _example(rule_id: str, golden: Path) -> tuple[str, dict[str, Any]] | None:
 
 def _param_rows(rule: Any) -> list[str]:
     rows = [
-        "| Parameter | Default | Unit | Direction | Per-instance on | Minimum | Source |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+        "| Parameter | Default | Unit | Direction | Per-instance on | Minimum | Maximum | Source |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for name in sorted(rule.params):
         p = rule.params[name]
@@ -361,8 +363,9 @@ def _param_rows(rule: Any) -> list[str]:
             where = "board level only"
         extra = f" (one of: {', '.join(p.choices)})" if p.choices else ""
         minimum = "" if p.minimum is None else str(p.minimum)
+        maximum = "" if p.maximum is None else str(p.maximum)
         rows.append(
-            f"| `{name}` | `{_cell(p.default)}` | {_cell(p.unit)} | {direction} | {where} | {minimum} | "
+            f"| `{name}` | `{_cell(p.default)}` | {_cell(p.unit)} | {direction} | {where} | {minimum} | {maximum} | "
             f"{_cell(p.source)}{_cell(extra)} |"
         )
     return rows

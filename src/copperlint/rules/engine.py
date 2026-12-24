@@ -40,6 +40,7 @@ from copperlint.rules.base import (
     Unknown,
     Violation,
 )
+from copperlint.rules.builtin._signal import record_issues
 from copperlint.rules.params import build_override_index, resolve_params
 from copperlint.rules.registry import CatalogEntry, RuleSet, coverage
 from copperlint.rules.report import (
@@ -295,6 +296,7 @@ def lint_body(
     limit_units = {r.id: {n: p.unit for n, p in r.params.items()} for r in ruleset.rules}
     allowances = resolve_allowances(static, intent_doc, allowance_specs(ruleset.catalog))
     unknowns.extend(allowances.issues)
+    unknowns.extend(record_issues(static, intent_doc))
     allowed: list[dict[str, Any]] = []
     sims: list[SimItem] = []
     for act in active_rules(ruleset, intent_doc, routing):
