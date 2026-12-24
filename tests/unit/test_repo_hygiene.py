@@ -18,7 +18,11 @@ ROOT = Path(__file__).resolve().parents[2]
 SELF = Path(__file__).resolve()
 
 # Built from parts so this file does not match itself.
-_PLANNING_ID = re.compile(r"(?<![A-Za-z-])(?:[DJQT]-\d{3}|M\d-A" + r"C\d+)\b")
+_PLANNING_ID = re.compile(
+    r"(?<![A-Za-z-])(?:[DJQT]-\d{3}|M\d-A"
+    + r"C\d+|"
+    + r"(?:VA|VDU|DOC|TQ|LNR|LR|RP|RK|I9|R2|IT|FW|PR|WS|RT|ZC)-\d{1,3}[a-z]?)\b"
+)
 
 
 def _home_pattern() -> re.Pattern[str]:

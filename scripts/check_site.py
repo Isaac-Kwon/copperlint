@@ -18,7 +18,11 @@ TEXT_SUFFIXES = frozenset(
 )
 
 # Built from parts so this file does not match itself in the repository hygiene test.
-PLANNING_ID = re.compile(r"(?<![A-Za-z-])(?:[DJQT]-\d{3}|M\d-A" + r"C\d+)\b")
+PLANNING_ID = re.compile(
+    r"(?<![A-Za-z-])(?:[DJQT]-\d{3}|M\d-A"
+    + r"C\d+|"
+    + r"(?:VA|VDU|DOC|TQ|LNR|LR|RP|RK|I9|R2|IT|FW|PR|WS|RT|ZC)-\d{1,3}[a-z]?)\b"
+)
 PRIVATE_PATH = re.compile(r"docs[\\/]+priv" + r"ate|[\\/]priv" + r"ate[\\/]", re.IGNORECASE)
 HOME_PATH = re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]+|(?<![\w.])/(?:home|Users)/[^/\s\"'<>]+/")
 

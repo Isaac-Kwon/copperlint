@@ -298,8 +298,10 @@ def _cell(text: object) -> str:
 
 
 def _escape_angle(text: str) -> str:
-    """Escape ``<`` outside inline code so docstrings cannot open HTML tags."""
-    parts = re.split(r"(`[^`\n]*`)", text)
+    """Escape ``<`` outside inline code so docstrings cannot open HTML tags.
+
+    Double-backtick spans are matched first, so a single backtick or a ``<`` inside one stays as written."""
+    parts = re.split(r"(``[^\n]*?``|`[^`\n]*`)", text)
     return "".join(
         p if p.startswith("`") and p.endswith("`") and len(p) > 1 else p.replace("<", "&lt;") for p in parts
     )
