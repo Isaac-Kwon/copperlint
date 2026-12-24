@@ -12,16 +12,20 @@ apart. The web is the length of the plane copper on the straight line between th
 that holds the midpoint; zero when the midpoint is not copper. A pair is judged when one hole belongs to a
 scope net, or the midpoint lies within ``reach_mm`` of a scope net track on an adjacent layer. Scope is the
 classified fast nets of RET-VIA; unlike RET-PATH, an approved ``net_signals`` edge record does not add nets
-here. Two holes at the same spot have no direction between them, so the line is taken along +x and the web is
-read through the shared centre: it comes out as 0 (judged as a merged pair) or the pair is not cleared or is a
-plane gap and is not reported. It does not crash. Placement moves do not move copper: ``delta_cost`` is zero.
+here. Holes of one net at the same centre (two stacked drills, a via in a through-hole pin) are one hole
+since version 2: one antipad, so a web next to it is judged once and a merged row counts it once. The kept
+hole is a pin before a via, then the lowest id; its size is the largest of the stack. Holes of different nets
+at the same centre stay two (a short, which other checks report): there the line between them is taken along
++x and the web is read through the shared centre, so it comes out as 0 (judged as a merged pair) or the pair
+is not cleared or is a plane gap and is not reported. Placement moves do not move copper: ``delta_cost`` is
+zero.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import Any, Final
 
@@ -198,6 +202,19 @@ def _holes(cm: CopperModel, layer: int, plane: frozenset[str]) -> list[_Hole]:
             x0, y0, x1, y1 = pc.ring.bbox
             if not connected(pc.center, pc.net, max(x1 - x0, y1 - y0) // 2 + CONNECT_NM):
                 out.append(_Hole(pc.id, pc.center, pc.net, "pad", max(x1 - x0, y1 - y0) // 2, ref.fp))
+    return _one_per_spot(out)
+
+
+def _one_per_spot(holes: Sequence[_Hole]) -> list[_Hole]:
+    """One hole per net and centre: a stack of drills at one spot leaves one antipad. The kept hole is a pin
+    before a via, then the lowest id; its size is the largest of the stack. Sorted by id."""
+    stacks: dict[tuple[Pt, str | None], list[_Hole]] = defaultdict(list)
+    for h in holes:
+        stacks[(h.at, h.net)].append(h)
+    out: list[_Hole] = []
+    for stack in stacks.values():
+        keep = min(stack, key=lambda h: (h.kind != "pad", h.id))
+        out.append(replace(keep, r=max(h.r for h in stack)))
     return sorted(out, key=lambda h: (h.id, h.at))
 
 
@@ -388,7 +405,7 @@ def _analyse(
 class AntipadWeb(RoutingOnly):
     id = RULE_ID
     tier: Tier = "SOFT"
-    version = 1
+    version = 2
     default_priority: Priority | None = Priority.P3
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset({"vias", "zones"})
