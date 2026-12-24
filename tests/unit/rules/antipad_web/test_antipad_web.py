@@ -267,8 +267,32 @@ def test_committed_boards_run_and_are_deterministic(name: str) -> None:
     assert a["ruleset"]["rules"]["ANTIPAD-WEB"]["status"] in ("ran", "not_applicable")
 
 
-def test_two_vias_on_one_spot_do_not_crash_and_leave_no_web() -> None:
+def test_two_vias_of_one_net_on_one_spot_are_one_hole() -> None:
     spec = board([(4, 0, 1.0, 1.0)], [(4, 0), (4, 0)])
+    assert lint(spec)[0] == []
+    assert lint(spec, params={"max_merged_holes": 1})[0] == []  # one antipad, no pair at all
+
+
+def test_a_doubled_via_beside_a_thin_web_gives_one_finding() -> None:
+    spec = board([(4, 0, 1.0, 1.0), (5.2, 0, 1.0, 1.0)], [(4, 0), (4, 0), (5.2, 0)])
+    vs, _ = lint(spec, params={"min_web_mm": 0.3})
+    assert [(v.extra["kind"], v.measured) for v in vs] == [("thin", nm(0.2))]
+    static, pl, routing = spec.build()
+    found, ctx = run(RULE, static, pl, routing, facts=simple_facts(static), params={"min_web_mm": 0.3})
+    assert RULE.instance_counts(static, pl, routing, {}, ctx, found) == (1, 1)
+
+
+def test_a_doubled_hole_in_a_merged_row_is_counted_once() -> None:
+    xs = [2.0, 3.2, 4.4]
+    spec = board([(3.2, 0, 3.4, 1.0)], [(x, 0) for x in xs] + [(3.2, 0)])
+    assert lint(spec)[0] == []  # three holes pass at the default row limit of 3
+    (v,) = lint(spec, params={"max_merged_holes": 2})[0]
+    assert v.extra["kind"] == "cluster" and v.extra["holes"] == 3
+
+
+def test_holes_of_two_nets_on_one_spot_do_not_crash_and_leave_no_web() -> None:
+    spec = board([(4, 0, 1.0, 1.0)], [(4, 0)])
+    spec.vias.append(via(4, 0, net="OTHER"))
     assert lint(spec)[0] == []  # one merged pair stays under the row limit
     (v,) = lint(spec, params={"max_merged_holes": 1})[0]
     assert v.extra["kind"] == "cluster" and v.extra["holes"] == 2 and v.measured == 0

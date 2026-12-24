@@ -13,9 +13,11 @@ field, and a CON-NET-LEN entry (its ``net``, or the net of its ``from`` and ``to
 uses the same set, except that it also treats the nets of a matched group with no stated limit as owned. Nets
 with more than 64 pads are skipped and noted as unknown. Class overrides of the ratios are written per net.
 
-Problems in the approved ``net_signals`` records are listed as unknowns of kind ``SIGNAL:...``: a pattern
-that names no net, a net in two records, a victim field without a datasheet basis. Their text names the
-record; since version 2 they carry no ``ids``, which hold component ids only.
+Problems in the approved ``net_signals`` records (a pattern that names no net, a net in two records, a
+victim field without a datasheet basis) are unknowns of kind ``SIGNAL:...``. Their text names the record;
+since version 2 they carry no ``ids``, which hold component ids only. Since version 3 this rule no longer
+lists them: the lint run lists them once (``_signal.record_issues``), also on an unrouted board and with the
+rule turned off, as the records apply to the other rules that read them either way.
 
 Measure: planar copper only. Via and through-hole barrels are not counted (ROUTE-VIA judges vias); pad
 traversals are, and zone traversals are in a two-pad hop. A net with two pads is judged for that one hop:
@@ -236,7 +238,7 @@ def _label(static: BoardStatic, r: PadRef) -> str:
 class RouteDetour(RoutingOnly):
     id = RULE_ID
     tier: Tier = "SOFT"
-    version = 2
+    version = 3
     default_priority: Priority | None = Priority.P2
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset({"tracks"})

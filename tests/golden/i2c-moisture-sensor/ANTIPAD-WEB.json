@@ -40,7 +40,7 @@
     "priority": "P3",
     "status": "ran",
     "tier": "SOFT",
-    "version": 1,
+    "version": 2,
     "weight": 1.0
   },
   "violations": []

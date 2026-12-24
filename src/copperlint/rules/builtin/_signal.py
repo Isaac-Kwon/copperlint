@@ -31,7 +31,7 @@ from decimal import Decimal
 from typing import Any, Final
 
 from copperlint.core.model import BoardStatic
-from copperlint.rules.base import Param, RuleContext
+from copperlint.rules.base import Param, RuleContext, Unknown
 from copperlint.rules.builtin._clock import read_clocks
 from copperlint.rules.builtin._intent import approved, as_map
 from copperlint.rules.builtin._mixed import (
@@ -257,7 +257,8 @@ def net_signals(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext
     """The merged record of every net an approved ``net_signals`` entry covers, in net-name order. A net
     pattern that matches no net, a net in two records and a victim field without a datasheet basis are
     reported as context unknowns (kinds ``SIGNAL:...``). Their text names the record (``net_signals/<id>``);
-    ``ids`` stays empty, because an unknown's ids are component ids and a record is not a component."""
+    ``ids`` stays empty, because an unknown's ids are component ids and a record is not a component. Rules
+    call this with a quiet context; the lint run reports the notes once, through :func:`record_issues`."""
     per_net: dict[str, list[_One]] = {}
     for n, e in enumerate(approved(intent, SECTION)):
         eid = str(e.get("id", f"{SECTION}{n}"))
@@ -282,6 +283,18 @@ def net_signals(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext
             )
         out[net] = _merge(net, ones)
     return out
+
+
+def record_issues(static: BoardStatic, intent: Mapping[str, Any]) -> tuple[Unknown, ...]:
+    """The notes :func:`net_signals` makes about the approved records (kinds ``SIGNAL:...``), for the lint
+    run to report once whatever rules run: the records apply to every rule that reads them, so their
+    problems do not depend on one rule running. Empty when the intent has no approved ``net_signals``
+    entry."""
+    if not approved(intent, SECTION):
+        return ()
+    sink = RuleContext("SIGNAL", 0.0, {})
+    net_signals(static, intent, sink)
+    return tuple(sink.unknowns)
 
 
 # --------------------------------------------------------------------------- speed rank
@@ -316,7 +329,7 @@ def _ranked(
     """``(rank, source)`` of every net: the one place the precedence of :func:`speed_rank` is written."""
     q = quiet(ctx)
     if recs is None:
-        recs = net_signals(static, intent, ctx)
+        recs = net_signals(static, intent, q)
     kinds = net_kinds(q)
     plane = plane_nets(q, static)
     dom = net_domains(static, intent, q)
@@ -404,7 +417,7 @@ def record_scope(
     """Nets a return-path or corner rule judges because an approved record says they are fast: the record
     decides the speed rank (source ``record:``), the rank is not quiet, and ``edge_rise_ps`` is at most
     ``max_rise_ps``. Empty when the intent has no approved ``net_signals`` entry. Unknowns of the record
-    reading are left to ROUTE-DETOUR (the context is a quiet view)."""
+    reading are reported once per lint run (:func:`record_issues`); the context here is a quiet view."""
     if not approved(intent, SECTION):
         return frozenset()
     q = quiet(ctx)
