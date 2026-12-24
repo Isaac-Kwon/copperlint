@@ -2,11 +2,13 @@
   "body": {
     "counts": {
       "connections": 3,
+      "force_closed": 0,
       "joins": {
         "solid": 0,
         "thermal": 0,
         "trace": 2
       },
+      "needs_sim": 0,
       "nets": 3,
       "partial_nets": 0,
       "routed": 3,
@@ -16,10 +18,12 @@
       "zones": 1
     },
     "fab": "none",
+    "fab_hash": "sha256:eddabb73e74a4815baa951177d914fc26ea551c4b577a54f69bd3f504da157fd",
     "files": {
       "copy": "tiny_out.kicad_pcb",
       "result": "route.example.json"
     },
+    "force_closed": [],
     "input_hash": "sha256:da14194b1898f625086e65cceb383d57d24e34f44545b9c420f28fd0a42ca5eb",
     "intent_hash": "sha256:3c5e0c471c7fc6a365572700e87eea09b8b733687a613e49085a987d4cb9f843",
     "joins": [
@@ -38,19 +42,24 @@
         "source": "default"
       }
     ],
-    "kernel_version": 0,
+    "kernel_version": 5,
     "lint_after": {
+      "ROUTE-OPEN": 0,
+      "ROUTE-VIA": 0,
       "TOMBSTONE": 0,
       "hard": 0,
-      "soft_cost": 22.251444,
+      "soft_cost": 23.397277,
       "state_hash": "sha256:a2f470f03583589b5ad3a474bd414da2280aa32033cf8340977aefb6eb5053ee"
     },
     "lint_before": {
+      "ROUTE-OPEN": 0,
+      "ROUTE-VIA": 0,
       "TOMBSTONE": 0,
       "hard": 0,
-      "soft_cost": 22.986412,
+      "soft_cost": 24.132245,
       "state_hash": "sha256:b03b784ffda01af6ecea44f5116c20bebbdcacfe6b8fd8af1ee4e2c76d541c8a"
     },
+    "needs_sim": [],
     "nets": [
       {
         "class": "Default",
@@ -135,6 +144,7 @@
         "net": "GND"
       }
     ],
+    "project_hash": "sha256:6cf3c2ab38543acd6c0e9a982200e6f0b1f22f4d526f0dbd55e6a4f7b016287e",
     "reproducible": true,
     "seed": 0,
     "stats": {
@@ -149,14 +159,14 @@
     }
   },
   "envelope": {
-    "body_hash": "sha256:07f675aca7ec8cd7ebde973b7ceaf460a00705fed653b8f59466ba900389346f",
-    "generated_at": "2026-12-14T19:54:47Z",
+    "body_hash": "sha256:6518b4582c8f0d8464fa5e18dfdd3d435de01868fcef0500acd4bd93f456f704",
+    "generated_at": "2026-12-24T05:14:37Z",
     "native": false,
     "tool": {
       "name": "copperlint",
       "version": "0.2.0"
     },
-    "wall_s": 0.031
+    "wall_s": 0.062
   },
   "schema": "copperlint/route@0"
 }

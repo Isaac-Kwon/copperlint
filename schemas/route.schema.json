@@ -27,7 +27,7 @@
     },
     "body": {
       "type": "object",
-      "required": ["input_hash", "intent_hash", "fab", "seed", "kernel_version", "reproducible", "params", "stats", "counts", "nets", "joins", "tombstone", "pours", "files", "notes"],
+      "required": ["input_hash", "intent_hash", "fab", "fab_hash", "project_hash", "seed", "kernel_version", "reproducible", "params", "stats", "counts", "nets", "force_closed", "needs_sim", "joins", "tombstone", "pours", "files", "notes"],
       "additionalProperties": false,
       "properties": {
         "input_hash": {"$ref": "#/$defs/hash"},
@@ -83,7 +83,7 @@
         },
         "counts": {
           "type": "object",
-          "required": ["nets", "connections", "routed", "unrouted", "partial_nets", "tracks", "vias", "zones", "joins"],
+          "required": ["nets", "connections", "routed", "unrouted", "partial_nets", "tracks", "vias", "zones", "force_closed", "needs_sim", "joins"],
           "additionalProperties": false,
           "properties": {
             "nets": {"$ref": "#/$defs/count"},
@@ -147,7 +147,7 @@
           }
         },
         "force_closed": {
-          "description": "HARD findings of the routed copy that are new or larger than on the input: connections the router closed although a HARD rule breaks. Reporting only; the lint report holds the finding.",
+          "description": "HARD findings of the routed copy that are new or larger than on the input: connections the router closed although a HARD rule breaks. Always written; an empty list means nothing was force-closed. Reporting only; the lint report holds the finding.",
           "type": "array",
           "items": {
             "type": "object",
