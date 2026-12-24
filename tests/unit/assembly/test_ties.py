@@ -1,4 +1,4 @@
-"""Ties and leaves: what may join a seed's leaf (AS-7), and the rule ids the ties cite."""
+"""Ties and leaves: what may join a seed's leaf, and the rule ids the ties cite."""
 
 from __future__ import annotations
 

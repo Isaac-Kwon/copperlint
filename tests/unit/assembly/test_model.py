@@ -1,4 +1,4 @@
-"""The assembly contract: example, semantic checks, resolution and review (AS-1, AS-3, AS-4, AS-5)."""
+"""The assembly contract: example, semantic checks, resolution and review."""
 
 from __future__ import annotations
 
@@ -122,9 +122,6 @@ def test_board_mismatch() -> None:
     assert err.value.code == "plan_board_mismatch"
 
 
-# AS-3 ------------------------------------------------------------------------------------------------
-
-
 def _board() -> tuple[BoardStatic, dict[str, Any], dict[str, Any]]:
     return build([ic("U1", ["+3V3"], ["S"]), cap("C1", "+3V3"), cap("C2", "+3V3"), res("R1", "S", "GND")])
 
@@ -189,9 +186,6 @@ def test_parts_in_no_cluster_are_loose() -> None:
     d = propose_plan(static, facts, intent, DEFAULT, None, board_file="b.kicad_pcb")
     plan = model.load_plan(d.doc, static, intent)
     assert [static.footprints[r].ref for r in plan.loose] == ["R1"]
-
-
-# AS-5 ------------------------------------------------------------------------------------------------
 
 
 def test_edit_of_a_hashed_field_drops_the_review() -> None:

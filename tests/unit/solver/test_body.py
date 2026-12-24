@@ -1,4 +1,4 @@
-"""Body candidates (AS-18)."""
+"""Body candidates."""
 
 from __future__ import annotations
 

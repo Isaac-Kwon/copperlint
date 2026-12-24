@@ -1,4 +1,4 @@
-"""The cluster proposer: nesting, splits, ids, order and determinism (AS-6, AS-8 to AS-10)."""
+"""The cluster proposer: nesting, splits, ids, order and determinism."""
 
 from __future__ import annotations
 
@@ -44,9 +44,6 @@ def test_draft_is_a_valid_plan() -> None:
     model.validate(d.doc)
     assert d.plan.plan_hash == d.doc["plan_hash"]
     assert d.plan.warnings == ()
-
-
-# AS-8 -------------------------------------------------------------------------------------------------
 
 
 def test_analog_channel_entry_makes_a_parent_block() -> None:
@@ -124,9 +121,6 @@ def test_sheet_blocks_follow_the_symbol_path() -> None:
     assert by["U3"]["parent"] == sheet_a["id"]  # a lone leaf of /A/C bubbles up to /A
     assert sheet_a["parent"] is None
     assert by["U4"]["parent"] is None  # one leaf on sheet D: no block
-
-
-# AS-9 -------------------------------------------------------------------------------------------------
 
 
 def test_big_leaf_is_split_into_a_core_and_satellite_leaves() -> None:
@@ -277,9 +271,6 @@ def test_the_sheet_split_follows_the_split_params() -> None:
     assert any(c["id"].startswith("sh-") for c in d.doc["clusters"]) and d.loose == ()
 
 
-# AS-10 ------------------------------------------------------------------------------------------------
-
-
 def _ordered_board() -> tuple[BoardStatic, dict[str, Any], dict[str, Any]]:
     parts = [
         conn("J1", ["IN", "GND"]),
@@ -336,9 +327,6 @@ def test_ids_survive_re_annotation() -> None:
     ids2 = {c["seed"]["id"]: c["id"] for c in d2.doc["clusters"] if c["seed"]}
     for seed, cid in ids2.items():
         assert ids1[seed] == cid
-
-
-# AS-6 -------------------------------------------------------------------------------------------------
 
 
 def _fixture(path: Path) -> tuple[BoardStatic, dict[str, Any], Any]:

@@ -17,8 +17,20 @@ TEXT_SUFFIXES = frozenset(
     {".html", ".htm", ".md", ".json", ".js", ".mjs", ".css", ".txt", ".xml", ".svg", ".yml", ".yaml", ".map"}
 )
 
+# Keep this family list in step with new planning id families, here and in the other guard
+# (scripts/check_site.py and tests/unit/test_repo_hygiene.py).
 # Built from parts so this file does not match itself in the repository hygiene test.
-PLANNING_ID = re.compile(r"(?<![A-Za-z-])(?:[DJQT]-\d{3}|M\d-A" + r"C\d+)\b")
+PLANNING_ID = re.compile(
+    r"(?<![A-Za-z-])(?:[DJQT]-\d{3}|M\d-A"
+    + r"C\d+|"
+    + r"(?:VA|VDU|DOC|TQ|LNR|LR|RP|RK|I9|R2|IT|FW|PR|WS|RT|ZC|AS|LG|FU|HL|WP|PF|PE|HP|FG|ZQ)-\d{1,3}[a-z]?)\b"
+)
+
+# The same families in a file name: lowercase or uppercase, separated by - or _ from the rest of the name.
+PLANNING_PATH_ID = re.compile(
+    r"(?<![A-Za-z0-9])(?:VA|VDU|DOC|TQ|LNR|LR|RP|RK|I9|R2|IT|FW|PR|WS|RT|ZC|AS|LG|FU|HL|WP|PF|PE|HP|FG|ZQ)[-_]\d{1,3}[a-z]?(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
 PRIVATE_PATH = re.compile(r"docs[\\/]+priv" + r"ate|[\\/]priv" + r"ate[\\/]", re.IGNORECASE)
 HOME_PATH = re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]+|(?<![\w.])/(?:home|Users)/[^/\s\"'<>]+/")
 
@@ -51,6 +63,8 @@ def scan_site(root: Path) -> list[str]:
         rel = path.relative_to(root).as_posix()
         if PRIVATE_PATH.search("/" + rel):
             problems.append(f"{rel}: private path in the file name")
+        if PLANNING_PATH_ID.search(rel):
+            problems.append(f"{rel}: planning id in the file name")
         if path.suffix.lower() not in TEXT_SUFFIXES:
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
