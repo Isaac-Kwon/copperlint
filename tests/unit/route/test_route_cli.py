@@ -15,7 +15,7 @@ from route_cli_support import board_text
 
 from copperlint.cli import main
 from copperlint.core.model import Track, Via
-from copperlint.io.kicad_file.kicad_cli import ENV_VAR
+from copperlint.io.kicad_file.kicad_cli import ENV_VAR, DrcRun
 from copperlint.io.kicad_file.reader import parse_board
 from copperlint.pipeline import PipelineError
 from copperlint.routing import _prune_dangling, route_file  # pyright: ignore[reportPrivateUsage]
@@ -172,7 +172,7 @@ def _hash_of(src: Path, out_dir: Path, **kw: Any) -> str:
     return res.result["envelope"]["body_hash"]
 
 
-def test_body_hash_moves_with_fab_project_and_refill_version(src: Path, tmp_path: Path) -> None:
+def test_body_hash_moves_with_fab_and_project(src: Path, tmp_path: Path) -> None:
     base = _hash_of(src, tmp_path / "base")
     assert _hash_of(src, tmp_path / "again") == base
     assert _hash_of(src, tmp_path / "fab_a", fab="jlcpcb_2l_standard") != _hash_of(
@@ -182,6 +182,35 @@ def test_body_hash_moves_with_fab_project_and_refill_version(src: Path, tmp_path
         json.dumps({"net_settings": {"classes": [{"name": "Default", "track_width": 0.3}]}}), encoding="utf-8"
     )
     assert _hash_of(src, tmp_path / "pro") != base
-    a = {"refill": {"kicad_version": "9.0.1"}}
-    b = {"refill": {"kicad_version": "9.0.2"}}
-    assert body_hash(a) != body_hash(b)
+
+
+class _FakeRefill:
+    """Stands in for kicad-cli: the refill returns the board text as it is, with an empty DRC report that
+    names ``version`` as the KiCad version."""
+
+    def __init__(self, version: str) -> None:
+        self.version = version
+
+    def refill_drc(self, text: str, **_: Any) -> tuple[str, DrcRun]:
+        return text, DrcRun({"kicad_version": self.version, "violations": [], "unconnected_items": []}, 0, "")
+
+
+def test_body_hash_moves_with_the_refill_version(
+    src: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two routes of one board that differ only in the KiCad version of the refill have different body hashes;
+    the same version gives the same hash."""
+    import copperlint.routing as routing
+
+    def routed(name: str, version: str) -> dict[str, Any]:
+        monkeypatch.setattr(routing, "_cli", lambda: _FakeRefill(version))
+        out_dir = tmp_path / name
+        out_dir.mkdir()
+        return route_file(src, out_dir / "out.kicad_pcb").result
+
+    one, same, other = routed("a", "9.0.1"), routed("b", "9.0.1"), routed("c", "9.0.2")
+    assert one["body"]["refill"] == {"kicad_version": "9.0.1"}
+    assert other["body"]["refill"] == {"kicad_version": "9.0.2"}
+    assert {**one["body"], "refill": None} == {**other["body"], "refill": None}  # nothing else differs
+    assert one["envelope"]["body_hash"] == same["envelope"]["body_hash"] == body_hash(one["body"])
+    assert other["envelope"]["body_hash"] != one["envelope"]["body_hash"]
