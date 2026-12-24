@@ -34,8 +34,9 @@ markdown_extensions:
   - pymdownx.superfences
 
 extra:
-  # Links are relative to the root of the build they appear in. The translated builds (scripts/build_docs.py, LANGUAGES)
-  # writes its own list, so the selector keeps the current page in both.
+  # Links are relative to the root of the build they appear in. Each translated build (scripts/build_docs.py, LANGUAGES)
+  # writes its own list, so the selector keeps the current page in every build; test_english_config_lists_every_language
+  # keeps this list in step.
   alternate:
     - {name: "English", link: "./", lang: en}
     - {name: "한국어", link: "ko/", lang: ko}

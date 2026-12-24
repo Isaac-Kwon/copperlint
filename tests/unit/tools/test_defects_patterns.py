@@ -1,4 +1,4 @@
-"""The LG-8 perturbations of the pattern test board: each one changes exactly the poses it names."""
+"""The perturbations of the pattern test board: each one changes exactly the poses it names."""
 
 from __future__ import annotations
 

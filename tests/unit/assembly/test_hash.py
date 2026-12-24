@@ -1,4 +1,4 @@
-"""``plan_hash`` covers the plan part only (AS-2)."""
+"""``plan_hash`` covers the plan part only."""
 
 from __future__ import annotations
 

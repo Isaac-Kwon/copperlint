@@ -1,4 +1,4 @@
-"""Sub-board frame and cluster staging (AS-15, AS-16, AS-17)."""
+"""Sub-board frame and cluster staging."""
 
 from __future__ import annotations
 

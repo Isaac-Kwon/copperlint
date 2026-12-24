@@ -17,11 +17,19 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 SELF = Path(__file__).resolve()
 
+# Keep this family list in step with new planning id families, here and in the other guard
+# (scripts/check_site.py and tests/unit/test_repo_hygiene.py).
 # Built from parts so this file does not match itself.
 _PLANNING_ID = re.compile(
     r"(?<![A-Za-z-])(?:[DJQT]-\d{3}|M\d-A"
     + r"C\d+|"
-    + r"(?:VA|VDU|DOC|TQ|LNR|LR|RP|RK|I9|R2|IT|FW|PR|WS|RT|ZC)-\d{1,3}[a-z]?)\b"
+    + r"(?:VA|VDU|DOC|TQ|LNR|LR|RP|RK|I9|R2|IT|FW|PR|WS|RT|ZC|AS|LG|FU|HL|WP|PF|PE|HP|FG|ZQ)-\d{1,3}[a-z]?)\b"
+)
+
+# The same families in a file name: lowercase or uppercase, separated by - or _ from the rest of the name.
+_PLANNING_PATH_ID = re.compile(
+    r"(?<![A-Za-z0-9])(?:VA|VDU|DOC|TQ|LNR|LR|RP|RK|I9|R2|IT|FW|PR|WS|RT|ZC|AS|LG|FU|HL|WP|PF|PE|HP|FG|ZQ)[-_]\d{1,3}[a-z]?(?![A-Za-z0-9])",
+    re.IGNORECASE,
 )
 
 
@@ -70,6 +78,11 @@ def test_no_planning_ids_or_home_paths_in_tracked_text() -> None:
             if _PLANNING_ID.search(line) or home.search(line):
                 bad.append(f"{path}:{lineno}: {line.strip()[:120]}")
     assert bad == [], "internal IDs or home paths in tracked files:\n" + "\n".join(bad)
+
+
+def test_no_planning_ids_in_tracked_file_names() -> None:
+    bad = [p for p in _tracked() if _PLANNING_PATH_ID.search(p)]
+    assert bad == [], f"planning ids in tracked file names: {bad}"
 
 
 def test_ci_steps_never_hide_a_failure() -> None:

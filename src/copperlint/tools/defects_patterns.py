@@ -1,4 +1,4 @@
-"""Known perturbations P1..P8 of the layout pattern test board (LG-8).
+"""Known perturbations P1..P8 of the layout pattern test board.
 
 Each perturbation changes exactly the poses it names and nothing else, so the recall matrix (LG-AC9) can say
 which rule must fire for which defect. The input is a mapping from logical part name (the names of
