@@ -2,7 +2,7 @@
 
 A pair whose coupled length ``x`` is above 0 and at most its allowance ``L`` has no finding. It is listed when
 one of two integer tests holds, with ``r = p / q`` the exact fraction of the ``sim_margin_ratio`` parameter
-(clamped to 0..1):
+(0 to 1; a value outside is refused as a bad parameter value, so the value applied is the value set):
 
 * ``near_allowance``: ``x * q >= L * (q - p)``, the run is within the margin below the allowance;
 * ``sensitive_victim``: the victim net has an approved ``net_signals`` record that
@@ -36,7 +36,8 @@ HEURISTIC_TAIL: Final = "; stays heuristic until per-net bandwidth / noise recor
 
 
 def ratio_pq(value: object) -> tuple[int, int]:
-    """``sim_margin_ratio`` as an exact fraction ``(p, q)`` between 0 and 1, read from its decimal text."""
+    """``sim_margin_ratio`` as an exact fraction ``(p, q)`` between 0 and 1, read from its decimal text. The
+    parameter's bounds keep it there; the clamp only guards a caller that builds a context by hand."""
     f = pp.frac(float(value))  # type: ignore[arg-type]
     f = min(max(f, pp.frac(0.0)), pp.frac(1.0))
     return f.numerator, f.denominator

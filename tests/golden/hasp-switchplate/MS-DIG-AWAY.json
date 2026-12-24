@@ -23,7 +23,7 @@
     "reason": "needs approved data_converters or references entries and at least one digital net in the intent",
     "status": "not_applicable",
     "tier": "SOFT",
-    "version": 2,
+    "version": 3,
     "weight": 3.0
   },
   "violations": []

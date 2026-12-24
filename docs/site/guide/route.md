@@ -97,7 +97,7 @@ connection, the two pins and a reason (for example `blocked: no path on the grid
   `ROUTE-OPEN`, `ROUTE-VIA` and `TOMBSTONE`.
 - `--verify-drc` runs the KiCad DRC on both and reports new findings. It needs `kicad-cli`.
 
-The router can close a connection although that breaks a HARD rule, for example a longer path than a length limit allows. Each such connection is listed under `force_closed` in the result file and printed as `FORCE-CLOSED` in the summary; the lint report of the copy holds the finding.
+The router can close a connection although that breaks a HARD rule, for example a longer path than a length limit allows. Each HARD finding closed that way is listed under `force_closed` in the result file, one entry per finding and routed net with the number of its connections, and printed as `FORCE-CLOSED` in the summary; `counts.force_closed` and the **Variants** tab count these entries. The lint report of the copy holds the finding.
 
 The result file also lists, under `needs_sim`, the coupled runs that `MS-DIG-AWAY`, `MS-CLK-ADC` and `NOISE-3W` pass because they lie within their allowance but close to it (within `sim_margin_ratio` below it, default 20 %), or, on a net whose approved `net_signals` record marks the victim as intolerant, because they reach `sim_margin_ratio` (default 20 %) of the allowance. A coupled run below that share is not listed, also on a sensitive net. The lint does not judge them: check them in a circuit simulation. The summary prints them as `NEEDS SIMULATION`. The list uses the default rule parameters (the route command takes no `--param`), so a lint run with overridden parameters can list other runs. It is information only and never changes a finding or a cost.
 

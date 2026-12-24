@@ -1,5 +1,5 @@
 ---
-translates: 251fbc4f1f83
+translates: 2ce44098d746
 ---
 
 # Routing di una copia
@@ -99,7 +99,7 @@ i due pin e un motivo (per esempio `blocked: no path on the grid`, `no drop via 
 Il codice di uscita è 2 per un errore di uso o di input, 1 quando `--verify-drc` trova nuovi reperti DRC, e 0 negli altri casi.
 **Un codice di uscita 0 non significa che ogni net sia instradato**: controlla il riepilogo o il file dei risultati.
 
-Il router può chiudere una connessione anche se ciò viola una regola HARD, per esempio un percorso più lungo del limite di lunghezza. Ogni connessione di questo tipo compare sotto `force_closed` nel file dei risultati e viene stampata come `FORCE-CLOSED` nel riepilogo; il rapporto di lint della copia contiene il rilievo.
+Il router può chiudere una connessione anche se ciò viola una regola HARD, per esempio un percorso più lungo del limite di lunghezza. Ogni rilievo HARD chiuso così compare sotto `force_closed` nel file dei risultati, una voce per rilievo e per net instradato con il numero delle sue connessioni, e viene stampato come `FORCE-CLOSED` nel riepilogo; `counts.force_closed` e la scheda **Variants** contano queste voci. Il rapporto di lint della copia contiene il rilievo.
 
 Il file dei risultati elenca anche, sotto `needs_sim`, i tratti accoppiati che `MS-DIG-AWAY`, `MS-CLK-ADC` e `NOISE-3W` lasciano passare perché restano entro il loro limite, ma vicini ad esso (entro `sim_margin_ratio` sotto di esso, 20 % di default), oppure, su una rete il cui record `net_signals` approvato segna la vittima come intollerante, perché raggiungono `sim_margin_ratio` (20 % di default) del limite. Un tratto accoppiato sotto questa quota non viene elencato, nemmeno su una rete sensibile. Il lint non li giudica: verificateli in una simulazione del circuito. Il riepilogo li stampa come `NEEDS SIMULATION`. L'elenco usa i parametri predefiniti delle regole (il comando route non ha `--param`): un lint con parametri modificati può quindi elencare altri tratti. È solo informativo e non cambia mai un esito né un costo.
 

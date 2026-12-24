@@ -210,6 +210,8 @@ def check_value(rule_id: str, name: str, param: Param, raw: object) -> ParamValu
         raise ParamError(f"{where}: value must be finite")
     if param.minimum is not None and raw < param.minimum:
         raise ParamError(f"{where}: {raw!r} is below the minimum {param.minimum:g}")
+    if param.maximum is not None and raw > param.maximum:
+        raise ParamError(f"{where}: {raw!r} is above the maximum {param.maximum:g}")
     if isinstance(param.default, int) and param.unit not in _REAL_UNITS:
         if raw != int(raw):
             raise ParamError(f"{where}: expected a whole number, got {raw!r}")
