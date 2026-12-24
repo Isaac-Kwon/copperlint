@@ -520,6 +520,51 @@ def _capsule_intervals(p: Pt, q: Pt, cap: Capsule) -> list[tuple[Decimal, Decima
     return out
 
 
+def segment_covered_intervals(p: Pt, q: Pt, shapes: Sequence[Shape]) -> list[tuple[Decimal, Decimal]]:
+    """Parameters ``t`` in ``[0, 1]`` along ``p -> q`` that lie inside the union of ``shapes``: disjoint
+    intervals in increasing order, ends as 50-digit ``Decimal`` (roots) or exact fractions (rings). Empty for
+    a zero-length segment."""
+    if p == q:
+        return []
+    with localcontext() as ctx:
+        ctx.prec = _PREC
+        ivs: list[tuple[Decimal, Decimal]] = []
+        sx0, sx1 = min(p[0], q[0]), max(p[0], q[0])
+        sy0, sy1 = min(p[1], q[1]), max(p[1], q[1])
+        for sh in shapes:
+            if isinstance(sh, Ring):
+                for f0, f1 in segment_polygon_intervals(p, q, sh):
+                    ivs.append(
+                        (
+                            Decimal(f0.numerator) / Decimal(f0.denominator),
+                            Decimal(f1.numerator) / Decimal(f1.denominator),
+                        )
+                    )
+            else:
+                r = sh.width // 2 + 1
+                if (
+                    max(sh.a[0], sh.b[0]) + r < sx0
+                    or min(sh.a[0], sh.b[0]) - r > sx1
+                    or max(sh.a[1], sh.b[1]) + r < sy0
+                    or min(sh.a[1], sh.b[1]) - r > sy1
+                ):
+                    continue
+                ivs.extend(_capsule_intervals(p, q, sh))
+        if not ivs:
+            return []
+        ivs.sort()
+        cur_lo, cur_hi = ivs[0]
+        merged: list[tuple[Decimal, Decimal]] = []
+        for lo, hi in ivs[1:]:
+            if lo <= cur_hi:
+                cur_hi = max(cur_hi, hi)
+            else:
+                merged.append((cur_lo, cur_hi))
+                cur_lo, cur_hi = lo, hi
+        merged.append((cur_lo, cur_hi))
+        return merged
+
+
 def polyline_covered_length(polyline: Sequence[Pt], shapes: Sequence[Shape], *, closed: bool = False) -> Nm:
     """Length of the polyline that lies inside the union of ``shapes`` (capsules and rings), in nm.
 
@@ -534,42 +579,12 @@ def polyline_covered_length(polyline: Sequence[Pt], shapes: Sequence[Shape], *, 
     with localcontext() as ctx:
         ctx.prec = _PREC
         for p, q in segs:
-            if p == q:
+            merged = segment_covered_intervals(p, q, shapes)
+            if not merged:
                 continue
-            ivs: list[tuple[Decimal, Decimal]] = []
-            sx0, sx1 = min(p[0], q[0]), max(p[0], q[0])
-            sy0, sy1 = min(p[1], q[1]), max(p[1], q[1])
-            for sh in shapes:
-                if isinstance(sh, Ring):
-                    for f0, f1 in segment_polygon_intervals(p, q, sh):
-                        ivs.append(
-                            (
-                                Decimal(f0.numerator) / Decimal(f0.denominator),
-                                Decimal(f1.numerator) / Decimal(f1.denominator),
-                            )
-                        )
-                else:
-                    r = sh.width // 2 + 1
-                    if (
-                        max(sh.a[0], sh.b[0]) + r < sx0
-                        or min(sh.a[0], sh.b[0]) - r > sx1
-                        or max(sh.a[1], sh.b[1]) + r < sy0
-                        or min(sh.a[1], sh.b[1]) - r > sy1
-                    ):
-                        continue
-                    ivs.extend(_capsule_intervals(p, q, sh))
-            if not ivs:
-                continue
-            ivs.sort()
-            cur_lo, cur_hi = ivs[0]
             covered = Decimal(0)
-            for lo, hi in ivs[1:]:
-                if lo <= cur_hi:
-                    cur_hi = max(cur_hi, hi)
-                else:
-                    covered += cur_hi - cur_lo
-                    cur_lo, cur_hi = lo, hi
-            covered += cur_hi - cur_lo
+            for lo, hi in merged:
+                covered += hi - lo
             seg_len = Decimal((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2).sqrt()
             total += covered * seg_len
         return int(total.to_integral_value(rounding=ROUND_HALF_EVEN))

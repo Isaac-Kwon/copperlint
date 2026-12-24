@@ -47,8 +47,9 @@ Stricter = Literal["lower", "higher"]
 class Param:
     """A rule parameter default with the unit and the source that justifies it.
 
-    Numeric parameters accept any finite number >= ``minimum`` (when set) as an override; string parameters
-    accept any string, or one of ``choices`` (when set). Overrides come from the intent or the ruleset.
+    Numeric parameters accept any finite number >= ``minimum`` and <= ``maximum`` (each when set) as an
+    override; string parameters accept any string, or one of ``choices`` (when set). Overrides come from the
+    intent or the ruleset.
     """
 
     default: ParamValue
@@ -63,6 +64,8 @@ class Param:
     lower bounds; ``None`` when there is no order (several instance values: the first key wins)."""
     board: bool = True
     """False = instance only (e.g. ``exempt``): a board-level or ruleset value is an error."""
+    maximum: float | None = None
+    """Largest value a numeric override may take (inclusive); ``None`` = no upper bound."""
 
 
 @dataclass(frozen=True, order=True, slots=True)

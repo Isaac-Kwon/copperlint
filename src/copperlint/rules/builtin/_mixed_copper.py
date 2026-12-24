@@ -5,11 +5,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from fractions import Fraction
 from math import isqrt
 
 from copperlint.copper import Capsule, CopperModel, Ring, polyline_covered_length, segment_polygon_intervals
-from copperlint.copper.kernels import Pt, isqrt_round, seg_seg_d2n
+from copperlint.copper.kernels import Pt, isqrt_round, seg_seg_d2n, segment_covered_intervals
 from copperlint.core.model import Polygon
 
 
@@ -116,13 +117,36 @@ def coupled_length(
 class Coupling:
     """What :func:`coupled_length` measured, with where and how closely: the layers with coupled length (stack
     index order), the smallest edge-to-edge gap (floor 0) and the track widths of the closest pair, and the
-    start of the longest coupled victim segment."""
+    start of the longest coupled stretch: the point of the victim segment where the longest run of it inside
+    the aggressor band begins (the aggressor span projected onto the victim), nm rounded half to even."""
 
     total: int
     layers: tuple[int, ...]
     gap: int
     widths: tuple[int, int]
     at: Pt | None
+
+
+def _longest_stretch(v: Seg, shapes: Sequence[Capsule]) -> tuple[Decimal, Pt] | None:
+    """Length and start point of the longest piece of segment ``v`` inside the union of ``shapes``; the first
+    one on a tie, ``None`` when no piece is inside."""
+    best: tuple[Decimal, Pt] | None = None
+    with localcontext() as ctx:
+        ctx.prec = 50
+        seg_len = Decimal((v.b[0] - v.a[0]) ** 2 + (v.b[1] - v.a[1]) ** 2).sqrt()
+        for lo, hi in segment_covered_intervals(v.a, v.b, shapes):
+            ln = (hi - lo) * seg_len
+            if best is None or ln > best[0]:
+                x = Decimal(v.a[0]) + lo * (v.b[0] - v.a[0])
+                y = Decimal(v.a[1]) + lo * (v.b[1] - v.a[1])
+                best = (
+                    ln,
+                    (
+                        int(x.to_integral_value(rounding=ROUND_HALF_EVEN)),
+                        int(y.to_integral_value(rounding=ROUND_HALF_EVEN)),
+                    ),
+                )
+    return best
 
 
 def coupled_detail(
@@ -135,7 +159,7 @@ def coupled_detail(
     total = 0
     layers: set[int] = set()
     best: tuple[int, int, int, int] | None = None  # (gap, centre distance, victim width, aggressor width)
-    longest = 0
+    longest = Decimal(0)
     at: Pt | None = None
     for v in victim:
         if v.via:
@@ -160,8 +184,9 @@ def coupled_detail(
             continue
         total += n
         layers.add(v.layer)
-        if n > longest:
-            longest, at = n, v.a
+        stretch = _longest_stretch(v, shapes)
+        if stretch is not None and stretch[0] > longest:
+            longest, at = stretch
         within: list[tuple[int, int, int, int]] = []
         every: list[tuple[int, int, int, int]] = []
         for g, d in near:
