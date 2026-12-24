@@ -3046,7 +3046,6 @@ export function varHeatTiles(route) {
   return out;
 }
 
-/** Connections named by force-closed entries, each net counted once (the entry count when that is 0): the CLI's rule. */
 /** Under a picture: what the routing preview knows ("coarse" without a full route). */
 export function varRouteLine(row, route) {
   const f = route?.full;

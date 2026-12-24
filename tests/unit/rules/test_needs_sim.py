@@ -334,6 +334,28 @@ def test_the_item_points_at_the_start_of_the_coupled_stretch() -> None:
     assert nm(11) < hit.at[0] < nm(12) and hit.at[1] == 0  # on the clock copper, where the AIN band begins
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_the_stretch_start_carries_across_a_vertex_of_the_victim(reverse: bool) -> None:
+    """The victim is two tracks meeting at x = 20 mm; the aggressor runs from 18 to 30 mm beside it. The run
+    is one stretch across the vertex, so the item points where the band enters the first track, not at the
+    vertex (the start of the longer piece). The second track drawn backwards joins the same way."""
+    second = trk(40, 0, 20, 0, w=0.2, net="AIN") if reverse else trk(20, 0, 40, 0, w=0.2, net="AIN")
+    spec = BoardSpec(
+        parts=[
+            PartSpec("U1", [PadSpec("1", (0, 0), "AIN"), PadSpec("2", (1, 0), "SCLK")], at=(0, 0)),
+            PartSpec("U2", [PadSpec("1", (0, 0), "CLK")], at=(40, 0)),
+        ],
+        tracks=[trk(0, 0, 20, 0, w=0.2, net="AIN"), second, trk(18, 0.5, 30, 0.5, w=0.2, net="CLK")],
+    )
+    b = finish(spec)
+    rule = MsDigAway()
+    ctx = RuleContext(
+        rule.id, 3.0, {}, facts=facts_of(b[0], {"U1": "ic", "U2": "ic"}), params={"max_coupled_mm": 15.0}
+    )
+    (it,) = rule.needs_simulation(b[0], b[1], b[2], dig_intent(), ctx)
+    assert abs(it.at[0] - (nm(18) - 331_662)) <= 1 and it.at[1] == 0
+
+
 def test_the_report_schema_accepts_the_item_and_refuses_an_unknown_field() -> None:
     import json
     from pathlib import Path

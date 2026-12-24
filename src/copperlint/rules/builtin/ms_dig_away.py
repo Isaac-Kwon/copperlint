@@ -15,10 +15,12 @@ allowance, or when the victim net has an approved ``net_signals`` record that ma
 is at least ``sim_margin_ratio`` of the allowance. The list is information only: no cost, nothing the solver
 optimises. Whether such a run is good enough is a circuit-simulation question.
 
-Since version 3 a needs-simulation item's ``at_mm`` is the start of the longest coupled stretch (where the
-aggressor band begins along the victim copper); version 2 gave the first end of the victim segment that held
-it. A ``sim_margin_ratio`` above 1 is refused as a bad parameter value instead of being reported with the
-given value while 1 was used.
+Since version 3 a needs-simulation item's ``at_mm`` is the start of the longest coupled stretch: where the
+victim copper enters the aggressor band. The band has round ends, so the point can sit up to one band radius
+before the aggressor's end projected onto the victim (``NOISE-3W`` gives the projection). Victim tracks of one
+layer that meet at a shared end count as one stretch across that vertex. Version 2 gave the first end of the
+victim segment that held it. A ``sim_margin_ratio`` above 1 is refused as a bad parameter value instead of
+being reported with the given value while 1 was used.
 
 Routed-only. Placement moves do not move copper, so ``delta_cost`` is zero and the placer holds the rule.
 """

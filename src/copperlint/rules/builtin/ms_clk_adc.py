@@ -20,9 +20,11 @@ record that marks it sensitive and the run is at least ``sim_margin_ratio`` of t
 information only: no cost, nothing the solver optimises. The link length and via checks are not coupling and
 are never listed.
 
-Since version 3 a needs-simulation item's ``at_mm`` is the start of the longest coupled stretch (where the
-analog net's band begins along the clock copper); version 2 gave the first end of the clock segment that held
-it. A ``sim_margin_ratio`` above 1 is refused as a bad parameter value instead of being reported with the given
+Since version 3 a needs-simulation item's ``at_mm`` is the start of the longest coupled stretch: where the
+clock copper enters the analog net's band. The band has round ends, so the point can sit up to one band radius
+before the analog track's end projected onto the clock copper (``NOISE-3W`` gives the projection). Clock tracks
+of one layer that meet at a shared end count as one stretch across that vertex. Version 2 gave the first end
+of the clock segment that held it. A ``sim_margin_ratio`` above 1 is refused as a bad parameter value instead of being reported with the given
 value while 1 was used.
 
 Routed-only: copper does not move with a part, so ``delta_cost`` is zero and the placer holds the rule.
