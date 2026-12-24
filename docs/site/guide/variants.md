@@ -16,16 +16,25 @@ the set then shows up in this tab.
 
 The same inputs give the same candidates, so a set can be made again with the same result.
 
+A set is kept in a `variants` folder beside the design intent (next to `assembly.yaml`), so the set and the record of
+a pick are still there after the daemon restarts. A new set of the same scope replaces the older one. The copies a
+full route makes stay in a temporary folder.
+
 For the whole board, each candidate takes every group off the board and places them all again, then tidies the loose
 parts. A group whose parts are held by tracks is not placed again, and the set lists it as kept; its parts that no
 track holds can still move a little when the loose parts are tidied. The set also
 carries the board as it is now, as a reference to compare with; it is not a candidate and cannot be picked.
+
+For a group inside another group, copperlint makes one run: such a group is placed again where it stands, and no
+strategy changes that, so the set has one candidate and the tab says so.
 
 A set that cannot be made says why at once, and no candidate is made:
 
 - there is no assembly plan (propose and approve one first);
 - tracks hold every part a run could move, or a part of every placed group (remove those tracks in KiCad);
 - nothing on the board was placed by Assemble yet (run Assemble first).
+
+If a set or a full route fails after it started, the tab says why above the table.
 
 ## Read the table
 
@@ -37,7 +46,7 @@ kept fixed (not placed again, with the reason); every other group of the scope w
 
 The rank puts fewer HARD findings first, then the size of them, then the coarse count of open links, then SOFT. The
 coarse count is an estimate. A candidate that was routed on a copy is ranked again among the routed ones by the lint
-of that copy. Other columns, such as spread, are only for reading. A candidate that did not finish says **failed**. One that hit its time limit (capped) shows a rank number but ranks after all finished ones. You cannot pick either of them (the window says "This candidate did not finish, so it cannot be picked"), and you cannot route either fully.
+of that copy. Other columns, such as spread, are only for reading. A candidate that did not finish says **failed**, shows no numbers (it sorts after the others) and says under its picture why it did not finish. One that hit its time limit (capped) shows a rank number but ranks after all finished ones. You cannot pick either of them (the window says "This candidate did not finish, so it cannot be picked"), and you cannot route either fully.
 
 ## Compare two
 
@@ -56,7 +65,8 @@ Toggles for the pictures:
 **Route fully (R)** routes the chosen candidate on a copy so that its picture shows real tracks. Routing is only a
 preview: the tracks are never applied to your board, and the copy is not kept beside it. The copy is made from the
 board as it is now in your session, so unsaved moves and tracks count. It routes with the net classes and via rules of
-the KiCad project file beside your board (`.kicad_pro`), as `copperlint route` does.
+the KiCad project file beside your board (`.kicad_pro`), as `copperlint route` does. When a set could not route a
+candidate on a copy, its picture says why (for example, KiCad was busy).
 
 If the router closed a connection although a HARD rule breaks, a warning under the picture says so and lists the
 first five of them. The route document of a candidate also lists, under `needs_sim`, the coupled runs that

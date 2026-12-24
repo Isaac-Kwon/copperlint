@@ -1,5 +1,5 @@
 ---
-translates: 1ecc896ae7c4
+translates: d88e1dd555ba
 ---
 
 # Varianti di piazzamento
@@ -21,9 +21,16 @@ può chiedere lo stesso con `run_placer` e l'argomento `variants`, e leggere il 
 
 Gli stessi input danno gli stessi candidati, quindi un insieme si può rifare con lo stesso risultato.
 
+Un insieme viene conservato in una cartella `variants` accanto al file dell'intento (accanto a `assembly.yaml`), quindi
+l'insieme e la traccia di una scelta ci sono ancora dopo un riavvio del daemon. Un nuovo insieme dello stesso scope
+sostituisce quello vecchio. Le copie di un instradamento completo restano in una cartella temporanea.
+
 Per tutta la scheda, ogni candidato toglie tutti i gruppi dalla scheda e li ripiazza tutti, poi sistema le parti
 sciolte. Un gruppo con parti tenute da piste non viene ripiazzato, e l'insieme lo elenca come mantenuto; le sue parti non tenute da piste possono ancora spostarsi un poco quando le parti sciolte vengono sistemate. L'insieme porta anche la
 scheda com'è ora, come riferimento per il confronto; non è un candidato e non si può scegliere.
+
+Per un gruppo dentro un altro gruppo copperlint fa una sola esecuzione: un gruppo così viene ripiazzato dove si trova, e
+nessuna strategia lo cambia; l'insieme ha quindi un solo candidato, e la scheda lo dice.
 
 Un insieme che non si può creare lo dice subito, e non viene creato alcun candidato:
 
@@ -31,6 +38,8 @@ Un insieme che non si può creare lo dice subito, e non viene creato alcun candi
 - le piste tengono ogni parte che un'esecuzione potrebbe spostare, o una parte di ogni gruppo piazzato (togli quelle
   piste in KiCad);
 - nulla sulla scheda è stato ancora piazzato da Assemble (esegui prima Assemble).
+
+Se un insieme o un instradamento completo fallisce dopo essere partito, la scheda dice perché sopra la tabella.
 
 ## Leggere la tabella
 
@@ -40,7 +49,7 @@ candidati instradati, **Routed** (completamento), **Vias** e **Open**. Quando si
 L'ordine mette prima chi ha meno violazioni HARD, poi la loro entità, poi il conteggio approssimato dei collegamenti
 aperti, poi SOFT. Il conteggio approssimato è una stima. Un candidato instradato su una copia viene riordinato tra gli
 instradati in base al lint di quella copia. Le altre colonne, come la dispersione, servono solo alla lettura. Un
-candidato che non è terminato mostra **failed**. Uno che ha raggiunto il limite di tempo (capped) mostra un numero di rango ma sta dopo tutti quelli terminati. Non puoi scegliere né l'uno né l'altro (la finestra dice «This candidate did not finish, so it cannot be picked»), né instradarli per intero.
+candidato che non è terminato mostra **failed**, non ha numeri (sta dopo gli altri) e sotto la sua immagine dice perché non è terminato. Uno che ha raggiunto il limite di tempo (capped) mostra un numero di rango ma sta dopo tutti quelli terminati. Non puoi scegliere né l'uno né l'altro (la finestra dice «This candidate did not finish, so it cannot be picked»), né instradarli per intero.
 
 ## Confrontarne due
 
@@ -58,7 +67,8 @@ Interruttori per le immagini:
 
 **Route fully (R)** instrada il candidato scelto su una copia, così la sua immagine mostra piste vere. L'instradamento è
 solo un'anteprima: le piste non vengono mai applicate alla tua scheda e la copia non resta accanto ad essa. La copia è fatta dalla scheda così com'è ora nella tua sessione, quindi contano gli spostamenti e le piste non salvati. L'instradamento usa le classi di net e le regole delle via del
-file di progetto KiCad accanto alla tua scheda (`.kicad_pro`), come `copperlint route`.
+file di progetto KiCad accanto alla tua scheda (`.kicad_pro`), come `copperlint route`. Quando un insieme non ha potuto
+instradare un candidato su una copia, la sua immagine dice perché (per esempio: KiCad era occupato).
 
 Se il router ha chiuso una connessione benché una regola HARD sia violata, un avviso sotto l'immagine lo segnala ed
 elenca le prime cinque. Il documento di routing di un candidato elenca anche, sotto `needs_sim`, i tratti accoppiati che `MS-DIG-AWAY`, `MS-CLK-ADC` e `NOISE-3W` lasciano passare senza giudicarli (le stesse voci del file dei risultati di route; le prime 50, il resto è contato in `needs_sim_more`). Verificali in una simulazione di circuito. La finestra mostra il conteggio sotto l'immagine, con le prime voci.

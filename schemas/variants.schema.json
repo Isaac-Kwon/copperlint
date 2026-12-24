@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://copperlint.dev/schemas/variants.schema.json",
   "title": "copperlint variants (index, variant, route)",
-  "description": "Placement candidates of one scope (the board or one cluster) kept beside the intent: index.json, <vid>.json, <vid>.route.json. Canonical JSON (sorted keys, no spaces, LF). mm = nm / 1e6, deg = mdeg / 1000. No timestamps except picked.at.",
+  "description": "Placement candidates of one scope (the board or one cluster) kept beside the intent, in variants/<set>/ next to assembly.yaml: index.json, <vid>.json, <vid>.route.json. They outlive a daemon restart; a new set of a scope replaces its older sets. Canonical JSON (sorted keys, no spaces, LF). mm = nm / 1e6, deg = mdeg / 1000. No timestamps except picked.at.",
   "type": "object",
   "required": ["schema", "kind"],
   "properties": {
@@ -18,7 +18,7 @@
     "vid": {"type": "string", "pattern": "^va-[0-9a-f]{10}$"},
     "sid": {"type": "string", "pattern": "^vs-[0-9a-f]{10}$"},
     "hash": {"type": "string", "minLength": 1},
-    "strategy_kind": {"enum": ["seed", "floor_order", "rotations", "region", "layout_from", "nearest_site"]},
+    "strategy_kind": {"enum": ["seed", "floor_order", "rotations", "region", "layout_from", "nearest_site"], "description": "region and layout_from are reserved: a request for them is refused until they are built."},
     "status": {"enum": ["ready", "failed", "capped"]},
     "scope": {
       "oneOf": [
@@ -160,6 +160,7 @@
           },
           "additionalProperties": false
         },
+        "note": {"type": "string", "minLength": 1, "maxLength": 300, "description": "Why the set has fewer runs than asked for (a cluster inside another cluster is placed again where it stands: one run, one candidate)."},
         "kept": {
           "description": "Clusters of the scope the runs did not place again, with the reason (copper: tracks hold one of its parts; hand_group, invalid_plan: the plan does not let it be placed again). Parts of such a cluster that no track holds can still move a little when the loose parts are tidied.",
           "type": "array",
@@ -231,6 +232,11 @@
         },
         "bodies": {"type": "object"},
         "statuses": {"type": "object", "additionalProperties": {"type": "string"}},
+        "on_copper": {
+          "description": "The assembly plan's progress.on_copper entries of moved parts the run changed, written with a pick (null: the entry goes), so copper a step put a part onto does not hold it afterwards.",
+          "type": "object",
+          "additionalProperties": {"oneOf": [{"type": "null"}, {"type": "object"}]}
+        },
         "score": {"$ref": "#/$defs/score"},
         "local": {
           "type": "object",

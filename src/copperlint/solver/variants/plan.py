@@ -1,7 +1,8 @@
 """Which runs make a variants set. Pure and deterministic: no clock, no randomness beyond ``run_seed``.
 
 A scope is ``"board"`` or a cluster id. The default strategy list of the scope is cycled in a fixed order
-until ``max_runs`` runs exist; the daemon runs them in run order (any number of workers at a time) until
+until ``max_runs`` runs exist (one run for a cluster inside another cluster: it is placed again where it
+stands, so no strategy varies it); the daemon runs them in run order (any number of workers at a time) until
 ``cut_index`` says the N-th distinct ``moves_hash`` is there, and ``dedup`` keeps the first N with distinct
 ``moves_hash``.
 """
@@ -19,6 +20,9 @@ T = TypeVar("T")
 BOARD: Final = "board"
 STRATEGIES: Final = ("seed", "floor_order", "rotations", "region", "layout_from", "nearest_site")
 """Fixed order of every strategy; the rank tie-break uses the index here."""
+NOT_BUILT: Final = ("region", "layout_from")
+"""Strategies the contract names but no run carries out yet: a request for one is refused, no default lists it
+(``region`` ran as a plain run, ``layout_from`` always failed)."""
 N_MIN: Final = 2
 N_MAX: Final = 8
 TOP_K_MAX: Final = 3
@@ -51,33 +55,33 @@ def check_request(request: Request) -> None:
     for s in request.strategies:
         if s not in STRATEGIES:
             raise ValueError(f"unknown strategy {s!r}")
+        if s in NOT_BUILT:
+            raise ValueError(f"strategy {s!r} is not built yet")
     if len(set(request.strategies)) != len(request.strategies):
         raise ValueError("strategies repeat")
 
 
-def default_strategies(scope: str, *, has_plan: bool, layout_from: bool = False) -> tuple[str, ...]:
-    """The scope's own list. ``layout_from``: the cluster has a source or counterparts to copy."""
+def default_strategies(scope: str, *, has_plan: bool) -> tuple[str, ...]:
+    """The scope's own list (none of ``NOT_BUILT``)."""
     if scope == BOARD:
         return ("floor_order", "seed", "rotations", "nearest_site") if has_plan else ("seed",)
-    base = ["seed", "rotations"]
-    if layout_from:
-        base.append("layout_from")
-    base.append("region")
-    return tuple(base)
+    return ("seed", "rotations")
 
 
 def max_runs(n: int) -> int:
     return RUN_FACTOR * n
 
 
-def plan_runs(scope: str, has_plan: bool, request: Request, *, layout_from: bool = False) -> list[Run]:
+def plan_runs(scope: str, has_plan: bool, request: Request, *, nested: bool = False) -> list[Run]:
     """Up to ``3n`` runs, strategies cycled in the request's order (the scope default when empty). A
-    strategy that appears again gets a new index, so a new seed; ``mode`` belongs to the caller."""
+    strategy that appears again gets a new index, so a new seed; ``mode`` belongs to the caller. ``nested``:
+    the scope is a cluster inside another cluster, which is placed again where it stands whatever the
+    strategy, so it gets one run (of the first strategy) and one candidate."""
     check_request(request)
-    kinds = request.strategies or default_strategies(scope, has_plan=has_plan, layout_from=layout_from)
+    kinds = request.strategies or default_strategies(scope, has_plan=has_plan)
     runs: list[Run] = []
     uses: dict[str, int] = {}
-    for i in range(max_runs(request.n)):
+    for i in range(1 if nested else max_runs(request.n)):
         kind = kinds[i % len(kinds)]
         k = uses.get(kind, 0)
         uses[kind] = k + 1

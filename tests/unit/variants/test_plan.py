@@ -15,13 +15,13 @@ from copperlint.solver.variants.plan import (
 def test_defaults_per_scope() -> None:
     assert default_strategies(BOARD, has_plan=True) == ("floor_order", "seed", "rotations", "nearest_site")
     assert default_strategies(BOARD, has_plan=False) == ("seed",)
-    assert default_strategies("c1", has_plan=True) == ("seed", "rotations", "region")
-    assert default_strategies("c1", has_plan=True, layout_from=True) == (
-        "seed",
-        "rotations",
-        "layout_from",
-        "region",
-    )
+    assert default_strategies("c1", has_plan=True) == ("seed", "rotations")  # region, layout_from: not built
+
+
+def test_a_cluster_inside_another_gets_one_run() -> None:
+    runs = plan_runs("c1", True, Request(n=4), nested=True)
+    assert [(r.index, r.kind) for r in runs] == [(0, "seed")]
+    assert runs[0] == plan_runs("c1", True, Request(n=4))[0]  # the first run of the same set
 
 
 def test_plan_runs_cycles_and_caps_at_3n() -> None:
@@ -39,8 +39,8 @@ def test_plan_runs_deterministic_and_seed_sensitive() -> None:
 
 
 def test_explicit_strategies_win() -> None:
-    runs = plan_runs(BOARD, True, Request(n=2, strategies=("region", "seed")))
-    assert [r.kind for r in runs[:3]] == ["region", "seed", "region"]
+    runs = plan_runs(BOARD, True, Request(n=2, strategies=("rotations", "seed")))
+    assert [r.kind for r in runs[:3]] == ["rotations", "seed", "rotations"]
 
 
 @pytest.mark.parametrize(
@@ -51,6 +51,8 @@ def test_explicit_strategies_win() -> None:
         Request(n=4, route_top_k=4),
         Request(n=4, strategies=("nope",)),
         Request(n=4, strategies=("seed", "seed")),
+        Request(n=4, strategies=("region",)),  # not built yet
+        Request(n=4, strategies=("seed", "layout_from")),
     ],
 )
 def test_bad_requests(bad: Request) -> None:
