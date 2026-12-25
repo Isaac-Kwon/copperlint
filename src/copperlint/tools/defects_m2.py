@@ -1476,7 +1476,6 @@ def gen_part_cross(ctx: D.BoardCtx, variant: int) -> list[Result]:
 
     kind = "part_cross"
     names = [CONTROL, "0.1mm", "0.5mm", "2mm"]
-    link = ctx.limits.mm("PART-AD", "link_gap_mm") or mm_to_nm(3.0)
     ics = [
         r
         for r in range(ctx.placement.n)
@@ -1517,7 +1516,9 @@ def gen_part_cross(ctx: D.BoardCtx, variant: int) -> list[Result]:
     allp = [[] for _ in range(ctx.placement.n)]
     for r, v in polys.items():
         allp[r] = list(v)
-    region = pa.derive_region(ca, allp, link)
+    # both partitions split their ground and have no region_mm: PART-AD measures the analog one by the one
+    # hull around its components
+    region = pa.outline_region([allp[r] for r in ca])
     if region is None:
         return skips(kind, variant, "no analog region", names)
     mover = cb[-1]

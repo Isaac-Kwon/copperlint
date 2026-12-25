@@ -6,14 +6,19 @@ least one analog partition is approved; with digital partitions alone it is not 
 ``region_mm`` polygon (KiCad board coordinates, converted with the board origin) or, when that is absent,
 the convex hulls of the clusters of its members' courtyards (courtyards of both sides projected onto the
 board; clusters by single linkage with courtyard gap <= ``link_gap_mm``). Boundary parts are members of no
-hull.
+hull. A partition whose ``ground_policy`` is ``split_at_boundary`` and that has no ``region_mm`` is measured
+by the outline its ground pour splits along instead (since version 3): one convex hull around the courtyards
+of all its ``components`` except its own boundary parts, the region GND-POLICY and PART-CROSS walk
+(``outline_region``, shared with GND-POLICY). Copper between two clusters of such a partition lies over the
+split ground, so it is inside the region; a part placed there is an intruder.
 
 Three kinds of finding, each with its own cost term:
 
 * intruder: a part that is not a member and not a boundary part, and whose courtyard penetrates the region,
   when it is a member of a partition of the other kind or (complement mode: an analog partition and no
   digital partition at all) when it shares no non-plane net with any member and belongs to no analog
-  partition. Depth = penetration depth, the maximum over the region's hulls. Cost ``1 + depth / L0``.
+  partition. A part whose courtyard shapes the region (a component of a split partition) never intrudes
+  into it. Depth = penetration depth, the maximum over the region's hulls. Cost ``1 + depth / L0``.
 * net: a non-plane net with no pin on a member or a boundary part of the partition and, when a partition of
   the other kind exists, at least one pin on that kind's members and none on this kind's (every other pin on
   unassigned parts or on boundary parts of other partitions), whose connection runs inside the region for
@@ -21,20 +26,34 @@ Three kinds of finding, each with its own cost term:
   net that ends at an isolator listed as a boundary part of the digital partition alone is still foreign to
   the analog partition (since version 2). The connection is the net's tracks and arcs when the net is fully
   routed (frozen: placement moves do not move copper) and else the MST of its pads, the same tree as CROSS.
-  Cost ``1 + length / L0``. A connection that passes between two clusters of a region derived from the
-  members is outside every hull and is not measured; on a ``split_at_boundary`` partition PART-CROSS judges
-  such a net on the outline the ground is split along.
+  Cost ``1 + length / L0``. A connection that passes between two clusters of a region derived from
+  clusters (no ``region_mm``, no split ground) is outside every hull and is not measured. When the net has
+  a pad strictly inside the region, the finding names that pad's part (``inside``, or ``shapes`` for a part
+  that shapes the outline): no route avoids the region then, so the fix moves the part out (unless it is
+  locked, shapes the outline, or is moved by its own intruder finding) instead of rerouting.
 * boundary: for a boundary part, ``d = max(distance from its courtyard to the region outline, gap to the
   regions of the other kind)``; ``d`` is 0 for a part that straddles the outline and touches the other
   side. Fires when ``d > boundary_tol_mm``; cost ``(d - tol) / tol``. The below-tolerance gradient is
   solver shaping only (``shaping``), never reported.
 
+This rule owns every finding about a net foreign to a partition and about a part of the other kind in its
+region, on every kind of outline. PART-CROSS judges the crossings of nets that must cross the outline, of a
+partition's own nets and of nets from parts outside every partition, and leaves the foreign nets here, so no
+defect is reported by both. The ``move_out`` fix of an intruder (and of a part named in ``inside``) carries a
+displacement that takes the part's courtyard hull out of every hull of the region (see ``escape``), plus
+``ESCAPE_MARGIN``, with the target rounded away from the region onto the placement grid
+(``board.placement_grid_mm``, default 0.1 mm, from the board's grid origin) so that a placer snapping the
+move to that grid keeps it clear. It does not look at other parts or at other regions. A part with a pad of
+the net inside the region that is itself a component of a split partition shapes the outline, so no move
+clears it: it is named under ``shapes`` and gets only ``adjust_region``. A part that is also an intruder of
+the same region gets its ``move_out`` from the intruder finding only.
+
 ``L0`` is the size constant of the board's parts (``isqrt`` of the sum of mount courtyard areas).
-``delta_cost`` is exact: a move recomputes the hulls only of the partitions the moved part is a member of,
-and for every other partition only the moved parts and the nets that touch them. The sum of deltas equals
-the full evaluation. A part without a courtyard is represented by the convex hull of its pad boxes (listed
-as an unknown). Not implemented: same-side-only regions (everything is projected), which the specification
-lists as optional.
+``delta_cost`` is exact: a move recomputes the hulls only of the partitions whose region the moved part
+shapes (a member, or a component of a split partition), and for every other partition only the moved parts
+and the nets that touch them. The sum of deltas equals the full evaluation. A part without a courtyard is
+represented by the convex hull of its pad boxes (listed as an unknown). Not implemented: same-side-only
+regions (everything is projected), which the specification lists as optional.
 
 Intent entries with ``status: proposed`` are ignored unless the parameter ``validity_include_proposed`` is
 set; that switch exists for validity runs on drafts mined from a corpus and is off by default.
@@ -53,7 +72,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from copperlint.copper.arcs import flatten_arc
-from copperlint.copper.kernels import Ring, polyline_covered_length
+from copperlint.copper.kernels import Ring, isqrt_round, polyline_covered_length
 from copperlint.core.geometry import (
     boundary_distance,
     gap,
@@ -95,6 +114,11 @@ KINDS = ("analog", "digital")
 _OTHER = {"analog": "digital", "digital": "analog"}
 EPSILON = 0.05
 """Weight of the below-tolerance boundary gradient used by the solver only."""
+ESCAPE_MARGIN = 10_000
+"""(heuristic) nm a ``move_out`` displacement adds beyond the region's outline (0.01 mm), before the target is
+rounded away from the region onto the placement grid."""
+DEFAULT_GRID_MM = 0.1
+"""The default of ``board.placement_grid_mm`` (the placer's and GRID-SNAP's default)."""
 
 PARAMS: Mapping[str, Param] = {
     "link_gap_mm": Param(
@@ -249,6 +273,138 @@ def derive_region(members: Sequence[int], polys: Sequence[Sequence[Polygon]], li
         if hull is not None:
             hulls.append(hull)
     return make_region(hulls)
+
+
+def outline_region(polys: Sequence[Sequence[Polygon]]) -> Region | None:
+    """One convex hull around every polygon of ``polys`` (the outline a split ground pour follows), None when
+    it has no area. GND-POLICY builds its split outline with this function, so both rules walk the same
+    hull."""
+    data = b"".join(p.pts.astype(np.int64, copy=False).tobytes() for ps in polys for p in ps)
+    if not data:
+        return None
+    hull = _hull_of(data)
+    return None if hull is None else make_region([hull])
+
+
+def _ccw_edges(pts: Sequence[Point]) -> list[tuple[Point, Point]]:
+    return [(pts[k], pts[(k + 1) % len(pts)]) for k in range(len(pts))]
+
+
+def _ray_interval(hull: Sequence[Point], n: Point) -> tuple[Fraction, Fraction] | None:
+    """The open interval of ``s`` for which ``s * n`` lies strictly inside the counter-clockwise convex
+    ``hull``; None when the ray misses its interior."""
+    lo: Fraction | None = None
+    hi: Fraction | None = None
+    for a, b in _ccw_edges(hull):
+        ex, ey = b[0] - a[0], b[1] - a[1]
+        k = ex * n[1] - ey * n[0]
+        c = ex * a[1] - ey * a[0]
+        if k == 0:
+            if c >= 0:
+                return None
+            continue
+        bound = Fraction(c, k)
+        if k > 0:
+            lo = bound if lo is None or bound > lo else lo
+        else:
+            hi = bound if hi is None or bound < hi else hi
+    if lo is None or hi is None or lo >= hi:
+        return None
+    return lo, hi
+
+
+def escape(
+    polys: Sequence[Polygon],
+    region: Region,
+    at: Point | None = None,
+    grid: int = 1,
+    grid_origin: Point = (0, 0),
+) -> tuple[int, int]:
+    """A translation (nm) that takes the convex hull of ``polys`` out of every hull of ``region``, lengthened
+    by ``ESCAPE_MARGIN``; ``(0, 0)`` when it is outside already or ``polys`` is empty. With the part's
+    position ``at`` and a ``grid`` above 1 nm, each coordinate of the target that the move changes is
+    rounded away from the region onto the grid (from ``grid_origin``), so that snapping it to the grid
+    keeps it clear; a coordinate the move does not change is left as it is.
+
+    Per hull the positions where the two overlap are the interior of the Minkowski difference; the
+    candidate directions are the outward normals of its edges and the four axes, and the travel along each
+    is the end of the overlap intervals the ray from the origin passes, in exact fractions. The shortest of
+    these wins; ties go to the first candidate in sorted order. For a region of one convex hull (a split
+    outline, a convex drawn region) that is the shortest move. With several hulls the best direction can be
+    none of the candidates, so the move can be longer than the shortest; it still clears every hull. A drawn
+    region that is not convex is taken by its convex hull, so the move can be longer than needed there too.
+    """
+    part = convex_hull(sorted({(int(a), int(b)) for p in polys for a, b in p.pts.tolist()}))
+    if not part:
+        return (0, 0)
+    diffs: list[list[Point]] = []
+    for h in region.hulls:
+        pts = {(int(a), int(b)) for a, b in h.pts.tolist()}
+        m = convex_hull(sorted({(hx - px, hy - py) for hx, hy in pts for px, py in part}))
+        if len(m) >= 3:
+            diffs.append(m)
+    dirs: set[Point] = {(1, 0), (-1, 0), (0, 1), (0, -1)}
+    for m in diffs:
+        for a, b in _ccw_edges(m):
+            nx, ny = b[1] - a[1], a[0] - b[0]
+            g = math.gcd(nx, ny)
+            if g:
+                dirs.add((nx // g, ny // g))
+    intervals = {n: [iv for m in diffs if (iv := _ray_interval(m, n)) is not None] for n in dirs}
+    if not any(lo < 0 < hi for ivs in intervals.values() for lo, hi in ivs):
+        return (0, 0)
+    best: tuple[Fraction, Point, Fraction] | None = None
+    for n in sorted(dirs):
+        t = Fraction(0)
+        moved = True
+        while moved:
+            moved = False
+            for lo, hi in intervals[n]:
+                if lo < t < hi:
+                    t, moved = hi, True
+        cost = t * t * (n[0] * n[0] + n[1] * n[1])
+        if best is None or cost < best[0]:
+            best = (cost, n, t)
+    assert best is not None
+    _, (nx, ny), t = best
+    length = isqrt_round(nx * nx + ny * ny)
+
+    def away(f: Fraction) -> int:
+        return -math.ceil(-f) if f < 0 else math.ceil(f)
+
+    dx = away(t * nx) + div_round(ESCAPE_MARGIN * nx, length)
+    dy = away(t * ny) + div_round(ESCAPE_MARGIN * ny, length)
+    if at is None or grid <= 1:
+        return dx, dy
+
+    def onto(v: int, d: int, o: int) -> int:
+        """``v`` rounded onto the grid in the direction ``d`` points (unchanged when ``d`` is 0)."""
+        if d == 0:
+            return v
+        k = (v - o) // grid if d < 0 else -((o - v) // grid)
+        return o + k * grid
+
+    return onto(at[0] + dx, dx, grid_origin[0]) - at[0], onto(at[1] + dy, dy, grid_origin[1]) - at[1]
+
+
+def placement_grid(static: BoardStatic, intent: Mapping[str, Any]) -> tuple[int, Point]:
+    """Pitch (nm) and board-local origin of the placement grid, read as the placer reads them:
+    ``board.placement_grid_mm`` (default ``DEFAULT_GRID_MM``) and ``board.grid_origin_mm``, else the board's
+    own grid origin."""
+    raw_board: Any = intent.get("board")
+    board: Mapping[str, Any] = cast("Mapping[str, Any]", raw_board) if isinstance(raw_board, Mapping) else {}
+    pitch = board.get("placement_grid_mm", DEFAULT_GRID_MM)
+    g = mm_to_nm(pitch if isinstance(pitch, (int, float)) and pitch > 0 else DEFAULT_GRID_MM)
+    raw: Any = board.get("grid_origin_mm")
+    ox, oy = static.origin
+    if isinstance(raw, (list, tuple)) and len(cast("Sequence[Any]", raw)) == 2:
+        pair = cast("Sequence[Any]", raw)
+        gx, gy = mm_to_nm(float(pair[0])), mm_to_nm(float(pair[1]))
+    elif static.grid_origin is not None:
+        gx, gy = static.grid_origin
+    else:
+        gx, gy = 0, 0
+    return max(1, g), (gx - ox, gy - oy)
 
 
 def _boxes(polys: Sequence[Polygon]) -> tuple[tuple[int, int, int, int], ...]:
@@ -407,6 +563,12 @@ class Spec:
     member_set: frozenset[int]
     eligible_set: frozenset[int]
     foreign_set: frozenset[str]
+    split: bool = False
+    """``split_at_boundary`` without ``region_mm``: the region is ``outline_region`` of ``outline``."""
+    outline: tuple[int, ...] = ()
+    """Rows whose courtyards shape a region derived from the parts: the members, or on a split partition
+    its components except its own boundary parts (as GND-POLICY reads them). Empty with ``region_mm``."""
+    outline_set: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -602,7 +764,7 @@ def _layout(
     comps = fact_components(ctx.facts)
     ox, oy = static.origin
 
-    raw: list[tuple[str, str, list[int], list[int], Region | None]] = []
+    raw: list[tuple[str, str, list[int], list[int], Region | None, bool, list[int]]] = []
     claimed: dict[int, str] = {}
     boundary_of: dict[str, list[int]] = {}
     boundary_all: set[int] = set()
@@ -620,13 +782,16 @@ def _layout(
     for e in entries:
         pid = str(e.get("id"))
         mem: list[int] = []
+        comp: set[int] = set()
         for tok in _strings(e, "components"):
             row = resolve_token(static, intent, tok)
             if row is None:
                 ctx.unknown("other", f"partition {pid}: component {tok!r} does not resolve")
-            elif row in boundary_all or row in mem:
                 continue
-            elif row in claimed:
+            comp.add(row)
+            if row in boundary_all or row in mem:
+                continue
+            if row in claimed:
                 ctx.unknown(
                     "PART-AD:overlapping_partitions",
                     f"{fps[row].ref} is in partitions {claimed[row]} and {pid}; kept in the first",
@@ -641,9 +806,12 @@ def _layout(
         if region_pts:
             pts = [(mm_to_nm(x) - ox, mm_to_nm(y) - oy) for x, y in region_pts]
             fixed = make_region([Polygon(np.array(pts, dtype=np.int64))])
-        raw.append((pid, str(e["kind"]), sorted(mem), sorted(boundary_of[pid]), fixed))
+        # a split ground follows one hull around the components but its own boundary parts (GND-POLICY's)
+        split = fixed is None and e.get("ground_policy") == "split_at_boundary"
+        outline = sorted(comp - set(boundary_of[pid])) if split else sorted(mem) if fixed is None else []
+        raw.append((pid, str(e["kind"]), sorted(mem), sorted(boundary_of[pid]), fixed, split, outline))
 
-    kinds_present = {k for _, k, _, _, _ in raw}
+    kinds_present = {rec[1] for rec in raw}
     active = "analog" in kinds_present
     nets, _ = routable_nets(static, ctx)
     net_pads: dict[str, tuple[tuple[int, int], ...]] = {n: tuple(p) for n, p in nets}
@@ -653,7 +821,7 @@ def _layout(
         for r in net_rows[n]:
             row_nets_l.setdefault(r, []).append(n)
     members_of_kind: dict[str, set[int]] = {k: set() for k in KINDS}
-    for _, k, mem, _, _ in raw:
+    for _, k, mem, *_ in raw:
         members_of_kind[k].update(mem)
     assigned: set[int] = set(boundary_all)
     for rows_k in members_of_kind.values():
@@ -682,7 +850,7 @@ def _layout(
 
     specs: list[Spec] = []
     complement_mode = "digital" not in kinds_present
-    for pid, kind, mem, bound, fixed in raw:
+    for pid, kind, mem, bound, fixed, split, outline in raw:
         opposite = tuple(j for j, rec in enumerate(raw) if rec[1] != kind)
         complement = complement_mode and kind == "analog"
         other_kind = _OTHER[kind]
@@ -697,7 +865,8 @@ def _layout(
             ]
         else:
             eligible = sorted(r for r in members_of_kind[other_kind] if not exempt_row[r])
-        eligible = [r for r in eligible if polys[r]]
+        # a part whose courtyard shapes the region is always inside it
+        eligible = [r for r in eligible if polys[r] and r not in outline]
         foreign: list[str] = []
         for n in sorted(net_rows):
             rows = net_rows[n]
@@ -717,6 +886,9 @@ def _layout(
                 frozenset(mem),
                 frozenset(eligible),
                 frozenset(foreign),
+                split,
+                tuple(outline),
+                frozenset(outline),
             )
         )
 
@@ -725,15 +897,14 @@ def _layout(
         if sp.fixed is not None:
             regions.append(sp.fixed)
             continue
-        placed = [r for r in sp.members if polys[r]]
-        if len(placed) < 2:
+        reg = _derived(sp, polys, link_gap)
+        if reg is None:
+            placed = [r for r in sp.outline if polys[r]]
+            what = "placed component(s)" if sp.split else "placed member(s)"
             ctx.unknown(
-                "PART-AD:tiny_partition",
-                f"partition {sp.pid} has {len(placed)} placed member(s); no region derived",
+                "PART-AD:tiny_partition", f"partition {sp.pid} has {len(placed)} {what}; no region derived"
             )
-            regions.append(None)
-            continue
-        regions.append(derive_region(placed, polys, link_gap))
+        regions.append(reg)
 
     return ZoneLayout(
         ctx,
@@ -751,6 +922,15 @@ def _layout(
         {n: tuple(v) for n, v in net_rows.items()},
         {r: tuple(v) for r, v in row_nets_l.items()},
     )
+
+
+def _derived(sp: Spec, polys: Sequence[Sequence[Polygon]], link_gap: int) -> Region | None:
+    """The region of a partition without ``region_mm``: the split outline, or the clusters' hulls of at
+    least two placed members."""
+    if sp.split:
+        return outline_region([polys[r] for r in sp.outline])
+    placed = [r for r in sp.members if polys[r]]
+    return derive_region(placed, polys, link_gap) if len(placed) >= 2 else None
 
 
 def build_state(
@@ -963,8 +1143,8 @@ def _evaluate(s: PartState, move: Move) -> PartState:
 
 
 def _moved(s: PartState, move: Move) -> PartState:
-    """``_evaluate`` without the cache: hulls only of the partitions the moved parts belong to, and a
-    partition whose hulls come out as before is updated like one the move does not touch."""
+    """``_evaluate`` without the cache: hulls only of the partitions whose region the moved parts shape,
+    and a partition whose hulls come out as before is updated like one the move does not touch."""
     pose = list(s.pose)
     polys = list(s.polys)
     boxes = list(s.boxes)
@@ -978,9 +1158,8 @@ def _moved(s: PartState, move: Move) -> PartState:
     regions = list(s.regions)
     changed: set[int] = set()
     for i, sp in enumerate(s.specs):
-        if sp.fixed is None and moved & sp.member_set:
-            placed = [r for r in sp.members if polys[r]]
-            new = derive_region(placed, polys, s.link_gap) if len(placed) >= 2 else None
+        if sp.fixed is None and moved & sp.outline_set:
+            new = _derived(sp, polys, s.link_gap)
             if new is not regions[i]:  # equal hulls give the same object
                 regions[i] = new
                 changed.add(i)
@@ -1051,7 +1230,7 @@ def _sums(s: PartState) -> _Sums:
 
 def _bound(s: PartState, move: Move) -> float:
     """Lower bound of ``delta_cost`` (weighted). A move changes only these terms, each >= 0, and new terms
-    only add: for a partition whose hull may change (no fixed region, a moved row among its members) all of
+    only add: for a partition whose hull may change (no fixed region, a moved row among ``outline``) all of
     its intrusion, net and boundary terms and the boundary terms of the partitions it is opposite to; for
     every other partition the terms of the moved rows and of their dynamic nets. The integer deltas are
     then at least minus those sums, and the float operations of ``delta_cost`` are monotone, so the result
@@ -1059,7 +1238,7 @@ def _bound(s: PartState, move: Move) -> float:
     sm = _sums(s)
     moved = set(move.rows)
     specs = s.specs
-    hull = [i for i, sp in enumerate(specs) if sp.fixed is None and not moved.isdisjoint(sp.member_set)]
+    hull = [i for i, sp in enumerate(specs) if sp.fixed is None and not moved.isdisjoint(sp.outline_set)]
     hull_set = set(hull)
     wide = set(hull)
     for j, sp in enumerate(specs):
@@ -1104,7 +1283,7 @@ def _bound(s: PartState, move: Move) -> float:
 class PartAd:
     id = "PART-AD"
     tier: Tier = "SOFT"
-    version = 2
+    version = 3
     default_priority: Priority | None = Priority.P1
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset()
@@ -1122,6 +1301,11 @@ class PartAd:
             ctx.not_applicable("no analog partition in the approved intent")
             return []
         ox, oy = s.origin
+        grid, grid_at = placement_grid(static, intent)
+
+        def way_out(r: int, reg: Region) -> tuple[int, int]:
+            return escape(s.polys[r], reg, (s.pose[r][0], s.pose[r][1]), grid, grid_at)
+
         out: list[Violation] = []
         for i, sp in enumerate(s.specs):
             reg = s.regions[i]
@@ -1130,6 +1314,7 @@ class PartAd:
             for r in sorted(s.intr[i], key=lambda q: s.keys[q]):
                 d = s.intr[i][r]
                 part_kind = next((o.kind for o in s.specs if r in o.member_set), "unassigned")
+                dx, dy = way_out(r, reg)
                 out.append(
                     Violation(
                         self.id,
@@ -1148,6 +1333,8 @@ class PartAd:
                             "region_kind": sp.kind,
                             "part_kind": part_kind,
                             "locked": s.locked[r],
+                            "dx": dx,
+                            "dy": dy,
                         },
                     )
                 )
@@ -1160,6 +1347,15 @@ class PartAd:
                     key=lambda q: s.keys[q],
                 )
                 first = max(inside, key=lambda it: it[1])[0] if inside else s.segs[n][0]
+                held: list[dict[str, Any]] = []
+                shapes: list[str] = []
+                for r in _rows_inside(s, n, reg):
+                    if r in sp.outline_set:  # it shapes the outline: moving it moves the outline too
+                        shapes.append(s.refs[r])
+                        continue
+                    hx, hy = way_out(r, reg)
+                    entry = {"ref": s.refs[r], "locked": s.locked[r], "dx": hx, "dy": hy}
+                    held.append({**entry, "intruder": r in s.intr[i]})
                 out.append(
                     Violation(
                         self.id,
@@ -1177,6 +1373,8 @@ class PartAd:
                             "partition": sp.pid,
                             "region_kind": sp.kind,
                             "routed": n not in s.dynamic,
+                            "inside": held,
+                            "shapes": shapes,
                         },
                     )
                 )
@@ -1295,10 +1493,35 @@ class PartAd:
             )
         if x.get("kind") == "net":
             how = "its copper runs" if x.get("routed") else "its ratsnest runs"
-            return (
-                f"Net {v.nets[0]} crosses the {region} region {x.get('partition')} "
-                f"for {mm:.1f} mm ({how} there)."
-            )
+            pid = x.get("partition")
+            head = f"Net {v.nets[0]} crosses the {region} region {pid} for {mm:.1f} mm ({how} there)"
+            held = list(x.get("inside") or ())
+            shapes = [str(r) for r in x.get("shapes") or ()]
+            if not held and not shapes:
+                return f"{head}."
+            parts = [head + "."]
+            if held:
+                refs = [str(h["ref"]) for h in held]
+                locked = [str(h["ref"]) for h in held if h.get("locked")]
+                names = ", ".join(refs)
+                sits = "is" if len(refs) == 1 else "are"
+                note = f" ({', '.join(locked)} locked: only a person moves a locked part)" if locked else ""
+                what = "it a part" if len(refs) == 1 else "them parts"
+                parts.append(
+                    f"{names} {sits} placed inside the region and the net ends there, so no route avoids it: "
+                    f"move {names} out of the region{note}, or make {what} of {pid}."
+                )
+            if shapes:
+                names = ", ".join(shapes)
+                one = len(shapes) == 1
+                it = "it" if one else "them"
+                parts.append(
+                    f"{names} {'is' if one else 'are'} listed among the components of {pid} and "
+                    f"{'shapes' if one else 'shape'} its outline, so no move clears it: list {it} as a "
+                    f"boundary part of {pid}, or take {it} out of {pid}'s components or out of the other "
+                    "partition."
+                )
+            return " ".join(parts)
         return (
             f"{ref} is {mm:.1f} mm from the {region} boundary of {x.get('partition')}; "
             f"it belongs on the boundary."
@@ -1308,9 +1531,25 @@ class PartAd:
         x = v.extra
         pid = str(x.get("partition", ""))
         if x.get("kind") == "intruder":
-            out = [] if x.get("locked") else [FixAction("move_out", {"ref": v.refs[0], "region": pid})]
-            return [*out, FixAction("adjust_region", {"region": pid, "ref": v.refs[0]})]
+            if x.get("locked"):
+                return [FixAction("adjust_region", {"region": pid, "ref": v.refs[0]})]
+            return _move_out(v.refs[0], int(x.get("dx", 0)), int(x.get("dy", 0)), pid)
         if x.get("kind") == "net":
+            held = list(x.get("inside") or ())
+            shapes = [str(r) for r in x.get("shapes") or ()]
+            if held or shapes:
+                # no route avoids a pad inside the region: the part moves (as an intruder would), unless its
+                # own intruder finding already moves it or it shapes the outline (only the intent can change)
+                out: list[FixAction] = []
+                for h in held:
+                    if h.get("intruder"):
+                        continue
+                    if h.get("locked"):
+                        out.append(FixAction("adjust_region", {"region": pid, "ref": str(h["ref"])}))
+                    else:
+                        out += _move_out(str(h["ref"]), int(h["dx"]), int(h["dy"]), pid)
+                out += [FixAction("adjust_region", {"region": pid, "ref": r}) for r in shapes]
+                return out
             if x.get("routed"):
                 return [FixAction("reroute_hint", {"net": v.nets[0]})]
             return [FixAction("run_placer", {"seed": 1})]
@@ -1322,6 +1561,27 @@ class PartAd:
 
 def _pin_rows(s: PartState, net: str) -> tuple[int, ...]:
     return tuple(sorted({r for r, _ in s.net_pads[net]}))
+
+
+def _rows_inside(s: PartState, net: str, region: Region) -> list[int]:
+    """Rows with a pad of ``net`` strictly inside a hull of ``region``, in key order: the net has to enter
+    the region to reach them, however it is routed."""
+    found: set[int] = set()
+    for r, pi in s.net_pads[net]:
+        c = pad_centres(s.fps[r], s.pose[r])[pi]
+        if any(ring.contains((int(c[0]), int(c[1]))) > 0 for ring in region.rings):
+            found.add(r)
+    return sorted(found, key=lambda q: s.keys[q])
+
+
+def _move_out(ref: str, dx: int, dy: int, pid: str) -> list[FixAction]:
+    """``move_out`` by the displacement found (when there is one), then ``adjust_region``."""
+    out = (
+        [FixAction("move_out", {"ref": ref, "dx_mm": nm_to_mm(dx), "dy_mm": nm_to_mm(dy)})]
+        if dx or dy
+        else []
+    )
+    return [*out, FixAction("adjust_region", {"region": pid, "ref": ref})]
 
 
 REGISTRY.register(PartAd())

@@ -120,7 +120,22 @@ def isolator_board(boundary_of: Sequence[str]) -> tuple[BoardStatic, Placement, 
     return static, pl, intent
 
 
-BOARDS = (mixed_board, _complement_board, _fixed_region_board, _own_tolerance_board, _boundary_row_board)
+def split_board() -> tuple[BoardStatic, Placement, dict[str, Any]]:
+    """The analog partition's ground split at its boundary: one hull around all its parts, which every move of
+    an analog part reshapes."""
+    static, pl, intent = mixed_board()
+    intent["partitions"][0]["ground_policy"] = "split_at_boundary"
+    return static, pl, intent
+
+
+BOARDS = (
+    mixed_board,
+    _complement_board,
+    _fixed_region_board,
+    _own_tolerance_board,
+    _boundary_row_board,
+    split_board,
+)
 
 
 def random_move(rng: random.Random, pl: Placement, n: int) -> Move:
