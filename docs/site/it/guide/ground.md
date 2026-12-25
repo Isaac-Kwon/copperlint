@@ -1,5 +1,5 @@
 ---
-translates: 5c81d978eb30
+translates: 1773470faf36
 ---
 
 # Piani di massa: lint, pour e refill
@@ -122,27 +122,25 @@ finestra, e il contorno è quello lungo cui il pour è diviso. `PART-CROSS` segn
 - ogni attraversamento fuori dalle finestre (costo: il numero);
 - più di `max_crossings` (2) attraversamenti di un net nelle finestre, un limite impostabile per net o per partizione;
 - su una partizione analogica, un net di segnale che l'intento non marca come analogico e i cui pin sono tutti su componenti fuori da ogni partizione, quando il suo rame entra nella partizione: ogni attraversamento conta, le finestre non lo scusano (i net di alimentazione di tali componenti non sono giudicati);
-- su un contorno `region_mm` disegnato o su una partizione `split_at_boundary`, un net i cui pin sono tutti sui componenti della partizione (membri o componenti di confine) ma il cui rame esce dal contorno e vi rientra: anche questi attraversamenti devono passare da una finestra;
-- su una partizione `split_at_boundary` senza `region_mm`, un net che PART-AD tratta come estraneo alla partizione (un pin sui componenti dell'altro tipo e nessuno su quelli di questa, per esempio un net digitale che passa tra i componenti analogici), quando il suo rame attraversa il contorno lungo cui il pour è diviso: ogni attraversamento conta, le finestre non lo scusano.
+- su un contorno `region_mm` disegnato o su una partizione `split_at_boundary`, un net i cui pin sono tutti sui componenti della partizione (membri o componenti di confine) ma il cui rame esce dal contorno e vi rientra: anche questi attraversamenti devono passare da una finestra.
 
 Una pista che attraversa e torna indietro entro `min_excursion_mm` (0,5) di rame, come un angolo tagliato, non conta. Dove
 due partizioni condividono un contorno, un attraversamento lì è giudicato una volta sola, rispetto alle finestre di
-entrambe, e segnalato una volta sola con entrambi gli id. Quando il net è estraneo a una delle due (l'ultimo caso qui
-sopra), l'attraversamento è segnalato una volta sola come attraversamento estraneo, con il solo id della partizione
-divisa: nessuna finestra dell'altra partizione lo scusa.
+entrambe, e segnalato una volta sola con entrambi gli id.
 
-In ogni altro caso un net estraneo alla partizione resta a PART-AD, che lo segnala se corre per più di
-`min_net_inside_mm` nella regione di PART-AD: il poligono `region_mm` o, in sua assenza, l'inviluppo di ciascun gruppo di
-componenti della partizione. Su una partizione divisa senza `region_mm` il pour è diviso lungo un unico inviluppo attorno
-a tutti i componenti, più ampio degli inviluppi dei gruppi. Una pista estranea tra due gruppi si trova quindi dentro il
-contorno di divisione e fuori dalla regione di PART-AD; per questo lì `PART-CROSS` conta gli attraversamenti del
-contorno di divisione. Un net estraneo che passa anche nell'inviluppo di un gruppo riceve una segnalazione da ciascuna
-regola: PART-AD per la lunghezza nell'inviluppo, `PART-CROSS` per gli attraversamenti del contorno di divisione.
+Un net estraneo alla partizione (un pin sui componenti dell'altro tipo e nessuno su quelli di questa, per esempio un net
+digitale che passa vicino ai componenti analogici) non è mai giudicato da `PART-CROSS`. PART-AD lo segnala se corre per
+più di `min_net_inside_mm` nella regione di PART-AD, e segnala come intruso un componente dell'altro tipo posto in quella
+regione. La regione di PART-AD è il poligono `region_mm`; in sua assenza, su una partizione `split_at_boundary`, il
+contorno lungo cui il pour è diviso (un unico inviluppo attorno a tutti i componenti della partizione, lo stesso contorno
+che usano anche `PART-CROSS` e `GND-POLICY`); altrimenti l'inviluppo di ciascun gruppo di componenti della partizione. Su
+una partizione divisa, una pista digitale tra due gruppi di componenti analogici e un componente digitale posto tra loro
+sono quindi segnalati una volta sola, da PART-AD.
 
-Un net estraneo che termina su un componente posto dentro il contorno di divisione (un componente digitale tra i
-componenti analogici) non può aggirarlo. La segnalazione indica allora il componente, e il rimedio è spostare il
-componente fuori dal contorno o farne un componente della partizione; un nuovo routing da solo non la elimina. Un
-componente bloccato è indicato come bloccato, e spetta a voi spostarlo.
+Un net estraneo che termina su un componente posto dentro la regione di PART-AD (un componente digitale tra i componenti
+analogici) non può aggirarla. La segnalazione di PART-AD indica allora il componente, e il rimedio è spostare il
+componente fuori dalla regione (un `move_out` della distanza che lo porta fuori) o farne un componente della partizione;
+un nuovo routing da solo non la elimina. Un componente bloccato è indicato come bloccato, e spetta a voi spostarlo.
 
 Elencate il convertitore, gli isolatori e i componenti del filtro di alimentazione come `boundary_components` di entrambe le
 partizioni che collegano: ogni linea che deve attraversare ha allora una finestra su ciascun lato, e anche un pour diviso si
@@ -166,11 +164,9 @@ restano come rilievi di lint da correggere. Vedi gli [schemi](../schemas/index.m
   inviluppi dei gruppi dei suoi componenti. Una pista che passa tra due gruppi attraversa anche quel contorno, e un net
   estraneo che passa tra due gruppi senza entrare in un inviluppo è fuori da quella regione: nessuna delle due regole lo
   segnala. Disegnate `region_mm` per una partizione i cui attraversamenti contano.
-- Su una partizione `split_at_boundary` senza `region_mm`, `PART-CROSS` segnala un net estraneo solo dove il suo rame
-  attraversa il contorno di divisione. Il rame dell'altro tipo che si trova interamente dentro quel contorno e fuori da
-  ogni inviluppo di gruppo (entrambi gli estremi su componenti posti tra i gruppi) non attraversa nulla, e PART-AD non
-  segnala un componente dell'altro tipo posto lì: nessuna delle due regole li segnala. Disegnate `region_mm` per una
-  tale partizione: PART-AD misura allora il rame e i componenti estranei rispetto al contorno disegnato.
+- Il `move_out` di una segnalazione di PART-AD porta il componente fuori solo dalla regione che nomina: non guarda gli
+  altri componenti né le altre regioni, e per una regione disegnata non convessa porta fuori dal suo inviluppo convesso,
+  quindi lo spostamento può essere più lungo del necessario.
 - Soglie, passi di griglia e di recinzione sono valori predefiniti euristici: un punto di partenza da sovrascrivere per
   scheda o per net, non un'approvazione.
 - Riempimento e cucitura richiedono `kicad-cli`: impostate `COPPERLINT_KICAD_CLI`, mettetelo nel `PATH` o lasciate

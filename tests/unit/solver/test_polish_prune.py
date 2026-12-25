@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import random
+from collections.abc import Callable
 from typing import Any
 
 import pytest
-from part_ad_support import mixed_board, random_move
+from part_ad_support import mixed_board, random_move, split_board
 from placer_helpers import FAB, RULESET
 from soft_board_builder import simple_facts
 
@@ -23,8 +24,8 @@ from copperlint.solver.place.polish import Polisher, accepts, tolerance
 REAL_EVALUATE = Evaluator.evaluate
 
 
-def _objective(config: PlaceConfig) -> tuple[Objective, Any, Any]:
-    static, pl, intent = mixed_board()
+def _objective(config: PlaceConfig, make: Callable[[], Any] = mixed_board) -> tuple[Objective, Any, Any]:
+    static, pl, intent = make()
     from copperlint.core.model import Routing
 
     rt = Routing()
@@ -33,9 +34,12 @@ def _objective(config: PlaceConfig) -> tuple[Objective, Any, Any]:
     return obj, (static, pl, rt, intent, facts), intent
 
 
-def test_unpruned_equals_full_and_pruned_is_never_accepted() -> None:
+@pytest.mark.parametrize("make", [mixed_board, split_board])
+def test_unpruned_equals_full_and_pruned_is_never_accepted(make: Callable[[], Any]) -> None:
+    # split_board: the analog ground is split at its boundary, so PART-AD's region is one hull that every
+    # move of an analog part reshapes
     config = PlaceConfig()
-    obj, (static, pl, *_), _ = _objective(config)
+    obj, (static, pl, *_), _ = _objective(config, make)
     assert "PART-AD" in obj.rule_ids
     rng = random.Random(7)
     n = len(static.footprints)
