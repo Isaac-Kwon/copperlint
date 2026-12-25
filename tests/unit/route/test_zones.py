@@ -1023,10 +1023,10 @@ def test_a_split_ground_without_a_drawn_region_is_crossed_on_the_pours_outline()
 
 @pytest.mark.parametrize("inside", [False, True])
 def test_a_foreign_net_of_a_split_outline_is_part_ad_s_alone(inside: bool) -> None:
-    """A net foreign to a split partition without ``region_mm`` is PART-AD's alone there (PART-CROSS does not
-    judge it on that partition): on zone ``ANA`` it is walled on the interior, or priced there when a pad of it
-    lies inside, and it has no gate bit on ``ANA``. No ``:foreign`` twin is built. (F stays an own net of DIG,
-    whose drawn outline PART-CROSS judges it on.)"""
+    """A net foreign to a split partition without ``region_mm`` is PART-AD's alone there (PART-CROSS does
+    not judge it on that partition): on zone ``ANA`` it is walled on the interior, or priced there when a pad
+    of it lies inside, and it has no gate bit on ``ANA``. No ``:foreign`` twin is built. (F stays an own net
+    of DIG, whose drawn outline PART-CROSS judges it on.)"""
     extra = [
         Part("D2", [("1", 0, 0, "F")], at=(5 * MM, -5 * MM)),
         Part("D3", [("1", 0, 0, "F")], at=(5 * MM, 13 * MM)),
@@ -1048,7 +1048,7 @@ def test_a_foreign_net_of_a_split_outline_is_part_ad_s_alone(inside: bool) -> No
     assert {z.role for z in plan.zones} <= {"inside", "unzoned", "shared", "body"}
     ana = next(z for z in plan.zones if z.id == "ANA")
     f = next(nz for nz in plan.nets if nz.net == "F")
-    assert not (f.wall_gate | f.price_gate) >> ana.index & 1, "no gate bit: PART-CROSS does not judge F on ANA"
+    assert not (f.wall_gate | f.price_gate) >> ana.index & 1, "no gate bit: PART-CROSS skips F on ANA"
     if inside:
         assert f.price_in >> ana.index & 1 and not f.wall_in >> ana.index & 1
         assert any(c.net == "F" and c.zone == "ANA" for c in plan.cost_only)
