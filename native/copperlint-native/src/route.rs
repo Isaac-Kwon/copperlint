@@ -207,6 +207,10 @@ const YIELD_MAX: i64 = 4000;
 const YIELD_KEEPS: i64 = 1000;
 /// Negotiation iterations without a smaller overused set before a walled net on it gives way (heuristic).
 const YIELD_STALL: i64 = 3;
+/// Negotiation iterations without a smaller overused set after which negotiation stops, once the present cost
+/// is at its cap and no net gave way (heuristic: twice the give-way stall, so a walled net on the overuse has
+/// had more than `YIELD_STALL` iterations to give way).
+const YIELD_STOP: i64 = 2 * YIELD_STALL;
 /// Zone masks are 16 bits.
 const MAX_ZONES: usize = 16;
 /// Bound of a zone weight, length or limit word (as the score formulas take).
@@ -1223,8 +1227,9 @@ struct Found {
     near_path: Vec<u32>,
     /// The cells `(x0, x1, y0, y1)` the search that gave this result was kept in.
     bounds: (usize, usize, usize, usize),
-    /// The result is the relaxed retry's, run because the walled search ended on its cap (not because the
-    /// walls leave no path): a later walled search may fit the cap.
+    /// The result is the relaxed retry's, run because a walled search of the connection ended on its cap (this
+    /// one, or an earlier one of the call, after which the walled search is skipped), not because the walls
+    /// leave no path.
     capped: bool,
     /// The search cost of `path` (its `g` at the target, the target's own cost included); 0 unless routed.
     cost: i64,
@@ -1588,7 +1593,8 @@ fn search_once(
 /// keeps the cheaper path.
 /// A net with walls takes one more search on the whole board with its walls as prices (the relaxed retry),
 /// with the units left, when `reach` is false (the flood under the walls
-/// reached no target: the walled search is skipped), or when the walled search ends with no path, or on its
+/// reached no target, or an earlier walled search of the connection in the call ended on its cap: the walled
+/// search is skipped), or when the walled search ends with no path, or on its
 /// cap while the stage has units left. The walled search (all its windows) may take half the per-search cap and
 /// the relaxed retry what is left of it, so one connection never takes more than the cap. Expansions add up.
 #[allow(clippy::too_many_arguments)]
@@ -1993,6 +1999,9 @@ struct Router<'a> {
     near_wall: Vec<i64>,
     /// The largest yield factor of the call (1000 without the section): the yield-scaled present cost divides by it.
     top: i64,
+    /// Per pin: its connection's walled search with occupancy as a cost (negotiation, the LNS's wished routes)
+    /// ended on its cap in this call, so its later searches go straight to the relaxed retry.
+    capped_at: Vec<bool>,
 }
 
 impl<'a> Router<'a> {
@@ -2043,6 +2052,7 @@ impl<'a> Router<'a> {
             lifted: vec![false; n_nets],
             near_wall: vec![0; n_nets],
             top: yields.and_then(|y| y.iter().copied().max()).unwrap_or(1000),
+            capped_at: vec![false; input.pin_ptr.len()],
         }
     }
 
@@ -2170,6 +2180,9 @@ impl<'a> Router<'a> {
                     reach = self.reach.flood(&self.grid, &self.occ, k, owner, legal, &zq, sources, targets);
                 }
             }
+            // a connection whose walled search ended on its cap earlier in the call skips it (heuristic: history
+            // and the present cost only rise over the iterations, so it would most likely end there again)
+            let skip = !legal && walled.is_some() && self.capped_at[pin];
             let mut query = Query {
                 k,
                 owner,
@@ -2184,7 +2197,7 @@ impl<'a> Router<'a> {
                 zone,
                 refs: self.refs.and_then(|r| RefQ::of(r, net)),
             };
-            let found = search(
+            let mut found = search(
                 &self.grid,
                 &self.p,
                 pres,
@@ -2193,8 +2206,14 @@ impl<'a> Router<'a> {
                 &mut query,
                 &mut self.memory,
                 &mut self.queue,
-                reach,
+                reach && !skip,
             )?;
+            if skip && reach {
+                found.capped = true;
+            }
+            if !legal && found.capped {
+                self.capped_at[pin] = true;
+            }
             self.used_total += found.used;
             // a search never uses more than the stage has left
             let fits = self.stage.spend(found.used);
@@ -2306,7 +2325,7 @@ impl<'a> Router<'a> {
 
     /// Selective rip-up (calls with ZONES only): in a negotiation iteration a
     /// net keeps its route without a search when it has been searched before, every connection is routed, it
-    /// (none by a relaxed retry that the walled search's cap set off: a later walled search may fit the cap), it
+    /// (none by a relaxed retry that a walled search's cap set off: that net is searched again), it
     /// has not given way since, no cell of its centre lines is covered by another net's halo now, and no search
     /// since its own freed a cell (a cell of an old halo that the new one does not cover) inside the union of
     /// the boxes its connections were searched in. Costs only rise elsewhere (history, present cost, others'
@@ -2390,7 +2409,7 @@ impl<'a> Router<'a> {
     /// (on a tie the last in the input order): its walls become prices for the rest of the call
     /// (`Some(true)`). With none: `Some(false)` when every overused cell lies on the centre line of a walled net
     /// that never gives way and no net that gave way holds one, so negotiation stops; `None` otherwise, it runs
-    /// on.
+    /// on (until `YIELD_STOP` iterations without a smaller overused set at the capped present cost).
     fn give_way(&mut self, over: &[usize], prints: &[Option<Print>], y: &[i64]) -> Option<bool> {
         let z = self.zones?;
         let per_class = self.hist.len();
@@ -2973,6 +2992,7 @@ impl<'a> Router<'a> {
                                 (least, stall) = (over.len(), 0);
                             }
                             Some(false) => break,
+                            None if stall >= YIELD_STOP && self.pres >= self.p.pres_cap => break,
                             None => {}
                         }
                     }

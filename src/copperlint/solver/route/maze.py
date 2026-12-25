@@ -374,8 +374,9 @@ class Found:
     bounds: tuple[int, int, int, int] = (0, 0, 0, 0)
     """The cells ``(x0, x1, y0, y1)`` the search that gave this result was kept in."""
     capped: bool = False
-    """The result is the relaxed retry's, run because the walled search ended on its cap (not because the
-    walls leave no path): a later walled search may fit the cap."""
+    """The result is the relaxed retry's, run because a walled search of the connection ended on its cap
+    (this one, or an earlier one of the call, after which the walled search is skipped), not because the
+    walls leave no path."""
     cost: int = 0
     """The search cost of ``path`` (its ``g`` at the target, the target's own cost included); 0 unless
     routed."""
@@ -403,7 +404,8 @@ def search(
     search in a box that holds the priced regions (``_wider``) keeps the cheaper path. Expansions add up over
     the tries. ``zone``: the net's zones.
     A net with walls takes one more search on the whole board with its walls as prices, with the units left,
-    when ``reach`` is false (``Reach`` found no target with the walls closed: the walled search is skipped),
+    when ``reach`` is false (``Reach`` found no target with the walls closed, or an earlier walled search of
+    the connection in the call ended on its cap: the walled search is skipped),
     when the walled search finds no path, or when it ends on its cap while the stage has units left. The
     walled search (all its windows) may take half of ``exp_search`` and the relaxed retry what is left of it,
     so one connection never takes more than ``exp_search``. ``refs``: what the net pays over gaps of its

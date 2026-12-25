@@ -16,7 +16,7 @@ from copperlint import _native
 from copperlint.solver.route import maze
 from copperlint.solver.route.grid import DIRS
 from copperlint.solver.route.maze import NO_PATH, ROUTED, Space, ZoneCells, ZoneQ
-from copperlint.solver.route.negotiate import YIELD_STALL, route_grid2_py
+from copperlint.solver.route.negotiate import YIELD_STALL, YIELD_STOP, route_grid2_py
 from copperlint.solver.route.obstacles import BLOCKED
 
 PARAMS = [1000, 1414, 200, 1000, 8000, 500, 1500, 200, 30, 2_000_000, 0, 0, 1_000_000, 1_000_000, 0, 0]
@@ -322,6 +322,42 @@ def test_a_closed_wall_is_relaxed_at_once_and_a_capped_walled_search_is_relaxed(
     assert (key_of(short)[1][0], short[2]) == (1, 20_000), "the relaxed search needs more than is left"
 
 
+def _skip_board(cap: int) -> list[Any]:
+    """40 x 30, one layer: net 0 along row 15, walled by column 20 but for row 0, and net 1 down column 24,
+    which it must get past; ``cap`` is the per-search cap."""
+    nx, ny = 40, 30
+    nets = [(15 * nx + 2, 15 * nx + nx - 3), (24, (ny - 1) * nx + 24)]
+    return board(nx, ny, 1, nets, [*PARAMS[:9], cap, *PARAMS[10:]])
+
+
+def _skip_section(mode: int) -> list[int]:
+    """Column 20 of the 40 x 30 board but its first row, walling (or pricing) net 0 only."""
+    nx, ny = 40, 30
+    body = [1, mode, 8000, 100_000, 1, ny - 1]
+    for y in range(1, ny):
+        body += [y * nx + nx // 2, 1]
+    body += [0, 0, *PART, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    return [4, len(body), *body]
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_a_walled_search_that_ended_on_its_cap_is_not_run_again_in_the_call(kernel: Kernel) -> None:
+    """Net 0's way round its wall (through row 0) is longer than half the cap allows, so its first walled
+    search ends on the cap and the relaxed one routes it through the wall. Negotiation then runs several
+    iterations while the two nets settle their crossing; in those the walled search is skipped and the
+    relaxed one runs with the whole cap, so the call spends half a cap more than the same call with the wall
+    as a price (cost mode), whose searches are the relaxed ones, and routes the same."""
+    cap = 5000
+    args = _skip_board(cap)
+    wall = call(kernel, args, _skip_section(2))
+    cost = call(kernel, args, _skip_section(1))
+    assert wall is not None and cost is not None
+    assert wall[1] == cost[1] > 2, "several iterations"
+    assert (wall[15], cost[15]) == (1, 0), "routed through its wall: relaxed"
+    assert wall[2] == cost[2] + cap // 2, "one capped walled search in the whole call"
+    assert conns(wall) == conns(cost)
+
+
 def test_python_and_native_agree_on_the_cases() -> None:
     if _native.NATIVE is None:
         pytest.skip("native kernel not built")
@@ -332,6 +368,11 @@ def test_python_and_native_agree_on_the_cases() -> None:
         zone_section(2, COLUMN, COLUMN, [65536, 65536, 0, 0, 1, 0], [[0, 1, 0, 0, 0]]),
     ):
         assert call(route_grid2_py, args, aux) == call(_native_call, args, aux)
+    for cap in (3000, 5000, 8000):
+        skip = _skip_board(cap)
+        for mode in (1, 2):
+            aux = _skip_section(mode)
+            assert call(route_grid2_py, skip, aux) == call(_native_call, skip, aux)
 
 
 # --------------------------------------------------------------------------- property: walls and retries
@@ -442,6 +483,18 @@ def test_the_retry_takes_the_units_left() -> None:
     assert tight.used <= free.used - 1
 
 
+def _at_cap(params: list[int] = PARAMS) -> int:
+    """The first negotiation iteration whose present cost is at its cap (500 growing by half to 1,000,000:
+    iteration 20)."""
+    pres, it = params[5], 1
+    while pres < params[13]:
+        pres, it = min(pres * params[6] // 1000, params[13]), it + 1
+    return it
+
+
+AT_CAP = _at_cap()
+
+
 def yield_section(factors: list[int]) -> list[int]:
     """``NET_YIELD`` for nets 0, 1, ... with these factors (1000 left out)."""
     body = [v for net, f in enumerate(factors) if f != 1000 for v in (net, f)]
@@ -538,6 +591,13 @@ def test_python_and_native_agree_on_the_yield_cases() -> None:
     ):
         args = board(*size, 1, nets)
         assert call(route_grid2_py, args, aux) == call(_native_call, args, aux)
+    # the stop once the present cost is at its cap
+    masks = [[1, 0, 0, 0, 0], [1, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]
+    zone = zone_section(2, CONTESTED_ZONE, [], PART, masks)
+    for factors in ([500, 500, 1000, 1000], [2000, 1000, 1000, 1000]):
+        args = _crossing_below(3)
+        aux = [*zone, *yield_section(factors)]
+        assert call(route_grid2_py, args, aux) == call(_native_call, args, aux)
 
 
 CROSSING = [(6, 11), (1, 31), (24, 29)]
@@ -573,27 +633,29 @@ def test_a_net_that_never_gives_way_does_not_stop_negotiation_while_other_overus
     kernel: Kernel,
 ) -> None:
     """Both walled nets of the contested rows never give way, and two unwalled nets cross below them: the
-    overuse is not only the walls', so negotiation runs on to the cap instead of stopping at the stall."""
+    overuse is not only the walls', so negotiation runs on past the first stall, until ``YIELD_STOP``
+    iterations without a smaller overused count at the capped present cost."""
     args = _crossing_below(3)
     masks = [[1, 0, 0, 0, 0], [1, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]
     zone = zone_section(2, CONTESTED_ZONE, [], PART, masks)
     out = call(kernel, args, [*zone, *yield_section([500, 500, 1000, 1000])])
     assert out is not None
     assert yielded(out) == []
-    assert out[1] == 30, "no stop at the first stall"
+    assert AT_CAP > 1 + YIELD_STOP
+    assert out[1] == AT_CAP, "no stop at the first stall, the stop once the present cost is at its cap"
 
 
 @pytest.mark.parametrize("kernel", KERNELS)
 def test_a_walled_net_whose_overuse_is_away_from_its_wall_does_not_give_way(kernel: Kernel) -> None:
     """Net 2 (factor 2000) is walled from a zone in a corner far from the one cell it must share with net 3:
-    giving its wall away would not help, so it keeps it and negotiation runs on to the cap."""
+    giving its wall away would not help, so it keeps it and negotiation runs on to the stall stop."""
     args = _crossing_below(3)
     masks = [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [1, 0, 0, 0, 0], [0, 0, 0, 0, 0]]
     zone = zone_section(2, [(0, 1)], [], PART, masks)
     out = call(kernel, args, [*zone, *yield_section([1000, 1000, 2000, 1000])])
     assert out is not None
     assert yielded(out) == [], "the shared cell does not touch its wall"
-    assert out[1] == 30
+    assert out[1] == AT_CAP
 
 
 @pytest.mark.parametrize("kernel", KERNELS)
@@ -657,14 +719,15 @@ def test_a_net_that_never_gives_way_keeps_its_wall_on_moving_cells(kernel: Kerne
 @pytest.mark.parametrize("kernel", KERNELS)
 def test_a_walled_net_whose_route_holds_no_overused_cell_does_not_give_way(kernel: Kernel) -> None:
     """Net 0 (the largest factor) is walled off its row and routes clear of the cell nets 2 and 3 must share:
-    it keeps its wall, the unwalled pair is not the walls' overuse, and negotiation runs on to the cap."""
+    it keeps its wall, the unwalled pair is not the walls' overuse, and negotiation runs on to the stall
+    stop."""
     args = _crossing_below(3)
     masks = [[1, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]
     zone = zone_section(2, CONTESTED_ZONE, [], PART, masks)
     out = call(kernel, args, [*zone, *yield_section([2000, 1000, 1000, 1000])])
     assert out is not None
     assert yielded(out) == []
-    assert out[1] == 30
+    assert out[1] == AT_CAP
 
 
 # --------------------------------------------------------------------------- the CROSS section (tag 7)
