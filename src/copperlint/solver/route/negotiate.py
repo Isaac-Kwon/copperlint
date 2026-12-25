@@ -820,8 +820,9 @@ def _route(
             goal = pin_access(p)
             sources, targets = (goal, {}) if pour else (tree, goal)
             reach = flood is None or not sources or not targets or flood.reaches(sources, targets)
-            # a connection whose walled search ended on its cap earlier in the call skips it (heuristic: history
-            # and the present cost only rise over the iterations, so it would most likely end there again)
+            # a connection whose walled search ended on its cap earlier in the call skips it (heuristic:
+            # history and the present cost only rise over the iterations, so it would most likely end there
+            # again)
             skip = not legal and flood is not None and p in capped_at
             found = search(
                 space,
