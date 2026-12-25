@@ -23,7 +23,7 @@ from .test_events import Stream
 from .ui_fake import create_live_fake
 
 ORIGIN = "http://127.0.0.1:{port}"
-PARAMS = {"sid": "s1", "job": "j1", "n": "1", "cid": "c1", "lid": "0123abcd"}
+PARAMS = {"sid": "s1", "job": "j1", "n": "1", "cid": "c1", "lid": "0123abcd", "vid": "va-0123456789"}
 # reaching out from the test machine is not what this test is about: the model list asks an LLM server, the
 # instance list probes running KiCad windows
 NO_NETWORK = {"/api/v1/chat/models", "/api/v1/kicad/instances"}

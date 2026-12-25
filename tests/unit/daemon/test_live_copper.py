@@ -14,6 +14,9 @@ from copperlint.daemon.errors import ServiceError
 
 from .boards import FAST, live_session, wait_for
 
+# a new state means the board was read and linted again: under 1 s alone, several times that while the
+# whole suite runs in parallel, so the wait is only an upper bound
+RELINT_S = 20.0
 OPTS = dataclasses.replace(
     FAST, copper_min_s=0.05, copper_max_s=0.2, copper_debounce_s=0.1, copper_debounce_max_s=0.6
 )
@@ -41,7 +44,7 @@ def test_a_new_track_is_linted_without_lint_now(tmp_path: Path) -> None:
         reads = s.stats["static_reads"]
         backend.user_edit_copper("tracks", [TRACK])
         wait_for(lambda: ev.of("copper_changed"), timeout=3.0)
-        wait_for(lambda: s.info()["state_hash"] != before, timeout=3.0)
+        wait_for(lambda: s.info()["state_hash"] != before, timeout=RELINT_S)
         assert s.stats["static_reads"] > reads
         assert ev.of("copper_changed")[0]["counts"]["tracks"] == 1
         states = [d for d in ev.of("state") if d["source"] == "user"]
@@ -113,9 +116,9 @@ def test_undoing_a_copper_edit_is_noticed_too(tmp_path: Path) -> None:
         _watched(s)
         h0 = s.info()["state_hash"]
         backend.user_edit_copper("tracks", [TRACK])
-        wait_for(lambda: s.info()["state_hash"] != h0, timeout=3.0)
+        wait_for(lambda: s.info()["state_hash"] != h0, timeout=RELINT_S)
         backend.run_action("common.Interactive.undo")
-        wait_for(lambda: s.info()["state_hash"] == h0, timeout=3.0)
+        wait_for(lambda: s.info()["state_hash"] == h0, timeout=RELINT_S)
         assert len(ev.of("copper_changed")) == 2
     finally:
         s.close()

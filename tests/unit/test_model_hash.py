@@ -402,6 +402,7 @@ ALLOWED_CORE_IMPORTS = {
     "numbers",
     "numpy",
     "re",
+    "threading",  # the lock of the prepared-outline cache in geometry.py
     "typing",
     "copperlint",
 }
