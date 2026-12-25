@@ -11,6 +11,7 @@ from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.runtime import Config, ConfigError
 from copperlint.daemon.security import HTML_CSP, validate_client_path, validate_export_dest
 
+from .boards import wait_for
 from .conftest import BOARD, EXAMPLE_REPORT, Running
 
 FIXED = (
@@ -316,10 +317,16 @@ def test_s9_logs_hold_no_secrets(running: Running, tmp_path: Path) -> None:
         origin=f"http://127.0.0.1:{running.port}",
     )
     running.request("GET", f"/api/v1/health?token={running.token}", bearer=None)
-    for h in running.server.logger.handlers:
-        h.flush()
-    logs = "\n".join(p.read_text(encoding="utf-8") for p in running.paths.run_dir.glob("daemon.log*"))
-    assert "GET /api/v1/health" in logs
+
+    def logged() -> str:
+        """The log once it holds the health request, else ''. The handler logs a request after it wrote
+        the answer (the line holds the time taken), so the client can read the log before the line."""
+        for h in running.server.logger.handlers:
+            h.flush()
+        text = "\n".join(p.read_text(encoding="utf-8") for p in running.paths.run_dir.glob("daemon.log*"))
+        return text if "GET /api/v1/health" in text else ""
+
+    logs = wait_for(logged)
     assert (
         "launch: opened a browser window with fake-opener" in logs and "launch code presented twice" in logs
     )

@@ -82,16 +82,28 @@ def test_nothing_is_read_while_nobody_looks(tmp_path: Path) -> None:
         s.close()
 
 
-def test_a_burst_of_copper_edits_is_one_relint(tmp_path: Path) -> None:
-    s, backend, ev, _b = live_session(tmp_path, OPTS)
+def test_a_burst_of_copper_edits_is_one_relint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # no max-wait cut-off: the burst ends when the edits do, however slowly a loaded machine polls
+    s, backend, ev, _b = live_session(tmp_path, dataclasses.replace(OPTS, copper_debounce_max_s=600.0))
     try:
         _watched(s)
-        for k in range(4):
-            backend.user_edit_copper("tracks", [TRACK.replace("130.0", f"13{k}.0")])
-            time.sleep(0.03)
-        wait_for(lambda: ev.of("copper_changed"), timeout=3.0)
-        time.sleep(0.6)
+        edits = [[TRACK.replace("130.0", f"13{k}.0")] for k in range(4)]
+        read = backend.copper_signature
+
+        def edit_then_read():  # type: ignore[no-untyped-def]
+            # one edit before each poll, so every poll of the burst sees a new state; a test thread that
+            # sleeps between edits can be held up past the settle time and split the burst in two
+            if edits:
+                backend.user_edit_copper("tracks", edits.pop(0))
+            return read()
+
+        monkeypatch.setattr(backend, "copper_signature", edit_then_read)
+        wait_for(lambda: ev.of("copper_changed"), timeout=RELINT_S)
+        assert not edits
+        polls = s.stats["copper_polls"]
+        wait_for(lambda: s.stats["copper_polls"] >= polls + 3, timeout=RELINT_S)
         assert len(ev.of("copper_changed")) == 1
+        assert ev.of("copper_changed")[0]["counts"]["tracks"] == 1
     finally:
         s.close()
 

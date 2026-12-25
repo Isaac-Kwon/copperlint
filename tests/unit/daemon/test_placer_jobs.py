@@ -16,7 +16,7 @@ from copperlint.solver.place import PlaceConfig
 from copperlint.solver.place.explain import PLACE_STAGES, Recorder
 
 from .boards import wait_for
-from .test_flow_session import OFF_BOARD, _job_done, _unrouted_session  # pyright: ignore[reportPrivateUsage]
+from .test_flow_session import JOB_S, OFF_BOARD, _job_done, _unrouted_session  # pyright: ignore[reportPrivateUsage]
 
 
 def test_choose_mode_follows_the_share_of_parts_outside_the_outline() -> None:
@@ -197,7 +197,7 @@ def test_a_cancel_before_the_step_started_applies_nothing(
         before = s.info()["placement_hash"]
         job = s.run_placer("scratch", 1, "agent:t")
         j = wait_for(
-            lambda: (v := s.job(job))["status"] in ("done", "failed", "cancelled") and v, timeout=60.0
+            lambda: (v := s.job(job))["status"] in ("done", "failed", "cancelled") and v, timeout=JOB_S
         )
         assert j["status"] == "cancelled" and j["result"]["applied"] is False
         assert s.info()["placement_hash"] == before

@@ -2813,6 +2813,7 @@ class BoardSession:
         from copperlint.pipeline import PipelineError, overlap_enabled, run_drc
 
         assert self._ruleset is not None
+        end: tuple[str, dict[str, Any]] | None = None
         try:
             cli = Path(self._opts.kicad_cli) if self._opts.kicad_cli else None
             details: dict[str, Any] = {}
@@ -2845,12 +2846,15 @@ class BoardSession:
                     "dropped": dict(dropped),
                 }
                 self._drc_reports[h] = report
-            self._jobs.update(job, "done", result=result)
+            end = ("done", {"result": result})
         except (PipelineError, ServiceError, OSError) as exc:
             code = "unavailable" if "kicad-cli" in str(exc).lower() else "internal"
-            self._jobs.update(job, "failed", error={"code": code, "message": str(exc)})
+            end = ("failed", {"error": {"code": code, "message": str(exc)}})
         finally:
+            # no longer running before the job ends, so a caller who sees it ended may run DRC again
             self._drc_running = None
+            if end is not None:
+                self._jobs.update(job, end[0], **end[1])
             shutil.rmtree(folder, ignore_errors=True)
             self._emit("job", job=job.id, kind="drc", status=self._jobs.get(job.id).status)
             try:
@@ -3098,6 +3102,7 @@ class BoardSession:
 
         job.progress = progress
         launch: JsonDict = dict(job.meta.get("launch") or {})
+        end: tuple[str, dict[str, Any]] | None = None
         try:
             # no LINT_LOCK: the placer reads the facts already derived and writes no shared cache
             res = place(
@@ -3130,22 +3135,22 @@ class BoardSession:
                 "time_capped": capped,
                 "stopped": "time_cap" if capped else ("budget" if res.recorder.exhausted else "converged"),
             }
-            self._jobs.update(job, "done", result=result)
+            end = ("done", {"result": result})
         except _PlaceCancelled:
-            self._jobs.update(
-                job,
-                "cancelled",
-                result={"mode": cfg.mode, "applied": False, "cancelled": True, "txn_state": "none", **launch},
-            )
+            cancelled = {"mode": cfg.mode, "applied": False, "cancelled": True, "txn_state": "none", **launch}
+            end = ("cancelled", {"result": cancelled})
         except ServiceError as exc:
-            self._jobs.update(job, "failed", error={"code": exc.code, "message": exc.message})
+            end = ("failed", {"error": {"code": exc.code, "message": exc.message}})
         except (ValueError, NotImplementedError) as exc:
-            self._jobs.update(job, "failed", error={"code": "internal", "message": str(exc)})
+            end = ("failed", {"error": {"code": "internal", "message": str(exc)}})
         except Exception as exc:  # noqa: BLE001 - the job must end
             _log.exception("placer job failed in session %s", self.sid)
-            self._jobs.update(job, "failed", error={"code": "internal", "message": str(exc)})
+            end = ("failed", {"error": {"code": "internal", "message": str(exc)}})
         finally:
+            # free the placer before the job ends: a caller who sees the job ended may start the next one
             self._place_running = None
+            if end is not None:
+                self._jobs.update(job, end[0], **end[1])
             self._emit("job", job=job.id, kind="place", status=self._jobs.get(job.id).status)
             try:
                 self._call(self._publish_snapshot, TICK_PRIORITY)

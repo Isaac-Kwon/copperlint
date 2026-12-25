@@ -108,7 +108,8 @@ def test_stages_advance_and_the_final_state_is_delivered(served: Any) -> None:
     assert [s["status"] for s in snap["steps"]] == ["done", "done", "pending", "pending"]
     assert snap["steps"][1]["text"] == "Starting it"
     assert snap["window"] == "opened" and snap["finished"] and "url" not in snap
-    assert state.delivered.is_set()
+    # The handler sets the event after it wrote the response, so the client can see the body first.
+    assert state.delivered.wait(5)
 
 
 def test_a_failure_keeps_the_first_error_and_says_no_window_opened() -> None:
