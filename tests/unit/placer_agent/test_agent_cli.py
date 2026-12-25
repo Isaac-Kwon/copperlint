@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from copperlint.cli import main
+from copperlint.daemon.runtime import Paths, wait_for_daemon
 
 ROOT = Path(__file__).resolve().parents[3]
 BOARD = ROOT / "fixtures" / "boards" / "n0183to2k" / "n0183to2k.kicad_pcb"
@@ -34,6 +35,13 @@ def daemon_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, s
     tmp = tmp_path_factory.mktemp("agent")
     env = {k: v for k, v in os.environ.items() if not k.startswith("COPPERLINT_")}
     env.update(COPPERLINT_RUN_DIR=str(tmp / "run"), COPPERLINT_DATA_DIR=str(tmp / "data"))
+    # Start the daemon here and wait for it with a bound fit for a loaded machine: agent-place waits only
+    # 30 s for a daemon it starts itself, and under the parallel suite a start can take longer than that.
+    # serve --detach gives up after 30 s too, but the daemon it spawned keeps starting.
+    subprocess.run(
+        [sys.executable, "-m", "copperlint", "serve", "--detach"], env=env, capture_output=True, timeout=180
+    )
+    assert wait_for_daemon(Paths.from_env(env), 180.0) is not None, "the test daemon did not start"
     yield env
     subprocess.run([sys.executable, "-m", "copperlint", "stop"], env=env, capture_output=True, timeout=60)
 

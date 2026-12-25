@@ -33,8 +33,12 @@ def _valid(doc: dict[str, Any]) -> dict[str, Any]:
     return doc
 
 
+JOB_S = 300.0
+"""Upper bound on one placer job: seconds alone, a minute or more while the whole suite runs in parallel."""
+
+
 def _job_done(session: Any, job: str) -> dict[str, Any]:
-    return wait_for(lambda: (j := session.job(job))["status"] in ("done", "failed") and j, timeout=120.0)
+    return wait_for(lambda: (j := session.job(job))["status"] in ("done", "failed") and j, timeout=JOB_S)
 
 
 def test_a_live_session_shows_its_flow(tmp_path: Path) -> None:

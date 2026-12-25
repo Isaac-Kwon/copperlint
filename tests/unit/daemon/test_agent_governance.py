@@ -192,7 +192,8 @@ def test_undo_in_kicad_drops_the_waiting_commit(live: Live) -> None:
     _apply(live)
     live[1].run_action("common.Interactive.undo")
     wait_for(lambda: _named(live, "txn_pending_reverted"), timeout=5.0)
-    assert _session(live).info()["txn"] is None
+    # The log line is written during the sync step; info() is the snapshot published when that step ends.
+    wait_for(lambda: _session(live).info()["txn"] is None, timeout=5.0)
 
 
 def _close_and_read(s: Any) -> str:

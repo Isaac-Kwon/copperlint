@@ -124,7 +124,9 @@ def test_bearer_origin_and_host(env: Env) -> None:
 
 
 def test_session_idle_expiry_and_cap(make_env: MakeEnv) -> None:
-    e = make_env()
+    # the daemon shares the clock: with its own idle exit on, its idle thread can see the 3 h jump first and
+    # shut the daemon down (503) before the expired session answers 404
+    e = make_env(Config(idle_exit_minutes=0))
     clients = []
     for _ in range(8):
         clients.append(e.client())
