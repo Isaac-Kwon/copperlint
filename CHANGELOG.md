@@ -4,6 +4,13 @@ User-facing changes per release.
 
 ## Unreleased
 
+### Faster routing under zone walls
+
+- Routing with `--zones wall`: a walled connection whose search with its walls closed ended on the per-search cap is no longer searched that way again in the same call; its later searches during negotiation and the large-neighbourhood search go straight to the search with its walls as prices. The passes that route each net clear of the others (after negotiation, and in the large-neighbourhood search) still try the walled search first.
+- Routing with `--zones wall` and a yield order: negotiation stops when it is stuck. Once the price of a shared cell has reached its cap, six iterations at that price in which the overused cells do not go down and no net gives way end it, and the pass after negotiation settles the cells still shared. Only iterations at the capped price count, and the stop waits while a walled net that may give way is close to giving way.
+- On a large mixed-signal test board the two changes together cut the search work by about a third and the routing time by about half, with the same routed count and crossing findings.
+- Routes without zones are unchanged.
+
 ### Placement variants, colour map and outline speed
 
 - Placement variants: the daemon makes a set of candidate placements for the board or one subcircuit (several strategies and seeds, ranked by lint, with a coarse routing preview for each and a full one for the top few). A person can run, compare and pick them in the window as a single undoable, HARD-gated step; agents may run them with `run_placer` `variants` and read them with `get_assembly` kind `variants`, but never apply one.

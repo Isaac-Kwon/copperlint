@@ -1,5 +1,5 @@
 ---
-translates: 53ce00240727
+translates: 900b4d1e9b1f
 ---
 
 # Eine Kopie routen
@@ -168,7 +168,13 @@ ausweichen, in ihrer Gruppe zuerst fest.
 Mit `--zones wall` wird, wenn die überbelegten Zellen nicht mehr weniger werden, ein ummauertes Netz, das ausweichen
 darf und dessen Weg mehr als drei Iterationen in Folge überbelegte Zellen auf oder neben seiner Wand belegt hat,
 durch seine Wände geroutet (das in der Reihenfolge vorderste;
-bei Gleichstand das im Plan spätere). Ein ummauertes Netz mit einer offenen Verbindung wird noch einmal ohne seine
+bei Gleichstand das im Plan spätere).
+Hat der Preis einer geteilten Zelle seine Obergrenze erreicht, endet die Verhandlung nach sechs Iterationen zu
+diesem Preis, in denen die überbelegten Zellen nicht weniger wurden und kein Netz ausgewichen ist, außer ein
+ummauertes Netz, das ausweichen darf, hat ein bis drei Iterationen in Folge überbelegte Zellen auf oder neben seiner
+Wand belegt, denn es kann noch ausweichen. Der Durchgang nach der Verhandlung, der jedes Netz frei von den Netzen
+vor ihm routet, löst die noch geteilten Zellen auf.
+Ein ummauertes Netz mit einer offenen Verbindung wird noch einmal ohne seine
 Zonen geroutet, außer wenn die Nachgabe-Reihenfolge aus ist (`--yield off` oder `yield_by_speed: off`; dieser Schritt gehört zum Nachgeben; die oben beschriebene Suche mit den
 Zonen läuft unabhängig von `--yield`). Das Ergebnis listet solche Verbindungen unter `partition_zones.relaxed` mit der Ursache `yield` oder
 `unzoned`, und `partition_zones.per_net` zählt sie pro Netz mit dem Rang des Netzes, seinem Faktor und dem Grund für

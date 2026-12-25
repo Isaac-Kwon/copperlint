@@ -207,9 +207,10 @@ const YIELD_MAX: i64 = 4000;
 const YIELD_KEEPS: i64 = 1000;
 /// Negotiation iterations without a smaller overused set before a walled net on it gives way (heuristic).
 const YIELD_STALL: i64 = 3;
-/// Negotiation iterations without a smaller overused set after which negotiation stops, once the present cost
-/// is at its cap and no net gave way (heuristic: twice the give-way stall, so a walled net on the overuse has
-/// had more than `YIELD_STALL` iterations to give way).
+/// Negotiation iterations at the capped present cost without a smaller overused set or a give-way after which
+/// negotiation stops, unless a walled net that may give way is still counting towards it (heuristic: twice the
+/// give-way stall; only iterations at the cap count, as before it a rising present cost may still shrink the
+/// overuse).
 const YIELD_STOP: i64 = 2 * YIELD_STALL;
 /// Zone masks are 16 bits.
 const MAX_ZONES: usize = 16;
@@ -2409,7 +2410,8 @@ impl<'a> Router<'a> {
     /// (on a tie the last in the input order): its walls become prices for the rest of the call
     /// (`Some(true)`). With none: `Some(false)` when every overused cell lies on the centre line of a walled net
     /// that never gives way and no net that gave way holds one, so negotiation stops; `None` otherwise, it runs
-    /// on (until `YIELD_STOP` iterations without a smaller overused set at the capped present cost).
+    /// on (until the stall stop: `YIELD_STOP` iterations at the capped present cost without a smaller overused
+    /// set or a give-way, while no walled net that may give way has a `near_wall` count in 1..=`YIELD_STALL`).
     fn give_way(&mut self, over: &[usize], prints: &[Option<Print>], y: &[i64]) -> Option<bool> {
         let z = self.zones?;
         let per_class = self.hist.len();
@@ -2914,8 +2916,9 @@ impl<'a> Router<'a> {
             }
             self.stamp_all(&order, &prints);
         } else if self.p.mode == 0 {
-            // with NET_YIELD: the smallest overused count so far and the iterations since it
-            let (mut least, mut stall) = (usize::MAX, 0i64);
+            // with NET_YIELD: the smallest overused count so far, the iterations since it (or since the last
+            // give-way), and those of them run at the capped present cost
+            let (mut least, mut stall, mut at_cap) = (usize::MAX, 0i64, 0i64);
             // with ZONES, selective rip-up: per net the search count at its last search (0: none yet) and
             // whether it had given way then; per search that freed cells, its count and their box
             let selective = self.zones.is_some();
@@ -2979,9 +2982,12 @@ impl<'a> Router<'a> {
                 }
                 if let (Some(y), Some(_)) = (self.yields, self.zones) {
                     if over.len() < least {
-                        (least, stall) = (over.len(), 0);
+                        (least, stall, at_cap) = (over.len(), 0, 0);
                     } else {
                         stall += 1;
+                        if self.pres >= self.p.pres_cap {
+                            at_cap += 1;
+                        }
                     }
                     let mut now = over.clone();
                     now.sort_unstable();
@@ -2989,10 +2995,16 @@ impl<'a> Router<'a> {
                     if stall >= YIELD_STALL {
                         match self.give_way(&over, &prints, y) {
                             Some(true) => {
-                                (least, stall) = (over.len(), 0);
+                                (least, stall, at_cap) = (over.len(), 0, 0);
                             }
                             Some(false) => break,
-                            None if stall >= YIELD_STOP && self.pres >= self.p.pres_cap => break,
+                            // the stall stop: not while a walled net that may give way is counting towards it
+                            // (`count_near_wall` counts only those)
+                            None if at_cap >= YIELD_STOP
+                                && !self.near_wall.iter().any(|k| (1..=YIELD_STALL).contains(k)) =>
+                            {
+                                break
+                            }
                             None => {}
                         }
                     }
