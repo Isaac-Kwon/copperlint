@@ -37,7 +37,9 @@ def footprints(spec: BenchBoard) -> int:
     return spec.board.read_bytes().count(b"(footprint ")
 
 
-def bench_board(spec: BenchBoard, out: Path, *, timeout_s: float, repeat: int) -> dict[str, Any]:
+def bench_board(
+    spec: BenchBoard, out: Path, *, timeout_s: float, repeat: int, lns: bool = False, seed: int = 0
+) -> dict[str, Any]:
     folder = out / spec.set / spec.name
     folder.mkdir(parents=True, exist_ok=True)
     record = folder / "record.json"
@@ -49,6 +51,9 @@ def bench_board(spec: BenchBoard, out: Path, *, timeout_s: float, repeat: int) -
         cmd += ["--project", str(spec.project.resolve())]
     if spec.intent is not None:
         cmd += ["--intent", str(spec.intent.resolve())]
+    if lns:
+        cmd += ["--lns"]
+    cmd += ["--seed", str(seed)]
     failed = {"board": spec.name, "set": spec.set}
     try:
         with (folder / "run.log").open("w", encoding="utf-8") as log:
@@ -67,7 +72,8 @@ def table(records: Sequence[Mapping[str, Any]]) -> str:
     lines = [
         f"{'board':<28} {'parts':>5} {'done':>11} {'pct':>6} {'trace%':>6} {'vias':>5} {'trace_v':>7} "
         f"{'tr_v/c':>6} {'pour_v':>6} {'human':>6} {'acc':>4} {'blk':>4} {'bud':>4} {'drop':>4} {'pour':>4} "
-        f"{'new_drc':>7} {'wall_s':>7} {'total_s':>7} {'HARD':>9} DRC"
+        f"{'units':>9} {'u_neg':>8} {'u_leg':>8} {'u_rip':>8} "
+        f"{'u_ret':>8} {'u_join':>8} {'key':>9} {'new_drc':>7} {'wall_s':>7} {'total_s':>7} {'HARD':>9} DRC"
     ]
     for r in records:
         if "error" in r:
@@ -92,6 +98,7 @@ def table(records: Sequence[Mapping[str, Any]]) -> str:
                 " (zone fills only)" if r.get("same_copy_without_fills") else ""
             )
         opens = r.get("opens_by_reason", {})
+        units = r.get("units", {})
         lines.append(
             f"{r['board']:<28} {r['parts']:>5} {r['routed']:>5}/{r['connections']:<5} "
             f"{_num(r['completion_pct']):>6} {_num(r['trace_completion_pct']):>6} {r['vias']:>5} "
@@ -99,6 +106,9 @@ def table(records: Sequence[Mapping[str, Any]]) -> str:
             f"{r.get('pour_vias', 0):>6} {_num(human):>6} "
             f"{opens.get('no_access', 0):>4} {opens.get('blocked', 0):>4} {opens.get('budget', 0):>4} "
             f"{opens.get('pour_drop', 0):>4} {r.get('pour_open_after_refill', 0):>4} "
+            f"{sum(units.values()):>9} {units.get('negotiate', 0):>8} {units.get('legal', 0):>8} "
+            f"{units.get('ripup', 0):>8} {units.get('retry', 0):>8} {units.get('joins', 0):>8} "
+            f"{'/'.join(str(k) for k in r.get('key', [])):>9} "
             f"{_num(new_drc):>7} {r['wall_s']:>7.1f} {r['total_s']:>7.1f} {hard:>9} {verdict}"
         )
     done = [r["completion_pct"] for r in records if r.get("completion_pct") is not None]
@@ -159,6 +169,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--history", type=Path, default=bench_history.DEFAULT_PATH)
     ap.add_argument("--note", default="router bench")
     ap.add_argument("--timeout", type=float, default=900.0, help="seconds per board")
+    ap.add_argument("--lns", action="store_true", help="run the large-neighbourhood search stage")
+    ap.add_argument("--seed", type=int, default=0, help="seed of the search")
     ap.add_argument("--repeat", type=int, default=1, help="runs per board; above 1 also checks determinism")
     ns = ap.parse_args(argv)
 
@@ -200,7 +212,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     ns.out.mkdir(parents=True, exist_ok=True)
     records: list[dict[str, Any]] = []
     for spec in boards:
-        records.append(bench_board(spec, ns.out, timeout_s=ns.timeout, repeat=ns.repeat))
+        records.append(
+            bench_board(spec, ns.out, timeout_s=ns.timeout, repeat=ns.repeat, lns=ns.lns, seed=ns.seed)
+        )
         print(table(records[-1:]).splitlines()[1], flush=True)
         with (ns.out / f"{ns.set_}.jsonl").open("w", encoding="utf-8", newline="\n") as f:
             f.writelines(json.dumps(r, sort_keys=True) + "\n" for r in records)

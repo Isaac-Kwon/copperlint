@@ -17,6 +17,7 @@ from copperlint.intent.dru import DEFAULT_COPPER_NM, DEFAULT_DELTA_T_C, K_EXTERN
 from copperlint.rules.builtin._ipc_width import dec, ipc2221_width_nm
 from copperlint.rules.builtin._mixed import expand_nets
 from copperlint.solver.pour import blocked_layers
+from copperlint.solver.route.budget import SHARES
 from copperlint.solver.route.planes import PlaneMap, build_plane_map
 from copperlint.solver.wire import WireRules, derive_wire_groups
 
@@ -39,9 +40,16 @@ class RouteOptions:
     """Track layers. Default: the routing entries' layers, else every copper layer."""
     include_proposed: bool = False
     seed: int = 0
-    """Recorded only; it has no effect on the result."""
+    """Seeds the large-neighbourhood search; without ``lns`` it has no effect on the result."""
+    lns: bool = False
+    """Large-neighbourhood search on the open nets, with the exact check between rounds."""
     budget: int = 0
     """Expansions for the whole run; 0 is no cap."""
+    units: int = 0
+    """The same budget under its v2 name (work units, staged); ``budget`` wins when both are set."""
+    shares: Mapping[str, int] = field(default_factory=lambda: {})
+    """Stage -> share of the units left, in thousandths, over ``budget.SHARES`` (keys: negotiate, legal,
+    ripup, retry, joins)."""
     pitch: int = 0
     iterations: int = 0
     via_cost: int = 0
@@ -50,6 +58,28 @@ class RouteOptions:
     default_via: tuple[int, int] = DEFAULT_VIA
     trace_only: bool = False
     """Route every net with tracks: the repair of a poured net the refilled zone does not close."""
+    zones: str | None = None
+    """Partition zones: ``off``, ``cost`` or ``wall``; None takes the intent's ``zone_mode`` (default off)."""
+    yield_by_speed: str | None = None
+    """Who gives way where the zones leave a conflict: ``analog_first``, ``faster``, ``slower`` or ``off``;
+    None takes the intent's ``yield_by_speed`` (default ``analog_first``). Read only when a zone is built."""
+    detour_reference: str | None = None
+    """``on`` or ``off``: with a zone built, fast and medium nets pay the reference-plane costs the lint
+    reports (RET-PATH gaps, RET-VIA layer changes, STACK-REF layers); None takes the intent's
+    ``detour_reference`` (default ``on``)."""
+
+    def __post_init__(self) -> None:
+        if self.zones not in (None, "off", "cost", "wall"):
+            raise ValueError(f"route zones {self.zones!r}: one of off, cost, wall")
+        if self.yield_by_speed not in (None, "analog_first", "faster", "slower", "off"):
+            raise ValueError(f"route yield {self.yield_by_speed!r}: one of analog_first, faster, slower, off")
+        if self.detour_reference not in (None, "on", "off"):
+            raise ValueError(f"route detour reference {self.detour_reference!r}: one of on, off")
+        for stage, share in self.shares.items():
+            if stage not in SHARES or not 0 <= share <= 1000:
+                raise ValueError(
+                    f"route share {stage}={share}: the stages are {', '.join(SHARES)} and a share is 0..1000"
+                )
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +111,10 @@ class RoutingPlan:
     """Inner plane layers; empty on boards with fewer than four copper layers."""
     fanout_max: int = 0
     """Furthest a fanout via may sit from its pad (nm); 0: the default."""
+    terms_off: Mapping[str, frozenset[str]] = field(default_factory=lambda: dict[str, frozenset[str]]())
+    """Per lint rule id, the nets a routing entry's ``terms`` switch that rule's router term off for (the
+    nets of the entry's scope; of two entries that name a net and a rule, the later by id decides). Only
+    rules with a net switched off are listed."""
 
 
 def _map(x: object) -> Mapping[str, Any]:
@@ -138,6 +172,7 @@ def make_plan(
     claimed: dict[tuple[str, str], tuple[object, str]] = {}
     entry_layers: set[str] = set()
     params: dict[str, Any] = {}
+    switch: dict[str, dict[str, bool]] = {}
     for e in entries:
         eid = str(e.get("id"))
         sc = _map(e.get("scope"))
@@ -151,6 +186,9 @@ def make_plan(
         for gid in _strs(sc.get("groups")):
             named |= group_nets.get(gid, set())
         scope |= named - set(_strs(sc.get("exclude_nets")))
+        for rid, value in sorted(_map(e.get("terms")).items()):
+            for net in (named - set(_strs(sc.get("exclude_nets")))) & known:
+                switch.setdefault(str(rid), {})[net] = value == "off"
         entry_layers |= set(_strs(e.get("layers")))
         params.update(_map(e.get("params")))
         for item in cast("list[object]", e.get("nets") or []):
@@ -289,8 +327,13 @@ def make_plan(
         pitch,
         options.iterations or int(params.get("iterations", 0)),
         options.via_cost or int(params.get("via_cost", 0)),
-        options.budget or int(params.get("budget", 0)),
+        options.budget or options.units or int(params.get("budget", 0)),
         tuple(notes),
         planes,
         mm_to_nm(fan_mm) if isinstance(fan_mm := params.get("fanout_max_mm"), int | float) else 0,
+        {
+            rid: frozenset(n for n, gone in nets.items() if gone)
+            for rid, nets in sorted(switch.items())
+            if any(nets.values())
+        },
     )

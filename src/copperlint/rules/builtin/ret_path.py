@@ -145,6 +145,17 @@ def _scope_nets(
     return sorted(n for n in found if n not in plane)
 
 
+def _scope(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> list[str]:
+    """Sorted names of the nets the rule judges (``ctx`` with the overrides applied). The one definition: the
+    rule's run and the router's prices both read it."""
+    return _scope_nets(static, intent, ctx, _plane_nets(ctx, static), str(ctx.param("scope", PARAMS)))
+
+
+def judged_nets(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> list[str]:
+    """The nets this rule judges, as its own run picks them: the router prices only these."""
+    return _scope(static, intent, ctx)
+
+
 # --------------------------------------------------------------------------- chains
 
 
@@ -493,7 +504,7 @@ def _analyse(
     outer = ctx
     ctx = with_overrides(ctx, static, intent, PARAMS)
     plane = _plane_nets(ctx, static)
-    scope = _scope_nets(static, intent, ctx, plane, str(ctx.param("scope", PARAMS)))
+    scope = _scope(static, intent, ctx)
     if not scope:
         outer.not_applicable("no high-speed, clock or sensitive nets to judge")
         return None

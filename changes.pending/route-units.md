@@ -1,0 +1,2 @@
+CHANGELOG: `copperlint route` records the work units spent per stage (negotiate, legal, ripup, retry, joins) in `stats.units`, mirrors the unit budget in `params.units`, and writes `envelope.wall_split` (router and kicad-cli wall time, not hashed); new option `--units` (`--budget` is the same option). Route result schema `route@0` gains these fields.
+CLI help: `--units N, --budget N   cap on work units (search expansions), shared out over the router stages negotiate, legal, ripup, retry and joins; 0 = no cap (default). --budget is the same option`

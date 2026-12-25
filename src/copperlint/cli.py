@@ -243,8 +243,12 @@ def _cmd_route(ns: argparse.Namespace) -> int:
             layers=names(ns.layers),
             include_proposed=ns.include_proposed,
             seed=ns.seed,
+            lns=ns.lns,
             budget=ns.budget,
             pitch=pitch_from_mm(ns.pitch),
+            zones=ns.zones,
+            yield_by_speed=ns.yield_by_speed,
+            detour_reference=ns.detour_reference,
         )
         outcome = route_file(
             ns.board,
@@ -466,9 +470,49 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="run kicad-cli DRC on input and copy; exit 1 on new findings",
     )
     ro.add_argument("--lint", action="store_true", help="also lint before and after")
-    ro.add_argument("--seed", type=int, default=0, help="recorded only")
-    ro.add_argument("--budget", type=int, default=0, help="cap on search expansions (default: none)")
+    ro.add_argument("--seed", type=int, default=0, help="seeds the large-neighbourhood search (--lns)")
+    ro.add_argument(
+        "--lns",
+        action="store_true",
+        help="search the open nets with a large-neighbourhood search and re-run the kernel on copper "
+        "the exact check refuses (default: off)",
+    )
+    ro.add_argument(
+        "--units",
+        "--budget",
+        dest="budget",
+        type=int,
+        default=0,
+        help="cap on work units (search expansions), shared out over the router stages "
+        "negotiate, legal, ripup, retry and joins; 0 = no cap (default). --budget is the same option",
+    )
     ro.add_argument("--pitch", type=float, metavar="MM", help="grid pitch (default: from the rules)")
+    ro.add_argument(
+        "--zones",
+        choices=("off", "cost", "wall"),
+        default=None,
+        help="partition zones: keep nets out of the analog / digital partitions they are foreign to, by "
+        "a wall with a relaxed retry (wall) or a search price (cost); default: the intent's zone_mode, "
+        "else off",
+    )
+    ro.add_argument(
+        "--yield",
+        dest="yield_by_speed",
+        choices=("analog_first", "faster", "slower", "off"),
+        default=None,
+        help="with zones: who gives way where the zones leave a conflict; analog_first (analog, reference "
+        "and hi-Z nets never do, the slower digital net first), faster, slower or off; default: the "
+        "intent's yield_by_speed, else analog_first",
+    )
+    ro.add_argument(
+        "--detour-reference",
+        dest="detour_reference",
+        choices=("on", "off"),
+        default=None,
+        help="with zones: fast and medium nets pay what RET-PATH, RET-VIA and STACK-REF would report where "
+        "their route leaves its reference plane (on) or route as before (off); default: the intent's "
+        "detour_reference, else on",
+    )
     ro.add_argument("--fab", help="fab profile name or path")
     ro.add_argument("--intent", type=Path, help="design intent YAML (routing entries)")
     ro.add_argument("--result", type=Path, help="result file (default: <out>.route.json)")

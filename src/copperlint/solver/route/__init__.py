@@ -3,6 +3,15 @@
 Pure (no KiCad, network or file writing), integer nm in the board-local frame, deterministic: the same
 inputs give the same items with the same ids. Existing copper is never changed. Pour zones are planned,
 not filled: a poured net is verified only after a refill.
+
+Partition zones (``RouteOptions.zones`` or the intent's ``zone_mode``; off by default) keep foreign nets out
+of the analog / digital partitions and the converter bodies the lint judges (``zones.build_zones``, with the
+lint engine's rules, weights and overrides). Off, or with no zone to build, the kernel calls and the result
+are as before. With a zone built, the yield order (``RouteOptions.yield_by_speed`` or the intent's
+``yield_by_speed``, default ``analog_first``) gives every net a factor: the kernel calls carry the factors
+(``NET_YIELD``), and a walled net that keeps an open connection is routed once more without its zones. The
+commit order stays the plan's; with the intent's ``yield_commit_order: quiet_first`` the nets that never give
+way are routed and committed first inside their plan tier.
 """
 
 from __future__ import annotations
@@ -18,10 +27,13 @@ from copperlint.copper import CopperModel, Ring
 from copperlint.copper.kernels import idist
 from copperlint.copper.values import PadRef
 from copperlint.core.model import BoardStatic, Placement, Polygon, Routing, Track, Via, Zone
+from copperlint.intent.zone_params import intent_zone_params
 from copperlint.rules.base import RuleContext
 from copperlint.rules.builtin.via_in_pad import PARAMS as VIA_IN_PAD_PARAMS
 from copperlint.rules.builtin.via_in_pad import allowed_via_in_pad, exposed_pads
-from copperlint.rules.params import part_key, pin_key, with_overrides
+from copperlint.rules.engine import active_rules
+from copperlint.rules.params import build_override_index, part_key, pin_key, with_overrides
+from copperlint.rules.registry import REGISTRY, UNLABELLED_VERSION, RuleSet, load_catalog
 from copperlint.solver.pour import (
     DEFAULT_SPLIT_GAP_NM,
     POUR_PREFIX,
@@ -32,13 +44,25 @@ from copperlint.solver.pour import (
     plan_pour,
 )
 from copperlint.solver.route import maze
+from copperlint.solver.route.budget import SHARES
 from copperlint.solver.route.commit import NetWork, Session, Unrouted
 from copperlint.solver.route.fanout import MAX_NM, FanoutMiss, FanoutNet, FanoutResult, fanout
 from copperlint.solver.route.grid import Grid, make_grid, pitch_for
+from copperlint.solver.route.key import Key
+from copperlint.solver.route.lns import END_NAMES
 from copperlint.solver.route.obstacles import BLOCKED, RuleClass, rasterise, stencils
 from copperlint.solver.route.plan import POUR, PlanNet, RouteOptions, RoutingPlan, make_plan
 from copperlint.solver.route.planes import PlaneMap, PlaneRow
+from copperlint.solver.route.refs import build_refs
 from copperlint.solver.route.tree import Group, pin_of, prim_order
+from copperlint.solver.route.zones import (
+    YIELD_KEEPS,
+    YIELD_STALL,
+    ZonePlan,
+    build_zones,
+    quiet_first,
+    yield_permille,
+)
 from copperlint.solver.wire import Obstacles, WireRules
 
 KERNEL_VERSION: Final = 0
@@ -92,6 +116,22 @@ class RouteResult:
     fanout_misses: tuple[FanoutMiss, ...] = ()
     fanout_pads: Mapping[tuple[str, str], str] = field(default_factory=lambda: {})
     """``(REF.number, part key)`` -> uuid of the via, for the pads that got a fanout via."""
+    units: Mapping[str, int] = field(default_factory=lambda: dict.fromkeys(SHARES, 0))
+    """Work units (expansions) spent per stage: negotiate, legal, ripup, retry, joins. Their sum is
+    ``expansions_used`` once the caller has added its ``joins``."""
+    key: Key = Key(open=0)
+    """The routing key (open connections, HARD, soft, shape, tie-break): the kernel's key of its first full
+    call (with large-neighbourhood search: of the round kept), with ``open`` counted on the committed copper.
+    The other fields do not follow the single-net retries after the exact check."""
+    lns: Mapping[str, int | str] | None = None
+    """Large-neighbourhood search counters (steps, accepts, lateral, refused, end); None if off."""
+    partition_zones: ZonePlan | None = None
+    """The zones the kernel calls carried; None when zones are off or none was built."""
+    zone_relaxed: int = 0
+    """Committed connections that enter a cell walled for their net (routed by the relaxed retry)."""
+    relaxed: tuple[tuple[str, str, str], ...] = ()
+    """Those connections as ``(net, zone id, cause)`` (the first zone each enters; ``walled_out``, ``yield``
+    or ``unzoned``), in commit order."""
 
 
 def _allow_in_pads(
@@ -295,6 +335,122 @@ def _groups(
     return prim_order(groups), pads
 
 
+def _zone_plan(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    fab: Mapping[str, Any],
+    facts: Mapping[str, Any],
+    options: RouteOptions,
+    plan: RoutingPlan,
+    model: CopperModel,
+    grid: Grid,
+    layers: Sequence[int],
+    ruleset: RuleSet | None,
+    notes: list[str],
+) -> ZonePlan | None:
+    """The partition zones of the plan's nets, or None (zones off, or no zone relates a net; with approved
+    partitions the route notes then say why). The mode is
+    ``options.zones``, else the intent's; the rules are read as the lint engine reads them (``ruleset``,
+    default the built-in rules). Zones lie on the track layers only (``layers`` are the grid's model layer
+    indices); pour-method nets get no wall and no price."""
+    zp, errors = intent_zone_params(intent, include_proposed=options.include_proposed)
+    notes.extend(f"zones: {e}" for e in errors)
+    if options.zones is not None:
+        zp = replace(zp, mode=options.zones)
+    if options.yield_by_speed is not None:
+        zp = replace(zp, yield_by_speed=options.yield_by_speed)
+    if zp.mode == "off":
+        return None
+    if ruleset is None:  # the built-in rules are registered: this module imports rules.builtin
+        ruleset = RuleSet.from_registry(REGISTRY, load_catalog(), UNLABELLED_VERSION)
+    rs = ruleset
+    active = {a.rule.id: a for a in active_rules(rs, intent, routing)}
+    overrides = build_override_index(static, intent, rs.rules)
+    track = tuple(li for li, b in enumerate(layers) if model.layers[b] in plan.layers)
+    built = build_zones(
+        static,
+        placement,
+        intent,
+        grid=grid,
+        layers=track,
+        nets=[n.name for n in plan.nets],
+        facts=facts,
+        fab=fab,
+        params=zp,
+        active=active,
+        overrides=overrides,
+        terms_off=plan.terms_off,
+    )
+    if built is None or not built.zones:
+        # nothing to keep apart: the result stays as with zones off, with a word why when there are partitions
+        if built is not None and built.partitions:
+            why = "; ".join(built.notes) or "no net is foreign to a partition or crosses one"
+            notes.append(f"zones ({built.mode}): none built for {built.partitions} partition(s): {why}")
+        return None
+    return built.without((n.name for n in plan.nets if n.method == POUR), "poured")
+
+
+def _with_reference(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    fab: Mapping[str, Any],
+    facts: Mapping[str, Any],
+    options: RouteOptions,
+    plan: RoutingPlan,
+    model: CopperModel,
+    grid: Grid,
+    layers: Sequence[int],
+    ruleset: RuleSet | None,
+    zone_plan: ZonePlan,
+    pours: Sequence[PourZone],
+    fan: FanoutResult | None,
+    notes: list[str],
+) -> ZonePlan:
+    """``zone_plan`` with the reference-plane prices of its nets (``refs.build_refs``), unless
+    ``detour_reference`` is ``off`` (``options``, else the intent's) or no net is judged."""
+    zp, _errors = intent_zone_params(intent, include_proposed=options.include_proposed)  # noted by _zone_plan
+    switch = options.detour_reference or zp.detour_reference
+    if switch == "off":
+        return zone_plan
+    if ruleset is None:
+        ruleset = RuleSet.from_registry(REGISTRY, load_catalog(), UNLABELLED_VERSION)
+    active = {a.rule.id: a for a in active_rules(ruleset, intent, routing)}
+    overrides = build_override_index(static, intent, ruleset.rules)
+    track = tuple(li for li, b in enumerate(layers) if model.layers[b] in plan.layers)
+    returns = tuple(
+        (v.net, (int(v.at[0]), int(v.at[1])), model.via_span(v)) for v in (fan.vias if fan else ()) if v.net
+    )
+    built = build_refs(
+        static,
+        placement,
+        routing,
+        intent,
+        model=model,
+        grid=grid,
+        layers=layers,
+        track=track,
+        nets=[n.name for n in plan.nets],
+        facts=facts,
+        via_cost=plan.via_cost or maze.VIA_COST,
+        fab=fab,
+        active=active,
+        overrides=overrides,
+        pours=pours,
+        returns=returns,
+        skip=frozenset(n.name for n in plan.nets if n.method == POUR),
+        via_radius=max((n.via for n in plan.nets), default=0) // 2,
+        terms_off=plan.terms_off,
+    )
+    if built is None:
+        return zone_plan
+    notes.extend(f"detour reference: {t}" for t in built.notes)
+    return replace(zone_plan, reference=built)
+
+
 @dataclass(slots=True)
 class _Prepared:
     plan: RoutingPlan
@@ -323,6 +479,7 @@ def _prepare(
     facts: Mapping[str, Any],
     rules: WireRules,
     options: RouteOptions,
+    ruleset: RuleSet | None = None,
 ) -> _Prepared:
     model = CopperModel(static, placement, routing)
     obs = Obstacles(static, placement, routing, model, rules)
@@ -356,6 +513,32 @@ def _prepare(
 
     used = set(plan.layers) | {name for n in plan.nets for name in n.pour_layers}
     layers = tuple(i for i, name in enumerate(model.layers) if name in used)
+    zone_notes: list[str] = []
+    zone_plan: ZonePlan | None = None
+    if plan.nets:
+        zone_plan = _zone_plan(
+            static,
+            placement,
+            routing,
+            intent,
+            fab,
+            facts,
+            options,
+            plan,
+            model,
+            grid,
+            layers,
+            ruleset,
+            zone_notes,
+        )
+    if zone_plan is not None and zone_plan.yields and zone_plan.commit_order == "quiet_first":
+        # asked for: inside a plan tier the nets that never give way go first, the rest keep their plan order
+        # (routing order, kernel order, commit order)
+        factor = dict(zip((nz.net for nz in zone_plan.nets), zone_plan.yields, strict=True))
+        at = quiet_first([n.tier for n in plan.nets], [factor[n.name] for n in plan.nets])
+        ordered = [plan.nets[i] for i in at]
+        plan = replace(plan, nets=tuple(ordered))
+        zone_plan = zone_plan.reordered([n.name for n in ordered])
     owners = {n.name: i + 1 for i, n in enumerate(plan.nets)}
     pour_nets = frozenset(n.name for n in plan.nets if n.method == POUR)
     allow = _allow_in_pads(static, intent, fab, pour_nets)
@@ -388,6 +571,26 @@ def _prepare(
             notes.append(
                 f"fanout: {len(fan.misses)} plane pad(s) have no via position, so they keep the drop"
             )
+
+    if zone_plan is not None:
+        zone_plan = _with_reference(
+            static,
+            placement,
+            routing,
+            intent,
+            fab,
+            facts,
+            options,
+            plan,
+            model,
+            grid,
+            layers,
+            ruleset,
+            zone_plan,
+            zones,
+            fan,
+            zone_notes,
+        )
 
     works: list[NetWork] = []
     pads: dict[str, int] = {}
@@ -431,7 +634,25 @@ def _prepare(
             maze.DROP_LIMIT_NM * maze.ORTH // grid.p,
             maze.pack_window(-(-maze.WINDOW_NM // grid.p), maze.RIPUP_ROUNDS),
         ]
-        session = Session(static, placement, obs, grid, raster, works, mult, off, idx, params, allow)
+        shares = {**SHARES, **options.shares}
+        notes.extend(zone_notes)
+        session = Session(
+            static,
+            placement,
+            obs,
+            grid,
+            raster,
+            works,
+            mult,
+            off,
+            idx,
+            params,
+            allow,
+            shares=shares,
+            lns=options.lns,
+            seed=options.seed,
+            zones=zone_plan,
+        )
     return _Prepared(
         plan,
         model,
@@ -460,13 +681,14 @@ def count_unrouted(
     options: RouteOptions,
 ) -> tuple[int, int, int]:
     """``(open connections, all connections, expansions)`` of the negotiation alone: nothing is exact
-    checked or committed, so it is an estimate for comparing placements, not a routing result."""
-    pre = _prepare(static, placement, routing, intent, fab, facts, rules, options)
+    checked or committed, so it is an estimate for comparing placements, not a routing result. It runs the
+    one-pool kernel, which takes no zones."""
+    pre = _prepare(static, placement, routing, intent, fab, facts, rules, replace(options, zones="off"))
     total = sum(max(pre.pads[w.plan.name] - 1, 0) for w in pre.works)
     if pre.session is None:
         return 0, total, 0
     open_ = 0
-    for pins, conns in pre.session.run(range(len(pre.works)), 0):
+    for pins, conns in pre.session.run(range(len(pre.works)), 0, staged=False):
         open_ += len(pins.missing) + sum(c.status != maze.ROUTED for c in conns)
     open_ += sum(len(v) for v in pre.late.values())
     return open_, total, pre.session.expansions
@@ -481,9 +703,11 @@ def route_board(
     facts: Mapping[str, Any],
     rules: WireRules,
     options: RouteOptions | None = None,
+    ruleset: RuleSet | None = None,
 ) -> RouteResult:
-    """Route the board (see the module docstring). ``rules`` as ``copperlint wire`` builds them."""
-    pre = _prepare(static, placement, routing, intent, fab, facts, rules, options or RouteOptions())
+    """Route the board (see the module docstring). ``rules`` as ``copperlint wire`` builds them; ``ruleset``
+    is the lint's rule set the zones are read with (default: the built-in rules)."""
+    pre = _prepare(static, placement, routing, intent, fab, facts, rules, options or RouteOptions(), ruleset)
     plan, model, grid, classes, zones = pre.plan, pre.model, pre.grid, pre.classes, pre.zones
     pads, works, costs, iterations = pre.pads, pre.works, pre.costs, pre.iterations
     session, notes = pre.session, pre.notes
@@ -524,6 +748,25 @@ def route_board(
                     fan_vias[n.name],
                 )
             )
+    zone_plan = session.zones if session is not None else None
+    zone_costs = {"zone_mult": zone_plan.zone_mult} if zone_plan is not None else {}
+    if zone_plan is not None and zone_plan.yields:
+        # the factor table of the order used (by rank) and the stall count of the stop rule
+        order = zone_plan.yield_by_speed
+        for rank, name in enumerate(("quiet", "slow", "medium", "fast")):
+            zone_costs[f"yield_{name}_permille"] = yield_permille(order, rank)
+        zone_costs["yield_stall"] = YIELD_STALL
+        # a net that never gives way can still be routed through its walls when it has no way round at all
+        # (the relaxed retry, the reroute without zones): say so
+        names = [nz.net for nz in zone_plan.nets]
+        factor = dict(zip(names, zone_plan.yields, strict=True))
+        rank = dict(zip(names, zone_plan.ranks, strict=True))
+        for net, zone, cause in session.relaxed if session is not None else ():
+            if factor.get(net, YIELD_KEEPS) < YIELD_KEEPS:
+                notes.append(
+                    f"zones: {net} never gives way (yield rank {rank[net]}) but had no way round: routed "
+                    f"through its wall in {zone} (cause {cause})"
+                )
     return RouteResult(
         tuple(sorted(results, key=lambda r: r.name)),
         tuple(tracks),
@@ -531,7 +774,7 @@ def route_board(
         tuple(zones),
         grid.p,
         tuple(classes),
-        {**costs, "iterations": iterations, "budget": plan.budget},
+        {**costs, **zone_costs, "iterations": iterations, "budget": plan.budget},
         session.iterations_run if session else 0,
         session.expansions if session else 0,
         session.overused if session else 0,
@@ -542,7 +785,26 @@ def route_board(
         frozenset(i.uuid for i in (*fan.tracks, *fan.vias) if i.uuid) if fan else frozenset(),
         fan.misses if fan else (),
         _fanout_pads(static, fan),
+        dict(session.units) if session else dict.fromkeys(SHARES, 0),
+        session.key if session else Key(open=0),
+        _lns_stats(session),
+        zone_plan,
+        session.zone_relaxed if session else 0,
+        tuple(session.relaxed) if session else (),
     )
+
+
+def _lns_stats(session: Session | None) -> dict[str, int | str] | None:
+    if session is None or not session.lns:
+        return None
+    s = session.lns_stats
+    return {
+        "steps": s.get("steps", 0),
+        "accepts": s.get("accepts", 0),
+        "lateral": s.get("lateral", 0),
+        "refused": s.get("refused", 0),
+        "end": END_NAMES[s.get("end", 0)] or "empty",
+    }
 
 
 def _fanout_pads(static: BoardStatic, fan: FanoutResult | None) -> dict[tuple[str, str], str]:

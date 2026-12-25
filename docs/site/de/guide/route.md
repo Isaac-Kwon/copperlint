@@ -1,5 +1,5 @@
 ---
-translates: 2ce44098d746
+translates: 53ce00240727
 ---
 
 # Eine Kopie routen
@@ -81,6 +81,127 @@ Kritische Netze sowie Takt- und kritische Netzklassen werden vor den anderen ger
 unterschiedliche Lagen geben, sind ein Fehler. `--include-proposed` verwendet auch vorgeschlagene Einträge, erzeugt aus
 ihnen aber nie eine massive Anbindung. Das [Intent-Schema](../schemas/intent.schema.json) enthält alle Felder.
 
+## Partitionszonen
+
+Mit freigegebenen `partitions` im Design-Intent kann der Router jedes Netz aus den Partitionen heraushalten, die ihm
+fremd sind, so gelesen, wie der Lint sie liest: die Region, die `PART-AD` misst, und die Körper der Wandler, Referenzen
+und analogen Grenzbauteile, die `AN-DIG-UNDER` schützt.
+
+- `--zones wall` sperrt diese Zellen für die fremden Netze. Hat eine Verbindung keinen anderen Weg, oder erschöpft die
+  Suche danach ihre Grenze pro Suche, wird sie noch einmal durch die Wand geroutet; eine ummauerte Verbindung ohne Weg
+  drumherum wird also ohne ihre Wände geroutet. Ein aufgebrauchtes Einheitenbudget kann weiterhin eine offen lassen,
+  wie ohne Zonen, und selten kann ein Via eines früheren Pfads desselben Netzes den Via-Platz einer späteren
+  Verbindung sperren, wie jeder Kostenterm. Das Ergebnis zählt sie in
+  `stats.zone_relaxed` und listet sie mit ihrem Netz unter `partition_zones.relaxed`.
+- `--zones cost` berechnet stattdessen für jeden Schritt in eine solche Zelle einen Preis (`zone_mult` in den Routing-`params`,
+  in Tausendsteln eines Grundschritts).
+- `--zones off` routet ohne Zonen. Ohne die Option entscheidet der Routing-Parameter `zone_mode`; sein Standard ist
+  `off`.
+
+Hat der Pfad einer Verbindung einen Zonenpreis bezahlt (auch bei den Paaren, die nur im Modus `wall` einen Preis erhalten) oder einen Preis für eine Lücke in der Bezugsebene, und reicht das bepreiste Gebiet über das Suchfenster hinaus, wird die Verbindung noch einmal in einem größeren Fenster gesucht, das diese Zonen und die Lückenzellen enthält; so kann sie um ein bepreistes Gebiet herumgehen, wenn das weniger kostet. Der neue Pfad wird nur behalten, wenn er echt billiger ist.
+
+Manche Paare erhalten auch im Modus `wall` nur einen Preis, zum Beispiel ein Netz mit einem Pad in der Partition. Das
+Ergebnis listet sie mit dem Grund unter `partition_zones.cost_only`, und die Zusammenfassung gibt sie aus. Gepourte
+Netze erhalten weder Wand noch Preis, und die Zonen liegen nur auf den Leiterbahnlagen. Ein Netz, dessen eigenes
+`max_under_mm` für einen geschützten Körper von dem des Körpers abweicht (ein freigegebener `limits`-Eintrag), erhält
+an diesem Körper weder Wand noch Preis, weil die Zone nur eine Toleranz kennt; eine Notiz im Ergebnis nennt es. Ein
+Routing-Eintrag kann mit `terms` die Wände und Preise einer Regel für die Netze seines Geltungsbereichs abschalten (zum
+Beispiel `terms: {PART-CROSS: off}`): das wirkt für `PART-AD`, `AN-DIG-UNDER`, `PART-CROSS` und die
+Referenzlagen-Regeln `RET-PATH`, `RET-VIA` und `STACK-REF`, und bei einem Schalter für jede andere Regel warnt die
+Intent-Prüfung. Ein Board ohne Partitionen baut
+keine Zone, sein Ergebnis ist also dasselbe wie mit `--zones off`. Hat ein Board Partitionen, aber es entsteht keine
+Zone (zum Beispiel ist `PART-AD` aus), sagt eine Notiz im Ergebnis, warum.
+
+Solange `PART-CROSS` läuft, werden die Netze, die die Regel beurteilt, auch vom Grenzband außerhalb der
+Querungsfenster ferngehalten: Netze, die eine Partitionsgrenze queren müssen (Signal-, Versorgungs- und
+Masseleiterbahnen; gegossene Netze bleiben außen vor), die Netze, die auf einer Partition mit gezeichneter
+`region_mm`-Kontur oder geteilter Masse bleiben, und auf einer analogen Partition die Signalnetze von Bauteilen
+außerhalb jeder Partition, die dort kein Fenster bekommen. Auf einer Partition mit geteilter Masse ohne `region_mm`
+folgt das Band der Kontur der Fläche, an der die Regel misst. Das Band wird mit der Geometrie der Regel selbst
+geschnitten und öffnet sich nur dort, wo eine Leiterbahn die Region in einem Fenster dieser Partition verlässt. Ein
+abgesperrtes Netz ohne Verbindung unter `partition_zones.relaxed` macht deshalb keine Querung, die die Regel außerhalb
+der Fenster meldet (die Suche sieht die Mittellinien der Leiterbahnen zwischen Rasterpunkten, nicht die kurze
+Verbindung vom Raster zu einem Pad). Wo zwei Partitionen eine Kontur teilen, zählt eine Querung dort einmal. Ein Netz,
+das beide Partitionen beurteilen, darf das gemeinsame Stück an einem Fenster jeder der beiden Partitionen queren, weil
+die Regel dort beide gelten lässt: sein Band steht als `<Partitions-ID>:shared` im Ergebnis und öffnet sich an den
+Fenstern beider Partitionen, wo die beiden Konturen auf einer Geraden liegen und die Regionen auf verschiedenen Seiten.
+Eine Partition mit mehreren solchen Nachbarn bekommt ein Band für jede Gruppe von Nachbarn, die dieselben Netze
+beurteilen; es steht als `<Partitions-ID>:shared:<Nachbar-IDs, mit + verbunden>` im Ergebnis und öffnet sich nur an
+den eigenen Fenstern der Partition und an den Fenstern dieser Nachbarn.
+Ein Netz, das nur eine der beiden Partitionen beurteilt, bleibt bei den Fenstern dieser Partition. Die Suche zählt Querungen wie die Regel (ein kurzer Ausflug innerhalb von
+`min_excursion_mm` zählt nicht), über das gesamte Kupfer eines Netzes zusammen, und lässt eine Stelle aus, die sie
+nicht sicher beurteilen kann (neben einem Fenster, an einer Ecke der Kontur, die eine Leiterbahn schneidet, neben
+einem kurzen Ende eines Pfades), sodass sie nie mehr zählt, als die Regel für dasselbe Kupfer melden würde. Das Band selbst bleibt auch dort geschlossen, wo ein kurzer Ausflug nicht
+zählen würde. Querungen in den Fenstern über `max_crossings` hinaus werden nicht bepreist. `zone_wall_min_speed`
+betrifft diese Netze nicht: Querende Netze und die eigenen Netze einer Partition werden unabhängig von ihrer
+Geschwindigkeit abgesperrt, und nur fremde Netze und die Netze von Bauteilen außerhalb jeder Partition werden darunter
+stattdessen bepreist. Ein querendes Netz, dessen nächstes Fenster weit abseits seines Weges liegt (der Weg hindurch
+mehr als dreimal so lang wie der gerade Weg zwischen seinen Pads innen und außen und mehr als 10 mm länger), wird
+stattdessen auf dem Band bepreist, und das Ergebnis listet es mit dem Grund `far_window`. Eine Zone, deren Band kein
+Fenster öffnet, bepreist ihre querenden Netze mit dem Grund `no_window`. Ein abgesperrtes Netz, das der erste
+Durchgang offen lässt, wird zuerst noch einmal allein mit seinen Zonen gesucht. Eine Verbindung, die nur an einem Fenster queren kann, wird zu den Fenstern hin gesucht, und mit
+Zonen sucht eine Verhandlungsiteration nur die Netze neu, die einen Konflikt halten oder deren Suchbereich ein anderes
+Netz verlassen hat.
+
+### Wer ausweicht
+
+Wo die Zonen noch zwei Netze dieselben Zellen wollen lassen, sagt `--yield` (oder der Routing-Parameter
+`yield_by_speed`), welches ausweicht, nach dem Geschwindigkeitsrang jedes Netzes (quiet, slow, medium, fast):
+
+- `analog_first` (Standard): Ruhige Netze weichen nie aus. Das sind die analogen, Referenz-, Hi-Z-, Guard-, Masse-
+  und Versorgungsnetze, die Netze zwischen einem Quarz und seinem IC und jedes Netz, das der Plan als analog
+  kennzeichnet (eine Sensorkette, ein symmetrisches Paar, ein analoger oder Referenz-Pin eines Wandlers, eine
+  Netzklasse analog oder sensitive), unabhängig von ihrer Geschwindigkeit. Digitale Netze weichen aus, das
+  langsamere zuerst, sodass ein schnelles Netz am wenigsten abknickt.
+- `faster`: Das schnelle Netz weicht zuerst aus; ruhige Netze nie.
+- `slower`: Das ruhige Netz weicht zuerst aus; schnelle Netze nie.
+- `off`: Keines wird bevorzugt.
+
+Ein Netz, das nie ausweicht, wird nie dafür ausgewählt, seine Wände für ein anderes Netz aufzugeben. Hat es gar
+keinen Umweg, routen es die gelockerte Wiederholung oder das erneute Routen ohne Zonen trotzdem durch seine Wände,
+und die Routing-Hinweise sagen das. Sonst wird es bevorzugt, ohne dass ihm der kürzere Weg zugesichert ist: Eine geteilte Zelle kostet es weniger als die anderen, eine
+Rip-up-Runde routet es vor den gescheiterten Netzen, die ausweichen dürfen, und bleibt es offen, nimmt die Suche es
+zuerst. Hat das andere Netz keinen Umweg, kann es sich trotzdem bewegen. Die Netze werden in der Reihenfolge des
+Plans festgeschrieben; der Routing-Parameter `yield_commit_order: quiet_first` schreibt die Netze, die nie
+ausweichen, in ihrer Gruppe zuerst fest.
+
+Mit `--zones wall` wird, wenn die überbelegten Zellen nicht mehr weniger werden, ein ummauertes Netz, das ausweichen
+darf und dessen Weg mehr als drei Iterationen in Folge überbelegte Zellen auf oder neben seiner Wand belegt hat,
+durch seine Wände geroutet (das in der Reihenfolge vorderste;
+bei Gleichstand das im Plan spätere). Ein ummauertes Netz mit einer offenen Verbindung wird noch einmal ohne seine
+Zonen geroutet, außer wenn die Nachgabe-Reihenfolge aus ist (`--yield off` oder `yield_by_speed: off`; dieser Schritt gehört zum Nachgeben; die oben beschriebene Suche mit den
+Zonen läuft unabhängig von `--yield`). Das Ergebnis listet solche Verbindungen unter `partition_zones.relaxed` mit der Ursache `yield` oder
+`unzoned`, und `partition_zones.per_net` zählt sie pro Netz mit dem Rang des Netzes, seinem Faktor und dem Grund für
+den Rang; `params.costs` enthält den Faktor jedes Rangs. Die Reihenfolge wirkt nur, wenn eine Zone gebaut wird.
+
+### Umwege, die ihre Referenzebene behalten
+
+Ein Netz, das um eine Zone geschickt wird, kann verlieren, was seinen alten Weg gut machte: die Ebene darunter,
+eine Rückführungsvia nahe seinem Lagenwechsel. Ist eine Zone gebaut, lässt `--detour-reference on` (Standard;
+auch der Routing-Parameter `detour_reference`) die schnellen und mittleren Netze in der Suche dafür zahlen, mit
+dem, was der Lint dafür melden würde:
+
+- eine Leiterbahn über einer Lücke oder Trennung in der Ebene einer Nachbarlage, für die Netze, die `RET-PATH`
+  beurteilt. Die Ebene ist der Umriss der Zonen der Ebenennetze auf der Lage neben der Leiterbahn (die der Platine
+  und die eigenen des Routers), gezählt, wenn er mindestens `min_ref_coverage` der Platine bedeckt; die Grenze
+  zwischen zwei Ebenennetzen zählt als Lücke. Wie in der Regel ist eine Lücke zwischen zwei getrennten Stücken der
+  Ebene eine Trennung und kostet immer; eine Aussparung in einem Stück kostet erst ab `min_void_run_mm`, und die
+  Länge innerhalb von `escape_mm` um die Enden und Vias der Leiterbahn wird nicht gezählt.
+- eine Via zwischen zwei Lagen, die beide eine Referenz haben und keine teilen, weit von einer Rückführungsvia
+  eines Masse- oder Ebenennetzes (`max_return_via_mm`, `min_return_vias`), für die Netze, die `RET-VIA` beurteilt.
+  Durchgehende Vias und Durchsteck-Pads dieser Netze zählen als Rückführung, ebenso die Ebenenvias des Routers.
+- eine Via auf eine Leiterbahnlage ohne Referenzebene, für die Netze, die `STACK-REF` beurteilt. Dies ist nur ein
+  Preis: Die Regel meldet eine Kosten pro Lage, nicht pro Netz. Hat keine Leiterbahnlage eine Ebene, wird er nicht
+  gebaut.
+
+Gewicht und Parameter jeder Regel gelten wie im Lint-Lauf, und eine abgeschaltete Regel trägt nichts bei. Nichts
+wird gesperrt: Ein Netz nimmt die Lücke weiterhin, wenn jeder andere Weg mehr kostet. Langsame und ruhige Netze,
+gegossene Netze und ein Netz mit einem eigenen Grenzwert für eine dieser Regeln erhalten dafür keinen Preis. Das
+Ergebnis listet die bepreisten Netze je Term unter `partition_zones.detour_reference`. Die Preise schätzen, was
+der Lint melden würde: Der Umriss ist nicht die Füllung, daher bleiben Antipads, der Raum um Pads und die
+Leiterbahnen auf der Ebenenlage, die ihre Füllung schneiden, ungesehen. Prüfen Sie den Lint der neu gefüllten
+Kopie. `--detour-reference off` routet wie zuvor.
+
 ## Zonen und `kicad-cli`
 
 Der Router plant die Pour-Zonen, füllt sie aber nicht. Wenn `kicad-cli` gefunden wird, werden die Zonen der Kopie neu
@@ -119,12 +240,16 @@ Die Ergebnisdatei listet außerdem unter `needs_sim` die gekoppelten Abschnitte,
 | `--pour-layers LAYER[,...]` | Pour-Lagen (Standard: die letzte Kupferlage) |
 | `--layers LAYER[,...]` | Leiterbahn-Lagen (Standard: die Lagen der Routing-Einträge, sonst alle Kupferlagen außer den Innenlagen-Planes, es sei denn, der Lagenaufbau markiert eine Lage als `mixed`) |
 | `--include-proposed` | auch vorgeschlagene Routing-Einträge verwenden |
+| `--zones off\|cost\|wall` | Partitionszonen (Standard: `zone_mode` des Intents, sonst `off`) |
+| `--yield analog_first\|faster\|slower\|off` | wer ausweicht, wo die Zonen einen Konflikt lassen (Standard: `yield_by_speed` des Intents, sonst `analog_first`) |
+| `--detour-reference on\|off` | mit Zonen zahlen schnelle und mittlere Netze die Referenzebenen-Kosten ihres Wegs (Standard: `detour_reference` des Intents, sonst `on`) |
 | `--refill`, `--no-refill` | Zonen der Kopie mit `kicad-cli` neu füllen (Standard: an, wenn es gefunden wird) |
 | `--verify-drc` | DRC von Eingabe und Kopie vergleichen |
 | `--lint` | vor und nach dem Routing prüfen |
 | `--pitch MM` | Rasterabstand, mindestens 0.05 (Standard: aus den Regeln) |
-| `--budget N` | Obergrenze für Suchexpansionen (Standard: keine) |
-| `--seed N` | nur im Ergebnis vermerkt; ändert das Routing nicht |
+| `--lns` | sucht die offenen Netze mit einer Large-Neighbourhood-Suche und lässt den Kernel erneut auf Kupfer laufen, das die exakte Prüfung ablehnt (Standard: aus) |
+| `--units N`, `--budget N` | Obergrenze für Arbeitseinheiten (Suchexpansionen), auf die Router-Stufen verteilt; beide Namen sind dieselbe Option (Standard: keine) |
+| `--seed N` | Startwert der Large-Neighbourhood-Suche, wirkt also nur mit `--lns`; wird auch im Ergebnis vermerkt |
 | `--fab NAME`, `--intent PATH` | Fertigungsprofil und Design-Intent |
 | `--result PATH` | Ergebnisdatei |
 | `--overwrite-copy` | eine vorhandene Ausgabe-Kopie ersetzen |

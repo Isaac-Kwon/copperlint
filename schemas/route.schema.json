@@ -15,6 +15,13 @@
       "properties": {
         "generated_at": {"type": "string", "format": "date-time"},
         "wall_s": {"type": "number", "minimum": 0},
+        "wall_split": {
+          "description": "Wall seconds of the router and of the kicad-cli refill / DRC calls. Never read back by the router.",
+          "type": "object",
+          "required": ["route_s", "kicad_s"],
+          "additionalProperties": false,
+          "properties": {"route_s": {"type": "number", "minimum": 0}, "kicad_s": {"type": "number", "minimum": 0}}
+        },
         "tool": {
           "type": "object",
           "required": ["name", "version"],
@@ -53,6 +60,8 @@
             "costs": {"type": "object", "additionalProperties": {"type": "integer"}},
             "iterations": {"type": "integer", "minimum": 0},
             "budget": {"type": "integer", "minimum": 0},
+            "units": {"description": "Work-unit budget asked for (0 = none); the same number as `budget`.", "type": "integer", "minimum": 0},
+            "lns": {"description": "Only when the large-neighbourhood search was on.", "type": "boolean"},
             "classes": {
               "type": "array",
               "items": {
@@ -78,7 +87,34 @@
             "expansions_used": {"$ref": "#/$defs/count"},
             "overused_final": {"$ref": "#/$defs/count"},
             "exact_rejects": {"$ref": "#/$defs/count"},
-            "retries": {"$ref": "#/$defs/count"}
+            "retries": {"$ref": "#/$defs/count"},
+            "units": {
+              "description": "Work units (A* expansions) spent per stage.",
+              "type": "object",
+              "required": ["negotiate", "legal", "ripup", "retry", "joins"],
+              "additionalProperties": false,
+              "properties": {
+                "negotiate": {"$ref": "#/$defs/count"},
+                "legal": {"$ref": "#/$defs/count"},
+                "ripup": {"$ref": "#/$defs/count"},
+                "retry": {"$ref": "#/$defs/count"},
+                "joins": {"$ref": "#/$defs/count"}
+              }
+            },
+            "lns": {
+              "description": "Only when the large-neighbourhood search ran.",
+              "type": "object",
+              "required": ["steps", "accepts", "lateral", "refused", "end"],
+              "additionalProperties": false,
+              "properties": {
+                "steps": {"$ref": "#/$defs/count"},
+                "accepts": {"$ref": "#/$defs/count"},
+                "lateral": {"$ref": "#/$defs/count"},
+                "refused": {"$ref": "#/$defs/count"},
+                "end": {"enum": ["stall", "units", "empty", "max_steps"]}
+              }
+            },
+            "zone_relaxed": {"description": "Only with `partition_zones`: committed connections whose path enters a cell walled for their net (listed in `partition_zones.relaxed`). A connection that cannot reach its pin with its walls closed, finds no path with them, or runs out of its per-search cap is routed once more with the walls as a search price, so a walled connection with no way round is routed without its walls (a spent unit budget can still leave one open, as without zones, and rarely a via of an earlier path of the same net can block a later connection's via site, as any cost term can); the lint reports what it then costs (PART-AD, AN-DIG-UNDER). With a yield order (`partition_zones.yield_by_speed` not `off`) a negotiation whose overuse stops falling lets a walled net that may give way, and whose route has held overused cells on or next to its wall for more than three iterations in a row, route through its walls, and a walled net left with an open connection is routed once more without its zones; such connections are counted here too, with their cause in `partition_zones.relaxed`.", "$ref": "#/$defs/count"}
           }
         },
         "counts": {
@@ -162,6 +198,119 @@
               "connections": {"$ref": "#/$defs/count"},
               "refs": {"type": "array", "maxItems": 16, "items": {"type": "string"}}
             }
+          }
+        },
+        "partition_zones": {
+          "description": "Only when the router kept nets out of partition zones (`--zones cost` or `wall`, or the intent's `routing[].params.zone_mode`) and at least one zone was built. Partition zones are the approved analog / digital partitions PART-AD judges, with its region; body zones are the courtyards AN-DIG-UNDER judges. A net foreign to a zone is walled there (`wall`) or pays a search price (`cost`); the key carries the reported cost. Pairs that cannot be walled are priced and listed in `cost_only` with the reason.",
+          "type": "object",
+          "required": ["mode", "zone_mult", "zones", "relations", "walled_pairs", "priced_pairs", "cost_only", "notes"],
+          "additionalProperties": false,
+          "properties": {
+            "mode": {"enum": ["cost", "wall"]},
+            "yield_by_speed": {"description": "The yield order the router used (`--yield`, else the intent's `routing[].params.yield_by_speed`, else `analog_first`): who gives way where the zones leave a conflict. `off` adds no yield factor. Absent in bodies written before the yield order existed.", "enum": ["analog_first", "faster", "slower", "off"]},
+            "yield_commit_order": {"description": "The commit order inside each plan tier (the intent's `routing[].params.yield_commit_order`, default `plan`): `plan` keeps the plan order, `quiet_first` commits the nets that never give way first. Absent in bodies written before it existed.", "enum": ["plan", "quiet_first"]},
+            "detour_reference": {
+              "description": "Only when reference-plane prices were built (`routing[].params.detour_reference` or `--detour-reference` `on`, the default, and a judged fast or medium net in a zoned call): the nets priced per term (`gap` RET-PATH, `layer` STACK-REF, `via` RET-VIA), the gap cells over all track layers, the track layers without a reference, the layer pairs whose vias are judged, the cells where such a via would be reported, and notes. Absent in bodies written before it existed.",
+              "type": "object",
+              "required": ["nets", "gap_cells", "flat_layers", "via_pairs", "field_cells", "notes"],
+              "additionalProperties": false,
+              "properties": {
+                "nets": {
+                  "type": "object",
+                  "required": ["gap", "layer", "via"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "gap": {"type": "array", "items": {"type": "string"}},
+                    "layer": {"type": "array", "items": {"type": "string"}},
+                    "via": {"type": "array", "items": {"type": "string"}}
+                  }
+                },
+                "gap_cells": {"$ref": "#/$defs/count"},
+                "flat_layers": {"type": "array", "items": {"type": "string"}},
+                "via_pairs": {"type": "array", "items": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2}},
+                "field_cells": {"$ref": "#/$defs/count"},
+                "notes": {"type": "array", "items": {"type": "string"}}
+              }
+            },
+            "zone_mult": {"description": "Search price of a priced cell in thousandths of a step.", "type": "integer", "minimum": 0},
+            "zones": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "kind", "cells", "gate_cells", "window_cells", "layer_mask"],
+                "additionalProperties": false,
+                "properties": {
+                  "id": {"type": "string", "description": "Partition id, `<partition id>:unzoned` (the closed band an analog partition holds against digital nets of parts outside every partition), `<partition id>:shared` (the nets that this partition and one it shares an outline with both judge by their windows: the band also opens at the other partition's windows on the shared outline; a partition with several such neighbours has one such zone per set of neighbours that judge the same nets, `<partition id>:shared:<neighbour ids joined by +>`, each open at the windows of those neighbours only), or `body:<part key>`."},
+                  "kind": {"enum": ["partition", "body"]},
+                  "cells": {"$ref": "#/$defs/count"},
+                  "gate_cells": {"description": "Cells closed to a net walled on the zone's boundary: the inner band outside the openings, and the cells on or outside the outline from which a move would leave the region outside a window of the zone's own partition (for a `shared` zone: outside the windows of both partitions that share the outline).", "$ref": "#/$defs/count"},
+                  "window_cells": {"description": "Cells of the zone's crossing windows (its own, and those of a zone it shares an outline with, near it); 0 when the zone has none.", "$ref": "#/$defs/count"},
+                  "uncounted_cells": {"description": "Cells where a move across the outline is not counted: the windows grown by one cell, the ends of the moves that meet the outline in a window, the cells at a corner or a narrow gap of the outline that the grid cannot follow, and the cells next to an earlier zone that shares the outline. The wall does not follow them. Absent in bodies written before it existed.", "$ref": "#/$defs/count"},
+                  "layer_mask": {"description": "Grid layers the zone is on (bit per track layer).", "type": "integer", "minimum": 0},
+                  "role": {"description": "`inside` (the partition's PART-AD region, which PART-CROSS measures too; on a split ground without `region_mm` the pour's outline), `unzoned` (no window, crossing only), `shared` (the nets two partitions with a shared outline both judge, crossing only; the band opens at the windows of either) or `body` (a body zone). Absent in bodies written before it existed.", "enum": ["inside", "unzoned", "shared", "body"]}
+                }
+              }
+            },
+            "relations": {
+              "type": "object",
+              "required": ["own", "crossing", "foreign", "none"],
+              "additionalProperties": false,
+              "properties": {
+                "own": {"$ref": "#/$defs/count"},
+                "crossing": {"$ref": "#/$defs/count"},
+                "foreign": {"$ref": "#/$defs/count"},
+                "none": {"$ref": "#/$defs/count"}
+              }
+            },
+            "walled_pairs": {"$ref": "#/$defs/count"},
+            "priced_pairs": {"$ref": "#/$defs/count"},
+            "cost_only": {
+              "description": "(net, zone) pairs priced instead of walled, and why: `pin_inside` (a pad of the net lies in the walled cells), `no_window` (a crossing net and a zone whose boundary band no crossing window opens; the zone may still report window cells), `speed` (below `zone_wall_min_speed`), `net_limit` (written by earlier versions only: a net with an allowance of its own under a body zone now gets no wall and no price there, with a note), `far_window` (a crossing net whose way through the nearest window is more than three times its straight way between pads inside and outside, and more than 10 mm longer).",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["net", "zone", "reason"],
+                "additionalProperties": false,
+                "properties": {
+                  "net": {"type": "string"},
+                  "zone": {"type": "string"},
+                  "reason": {"enum": ["pin_inside", "no_window", "speed", "net_limit", "far_window"]}
+                }
+              }
+            },
+            "relaxed": {
+              "description": "The connections counted in `stats.zone_relaxed`, in commit order: the net, the first zone whose wall its path enters, and why: `walled_out` (no path, or none within its search cap, with the walls closed), `yield` (the net gave way in a negotiation that stalled on overuse) or `unzoned` (routed once more without its zones after it kept an open connection). `cause` is absent in bodies written before it existed.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["net", "zone"],
+                "additionalProperties": false,
+                "properties": {
+                  "net": {"type": "string"},
+                  "zone": {"type": "string"},
+                  "cause": {"enum": ["walled_out", "yield", "unzoned"]}
+                }
+              }
+            },
+            "per_net": {
+              "description": "Per net with a connection in `relaxed`, by net name: how many it has, and of those how many gave way (`yield`) and how many were routed without zones (`unzoned`). With a yield order (`yield_by_speed` not `off`) also the net's yield rank, its factor and where the rank comes from; `params.costs` then holds the factor of each rank (`yield_quiet_permille`, `yield_slow_permille`, `yield_medium_permille`, `yield_fast_permille`) and the stall count (`yield_stall`).",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["net", "relaxed", "yielded", "unzoned"],
+                "additionalProperties": false,
+                "properties": {
+                  "net": {"type": "string"},
+                  "relaxed": {"$ref": "#/$defs/count"},
+                  "yielded": {"$ref": "#/$defs/count"},
+                  "unzoned": {"$ref": "#/$defs/count"},
+                  "rank": {"description": "The yield rank the factor comes from: 0 quiet (never gives way under `analog_first` and `faster`), 1 slow, 2 medium, 3 fast. A crystal net and a net the intent claims analog rank 0 whatever their speed.", "type": "integer", "minimum": 0, "maximum": 3},
+                  "factor": {"description": "The net's yield factor in thousandths; below 1000 the net is never chosen to give its wall away for another net; with no way round at all the relaxed retry or the reroute without zones still routes it through (cause `walled_out` or `unzoned`), and the route notes say so.", "type": "integer", "minimum": 250, "maximum": 4000},
+                  "source": {"description": "Why the net has that rank: `record:<ids>`, `clock:<id>`, `class:<id>`, `profile:<name>`, `diff_pair:<id>`, `converter:<id>`, `name`, `default`, `quiet`, `analog`, `conflict:<analog claim>`, `crystal:<ref>`, or `given` (passed by the caller).", "type": "string"}
+                }
+              }
+            },
+            "notes": {"type": "array", "items": {"type": "string"}}
           }
         },
         "needs_sim": {

@@ -64,6 +64,19 @@ def mixed_board() -> tuple[BoardStatic, Placement, dict[str, Any]]:
     return static, pl, intent
 
 
+def ranked_board() -> tuple[BoardStatic, Placement, dict[str, Any]]:
+    """``mixed_board`` with a net of every speed rank from the intent: N7 a clock class (fast, 3), N4 bound to
+    a spi interface (medium, 2), N3 with no speed information (slow, 1), the analog nets and GND quiet (0)."""
+    static, pl, intent = mixed_board()
+    approved = {"provenance": {"source": "test"}, "status": "approved"}
+    intent = {
+        **intent,
+        "net_classes": [{"id": "CLK", "kind": "clock", "nets": ["N7"], **approved}],
+        "interfaces": [{"id": "BUS", "profile": "builtin:spi@1", "bind": {"nets": ["N4"]}, **approved}],
+    }
+    return static, pl, intent
+
+
 WEIGHT = 3.0
 
 

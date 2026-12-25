@@ -184,6 +184,103 @@ def test_body_hash_moves_with_fab_and_project(src: Path, tmp_path: Path) -> None
     assert _hash_of(src, tmp_path / "pro") != base
 
 
+def test_units_are_recorded_per_stage(src: Path, tmp_path: Path) -> None:
+    res = route_file(src, tmp_path / "u.kicad_pcb", options=RouteOptions(budget=0))
+    _valid(res.result)
+    b = res.result["body"]
+    units = b["stats"]["units"]
+    assert list(units) == ["negotiate", "legal", "ripup", "retry", "joins"]
+    assert sum(units.values()) - units["joins"] == b["stats"]["expansions_used"]
+    assert b["params"]["units"] == b["params"]["budget"] == 0
+    split = res.result["envelope"]["wall_split"]
+    assert split["route_s"] >= 0 and split["kicad_s"] == 0
+
+
+def test_units_option_is_the_budget(src: Path, tmp_path: Path) -> None:
+    # the same copy name in two folders: the body records the output names
+    (tmp_path / "units").mkdir()
+    (tmp_path / "budget").mkdir()
+    a, b = tmp_path / "units" / "a.kicad_pcb", tmp_path / "budget" / "a.kicad_pcb"
+    args = ["route", str(src), "--nets", "SIG", "--no-refill"]
+    assert main([*args, "-o", str(a), "--units", "500000"]) == 0
+    assert main([*args, "-o", str(b), "--budget", "500000"]) == 0
+    da = json.loads(a.with_name(a.name + ".route.json").read_text(encoding="utf-8"))
+    db = json.loads(b.with_name(b.name + ".route.json").read_text(encoding="utf-8"))
+    _valid(da)
+    assert da["body"]["params"]["units"] == 500000
+    assert da["envelope"]["body_hash"] == db["envelope"]["body_hash"]
+
+
+def test_route_file_keeps_the_options_of_the_caller(src: Path, tmp_path: Path) -> None:
+    """``route_file`` takes the via sizes from the project and keeps every other option: ``units`` is the
+    budget, the stage shares reach the router and ``trace_only`` routes the poured net with tracks."""
+    options = RouteOptions(units=12345, shares={"negotiate": 0})
+    res = route_file(src, tmp_path / "u.kicad_pcb", options=options)
+    b = res.result["body"]
+    assert b["params"]["units"] == b["params"]["budget"] == 12345
+    assert b["stats"]["units"]["negotiate"] == 0
+    trace = route_file(src, tmp_path / "t.kicad_pcb", options=RouteOptions(trace_only=True))
+    nets = {n["net"]: n for n in trace.result["body"]["nets"]}
+    assert nets["GND"]["method"] == "trace"
+
+
+def test_zones_with_no_partition_change_nothing(src: Path, tmp_path: Path) -> None:
+    """A board without partitions builds no zone: ``--zones wall`` gives the bytes of ``--zones off``, with
+    no zone field in the result (same copy name: the result names its copy)."""
+    docs = []
+    for mode in ("off", "wall"):
+        (tmp_path / mode).mkdir()
+        out = tmp_path / mode / "z.kicad_pcb"
+        assert main(["route", str(src), "-o", str(out), "--no-refill", "--zones", mode]) == 0
+        docs.append(
+            (out.read_bytes(), json.loads(out.with_name(out.name + ".route.json").read_text("utf-8")))
+        )
+    (copy_a, doc_a), (copy_b, doc_b) = docs
+    _valid(doc_b)
+    assert copy_a == copy_b
+    assert doc_a["envelope"]["body_hash"] == doc_b["envelope"]["body_hash"]
+    assert "partition_zones" not in doc_b["body"] and "zone_relaxed" not in doc_b["body"]["stats"]
+    with pytest.raises(ValueError, match="one of off, cost, wall"):
+        RouteOptions(zones="maybe")
+
+
+def test_the_yield_option_reaches_the_zones_and_the_result(src: Path, tmp_path: Path) -> None:
+    """``--yield`` with a built zone: the result records the order, lists the relaxed connections with their
+    cause and counts them per net, and validates; without the option the intent's value (else
+    ``analog_first``) is used; an unknown order is a usage error."""
+    by = {"by": "human"}
+    part = {"ground_policy": "solid_partitioned", "provenance": by, "status": "approved"}
+    intent = {
+        "schema": "copperlint/intent@0",
+        "project": {"name": "t"},
+        "partitions": [
+            {
+                "id": "ANA",
+                "kind": "analog",
+                "components": ["R1"],
+                "region_mm": [[2, 2], [10, 2], [10, 8], [2, 8]],
+            }
+            | part,
+            {"id": "DIG", "kind": "digital", "components": ["R2", "R3"]} | part,
+        ],
+    }
+    path = tmp_path / "intent.yaml"
+    path.write_text(yaml.safe_dump(intent), encoding="utf-8")
+    seen: dict[str | None, str] = {}
+    for order in ("off", "faster", None):
+        out = tmp_path / str(order) / "z.kicad_pcb"
+        out.parent.mkdir()
+        args = ["route", str(src), "-o", str(out), "--no-refill", "--zones", "wall", "--intent", str(path)]
+        assert main(args + ([] if order is None else ["--yield", order])) == 0
+        doc = json.loads(out.with_name(out.name + ".route.json").read_text("utf-8"))
+        _valid(doc)
+        pz = doc["body"]["partition_zones"]
+        seen[order] = pz["yield_by_speed"]
+        assert pz["per_net"] == [] and pz["relaxed"] == []
+    assert seen == {"off": "off", "faster": "faster", None: "analog_first"}
+    assert main(["route", str(src), "-o", str(tmp_path / "x.kicad_pcb"), "--yield", "sideways"]) == 2
+
+
 class _FakeRefill:
     """Stands in for kicad-cli: the refill returns the board text as it is, with an empty DRC report that
     names ``version`` as the KiCad version."""

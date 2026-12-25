@@ -432,6 +432,26 @@ class Obstacles:
                 for a, b in zip(chain, chain[1:], strict=False):
                     self._add(_Item("track", art.net, label, a=a, b=b, width=max(art.width, 1)), layers)
 
+    def mark(self) -> int:
+        """A point to ``rollback`` to: the items added after it can be taken away again."""
+        return len(self.items)
+
+    def rollback(self, mark: int) -> None:
+        """Removes the items added after ``mark`` (the board's own items and the earlier ones stay)."""
+        for index in (*self.grids, self.holes):
+            for key in list(index.cells):
+                ids = index.cells[key]
+                while ids and ids[-1] >= mark:
+                    ids.pop()
+                if not ids:
+                    del index.cells[key]
+        for lists in (self.areas, self.keepouts):
+            for ids in lists:
+                while ids and ids[-1] >= mark:
+                    ids.pop()
+        del self.items[mark:]
+        del self.item_layers[mark:]
+
     def add_track(self, t: Track) -> None:
         li = self.model.layer_of(t.layer)
         if li is not None:

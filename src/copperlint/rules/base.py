@@ -530,6 +530,107 @@ class ShapingRule(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class FieldSpec:
+    """G1 router term: a cost field over copper cells, paid by some nets, sourced from other copper.
+
+    ``rule`` is the catalogue id of the lint rule whose reported measure the term lowers (checked against the
+    I-9 table). All numbers are ints: nm, parts per 65536 (Q16). The field keeps the distance the lint judges
+    (``band_nm``) apart from the length the lint allows inside it (``allow_nm``):
+
+    - ``band_nm``: centreline distance below which (strict) the lint counts a pair, for one payer width and
+      one source width; the field's distance measure. From the rule module's own ``band_nm`` function;
+    - ``margin_nm``: how far beyond the band the pull starts;
+    - ``allow_nm``: the length allowance inside the band (the rule's limit parameter, resolved per keys);
+    - ``den_nm``: the denominator of the rule's own cost (the F3 denominator);
+    - ``w_payer_nm`` / ``w_source_nm``: the widths the band was computed with, so a check can recompute it;
+    - ``axis_only``: a move counts only along the axis of the nearest source move (parallel runs only).
+    """
+
+    rule: str
+    w_q16: int
+    kind: Literal["at_most", "at_least"]
+    layers: tuple[str, ...]
+    source: Literal["cells", "nets"]
+    source_nets: tuple[str, ...]
+    nets: tuple[str, ...]
+    band_nm: int
+    margin_nm: int
+    allow_nm: int
+    den_nm: int
+    scale_q16: int
+    w_payer_nm: int
+    w_source_nm: int
+    axis_only: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class PathSpec:
+    """G2 router term: a per-net step-cost multiplier driven by the net's overshoot of ``limit``.
+
+    ``limit`` is in the rule's own measure: vias (count), length (nm), bends (corners over the rule angle).
+    """
+
+    rule: str
+    w_q16: int
+    what: Literal["length", "vias", "bends"]
+    nets: tuple[str, ...]
+    limit: int
+    eta_q16: int
+
+
+@dataclass(frozen=True, slots=True)
+class NetSpec:
+    """G3 router term: a length or skew group check on the routed paths of its nets (blame only for now)."""
+
+    rule: str
+    w_q16: int
+    tier: Literal["hard", "soft"]
+    what: Literal["skew", "length"]
+    groups: tuple[tuple[str, ...], ...]
+    limit: int
+    margin: int
+
+
+CopperTerm = FieldSpec | PathSpec | NetSpec
+
+
+@dataclass(frozen=True, slots=True)
+class CopperMove:
+    """A routing change for one net, in the rule's own measures, so a term can price it alone.
+
+    ``before`` and ``after`` map a measure name (``length_nm``, ``vias``, ``bends``) to its value for ``net``.
+    """
+
+    net: str
+    before: Mapping[str, int]
+    after: Mapping[str, int]
+
+
+@runtime_checkable
+class CopperShapingRule(Protocol):
+    """Optional: a rule that tells the router which of its reported quantities to steer by.
+
+    The terms steer only the rule's own reported measure (I-9) and never reach the report. A rule that does
+    not implement this adds nothing to the router. ``copper_terms`` builds a term when the rule has nets in
+    scope in the intent (at least one paying net and one source net resolve), never from the report status of
+    the input board (an unrouted board reports every routed-only rule as not applicable).
+    """
+
+    def copper_terms(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+    ) -> Sequence[CopperTerm]: ...
+
+    def copper_shaping(self, term: CopperTerm, move: CopperMove) -> int:
+        """Change of the term's Q16 shaping value for ``move`` (the Python reference for the kernel term)."""
+        ...
+
+
 @runtime_checkable
 class BoundedRule(Protocol):
     """Optional: a SOFT rule that can bound the change of its weighted cost without pricing the move."""

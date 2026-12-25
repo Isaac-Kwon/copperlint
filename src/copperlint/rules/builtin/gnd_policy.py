@@ -53,11 +53,11 @@ from copperlint.rules.base import (
     Violation,
 )
 from copperlint.rules.builtin._intent import approved
-from copperlint.rules.builtin._mixed import read_ground_domains
+from copperlint.rules.builtin._mixed import GroundDomain, read_ground_domains
 from copperlint.rules.builtin._prox import facts_nets, fmt_mm
 from copperlint.rules.builtin._routing_only import RoutingOnly
 from copperlint.rules.builtin._soft_common import Pose, courtyard_l0, poses
-from copperlint.rules.builtin.part_ad import Region, cy_polys, make_region, outline_region
+from copperlint.rules.builtin.part_ad import Region, cy_polys, make_region, outline_region, partition_entries
 from copperlint.rules.params import with_overrides
 from copperlint.rules.registry import REGISTRY
 from copperlint.rules.tokens import resolve_token
@@ -214,28 +214,81 @@ def courtyard_windows(
     return tuple(p for r in rows for p in cy_polys(fps[r], pose[r]))
 
 
-def window_rings(polys: Sequence[Polygon], margin: int) -> list[Window]:
+@dataclass(frozen=True, slots=True)
+class Windows:
+    """The bridge windows of one partition with the margin they were grown by, so the box prefilter and the
+    distance test cannot be given two different margins."""
+
+    margin: int
+    rings: tuple[Window, ...]
+
+    def contains(self, p: Pt) -> bool:
+        """Whether ``p`` is inside a boundary courtyard or within ``margin`` nm of its outline."""
+        m2 = self.margin * self.margin
+        for (x0, y0, x1, y1), ring in self.rings:
+            if not (x0 <= p[0] <= x1 and y0 <= p[1] <= y1):
+                continue
+            if ring.contains(p) >= 0:
+                return True
+            for cx, cy, dx, dy in ring.edge_list():
+                if point_segment_dist2(p, (cx, cy), (dx, dy)) <= m2:
+                    return True
+        return False
+
+    def grown(self, by: int) -> Windows:
+        """The same courtyards with a margin ``by`` nm larger: the margin and every box grow together."""
+        return Windows(
+            self.margin + by,
+            tuple(((x0 - by, y0 - by, x1 + by, y1 + by), ring) for (x0, y0, x1, y1), ring in self.rings),
+        )
+
+    def box(self) -> tuple[int, int, int, int] | None:
+        """The box around every window (margin included), ``None`` when there is none."""
+        if not self.rings:
+            return None
+        return (
+            min(w[0][0] for w in self.rings),
+            min(w[0][1] for w in self.rings),
+            max(w[0][2] for w in self.rings),
+            max(w[0][3] for w in self.rings),
+        )
+
+
+def window_rings(polys: Sequence[Polygon], margin: int) -> Windows:
     """The bridge windows of the boundary courtyards ``polys`` for a window margin of ``margin`` nm."""
     out: list[Window] = []
     for poly in polys:
         lo, hi = poly.pts.min(axis=0), poly.pts.max(axis=0)
         box = (int(lo[0]) - margin, int(lo[1]) - margin, int(hi[0]) + margin, int(hi[1]) + margin)
         out.append((box, Ring(poly)))
+    return Windows(margin, tuple(out))
+
+
+def in_windows(windows: Windows, p: Pt) -> bool:
+    """Whether ``p`` is inside a boundary courtyard or within the windows' margin of its outline."""
+    return windows.contains(p)
+
+
+def approved_policies(intent: Mapping[str, Any]) -> dict[str, str]:
+    """The ``ground_policy`` of each approved partition, by id (the first approved entry of an id)."""
+    out: dict[str, str] = {}
+    for e in approved(intent, "partitions"):
+        out.setdefault(str(e.get("id")), str(e.get("ground_policy")))
     return out
 
 
-def in_windows(windows: Sequence[Window], margin: int, p: Pt) -> bool:
-    """Whether ``p`` is inside a boundary courtyard or within ``margin`` nm of its outline."""
-    m2 = margin * margin
-    for (x0, y0, x1, y1), ring in windows:
-        if not (x0 <= p[0] <= x1 and y0 <= p[1] <= y1):
-            continue
-        if ring.contains(p) >= 0:
-            return True
-        for cx, cy, dx, dy in ring.edge_list():
-            if point_segment_dist2(p, (cx, cy), (dx, dy)) <= m2:
-                return True
-    return False
+def window_rows(
+    boundary: Sequence[int], kind: str, policy: str | None, domains: Sequence[GroundDomain]
+) -> tuple[int, ...]:
+    """The parts whose courtyards open a partition's crossing windows, sorted: its own boundary parts and, on
+    a ``solid_partitioned`` partition only, the bridge parts of every ground-domain entry with a domain of
+    the partition's kind (a split pour opens only at the boundary parts; without a policy no pour opens)."""
+    rows = set(boundary)
+    if policy == "solid_partitioned":
+        for gd in domains:
+            if any(role == kind for _, role in gd.roles):
+                rows.update(gd.bridge_rows)
+    return tuple(sorted(rows))
 
 
 def bridge_margin(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> int:
@@ -245,12 +298,48 @@ def bridge_margin(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleConte
 
 
 def bridge_windows(
-    static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
+    static: BoardStatic,
+    placement: Placement,
+    intent: Mapping[str, Any],
+    ctx: RuleContext,
+    *,
+    include_proposed: bool = False,
 ) -> dict[str, tuple[Polygon, ...]]:
-    """Per partition id (those with a ground policy and a region), the courtyards of its boundary parts;
-    grown by ``bridge_margin`` they are the windows where the planes may meet."""
+    """Per partition id, the courtyards of the parts where a signal may cross its boundary; grown by
+    ``bridge_margin`` they are the windows.
+
+    Every partition PART-AD judges (analog / digital, approved, proposed ones too when asked) has an entry,
+    whether or not it has a ground policy or a region: the parts :func:`window_rows` gives (its
+    ``boundary_components``, and on a ``solid_partitioned`` partition the ``bridge.parts`` of every approved
+    ``ground_domains`` entry that has a domain whose role is the partition's kind), the same windows
+    PART-CROSS judges by. A partition with no such part has an empty tuple. Unknowns (a name that resolves to
+    nothing, a part without courtyard) go to ``ctx``.
+    """
     ctx = with_overrides(ctx, static, intent, PARAMS)
-    return {p.pid: p.windows for p in _read_parts(static, placement, intent, ctx)}
+    pose = poses(placement)
+    fps = static.footprints
+    domains = read_ground_domains(static, intent, ctx, RULE_ID)
+    out: dict[str, tuple[Polygon, ...]] = {}
+    missing: set[int] = set()
+
+    def courtyards(rows: Sequence[int]) -> tuple[Polygon, ...]:
+        for r in rows:
+            if not (fps[r].courtyard_mount or fps[r].courtyard_opposite) and r not in missing:
+                missing.add(r)
+                ctx.unknown(
+                    "GND-POLICY:courtyard_missing",
+                    f"{fps[r].ref} has no courtyard; the box around its pads stands in for its bridge window",
+                    (fps[r].ref,),
+                    (fps[r].key,),
+                )
+        return courtyard_windows(fps, pose, rows)
+
+    policies = approved_policies(intent)
+    for e in partition_entries(intent, include_proposed):
+        pid = str(e.get("id"))
+        bound = _rows(static, intent, ctx, e, "boundary_components", pid)
+        out[pid] = courtyards(window_rows(bound, str(e.get("kind")), policies.get(pid), domains))
+    return out
 
 
 def policy_regions(
@@ -329,7 +418,7 @@ class _Boundary:
         self._cache: dict[int, _Sample] = {}
 
     def _in_window(self, p: Pt) -> bool:
-        return in_windows(self.win, self.margin, p)
+        return in_windows(self.win, p)
 
     def sample(self, s: int) -> _Sample:
         hit = self._cache.get(s)

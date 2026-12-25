@@ -47,6 +47,7 @@ from copperlint.rules.engine import lint
 from copperlint.rules.report import body_hash
 from copperlint.solver.pour import POUR_PREFIX, StitchSettings, plan_stitching
 from copperlint.solver.route import RouteOptions, RouteResult, maze, route_board
+from copperlint.solver.route.budget import SHARES
 from copperlint.solver.route.joins import (
     STARVED,
     TRACE,
@@ -59,6 +60,7 @@ from copperlint.solver.route.joins import (
     via_joins,
 )
 from copperlint.solver.route.plan import POUR
+from copperlint.solver.route.zones import ZonePlan
 from copperlint.solver.wire import WireRules
 from copperlint.tools.label_miner import ProjectNets, parse_project
 from copperlint.wiring import (
@@ -77,8 +79,45 @@ REPAIR_ROUNDS: Final = 3
 FANOUT: Final = "fanout"
 """``joins[].source`` of a pad that reaches its plane by a fanout via."""
 NO_RULES: Final = "(version 1)\n"
+STAGES: Final = ("negotiate", "legal", "ripup", "retry", "joins")
+"""The work-unit stages of one run, in order (``stats.units``)."""
 
-__all__ = ["ROUTE_SCHEMA", "RouteOutcome", "route_file", "sim_rows_nm", "summary_text"]
+
+class _Timed:
+    """A kicad-cli handle that adds the wall time of every refill / DRC call to ``wall`` (envelope only)."""
+
+    def __init__(self, inner: KicadCli) -> None:
+        self.inner = inner
+        self.wall = 0.0
+
+    def refill_drc(self, *args: Any, **kwargs: Any) -> Any:
+        t = time.monotonic()
+        try:
+            return self.inner.refill_drc(*args, **kwargs)
+        finally:
+            self.wall += time.monotonic() - t
+
+    def run_drc(self, *args: Any, **kwargs: Any) -> Any:
+        t = time.monotonic()
+        try:
+            return self.inner.run_drc(*args, **kwargs)
+        finally:
+            self.wall += time.monotonic() - t
+
+
+def _stage_units(result: RouteResult) -> dict[str, int]:
+    """Units per stage of the kernel call and the retries (stages 1..4), as the kernel reports them."""
+    return {n: int(result.units.get(n, 0)) for n in STAGES[:4]}
+
+
+__all__ = [
+    "ROUTE_SCHEMA",
+    "RouteOutcome",
+    "partition_zones_json",
+    "route_file",
+    "sim_rows_nm",
+    "summary_text",
+]
 
 
 @dataclass(slots=True)
@@ -488,25 +527,13 @@ def route_file(
     project = _project_doc(board)
     rules: WireRules = build_rules(board, raw, static, routing, fab_doc, project)
     sizes = {n.name: _via_rule(project, n.name, fab_doc)[:2] for n in static.nets}
-    options = RouteOptions(
-        nets=options.nets,
-        exclude_nets=options.exclude_nets,
-        pour=options.pour,
-        pour_layers=options.pour_layers,
-        layers=options.layers,
-        include_proposed=options.include_proposed,
-        seed=options.seed,
-        budget=options.budget,
-        pitch=options.pitch,
-        iterations=options.iterations,
-        via_cost=options.via_cost,
-        vias=sizes,
-        default_via=_via_rule(project, "", fab_doc)[:2],
-    )
+    # the via sizes come from the project's net classes; every other option is the caller's
+    options = replace(options, vias=sizes, default_via=_via_rule(project, "", fab_doc)[:2])
+    ruleset = default_ruleset()
 
     t0 = time.monotonic()
     native_before = maze.NATIVE_CALLS[0]
-    result = route_board(static, placement, routing, intent_doc, fab_doc, facts, rules, options)
+    result = route_board(static, placement, routing, intent_doc, fab_doc, facts, rules, options, ruleset)
     pour_nets = frozenset(n.name for n in result.nets if n.method == POUR)
     joined = plan_joins(
         static,
@@ -523,6 +550,14 @@ def route_file(
         options.include_proposed,
     )
     wall = time.monotonic() - t0
+    stage_units = _stage_units(result)
+    joins_units = 0
+    repair_relaxed: list[tuple[str, str, str]] = []
+    repair_s = 0.0
+    budget_units: int = result.costs["budget"]
+    # the join loop takes its share (thousandths, default all) of the units the routing stages left
+    share = {**SHARES, **options.shares}["joins"]
+    joins_cap = (budget_units - sum(stage_units.values())) * share // 1000 if budget_units > 0 else 0
     notes = [*result.notes, *joined.notes]
 
     # zones an earlier run wrote are reused, not added twice
@@ -542,7 +577,8 @@ def route_file(
     dru = _dru_text(dru_path, joined.rules)
     rules_text = dru if dru is not None else NO_RULES
     pj = minimal_project_json(project)
-    cli = _cli() if refill else None
+    found = _cli() if refill else None
+    cli = _Timed(found) if found is not None else None
     after_drc: dict[str, Any] | None = None
     stitched: list[Via] = []
     stitching: dict[str, Any] | None = None
@@ -613,7 +649,12 @@ def route_file(
                 if round_no == REPAIR_ROUNDS:
                     notes.append(f"join loop: {', '.join(apart)} still apart after {REPAIR_ROUNDS} rounds")
                     break
+                units_left = joins_cap - joins_units if budget_units > 0 else 0
+                if budget_units > 0 and units_left <= 0:
+                    notes.append("join loop: the unit budget is spent")
+                    break
                 now = parse_board(text)
+                t_more = time.monotonic()
                 more = route_board(
                     now.static,
                     now.placement,
@@ -622,8 +663,12 @@ def route_file(
                     fab_doc,
                     facts,
                     rules,
-                    replace(options, nets=apart, exclude_nets=(), trace_only=True),
+                    replace(options, nets=apart, exclude_nets=(), trace_only=True, budget=max(units_left, 0)),
+                    ruleset,
                 )
+                repair_s += time.monotonic() - t_more
+                joins_units += more.expansions_used
+                repair_relaxed += more.relaxed
                 had = {t.uuid for t in tracks} | {v.uuid for v in vias}
                 new_tracks = [t for t in more.tracks if t.uuid not in had]
                 new_vias = [v for v in more.vias if v.uuid not in had]
@@ -743,6 +788,8 @@ def route_file(
             "costs": costs,
             "iterations": result.costs["iterations"],
             "budget": result.costs["budget"],
+            "units": result.costs["budget"],
+            **({"lns": True} if options.lns else {}),
             "classes": [
                 {
                     "width_mm": nm_to_mm(c.width),
@@ -759,6 +806,13 @@ def route_file(
             "overused_final": result.overused_final,
             "exact_rejects": result.exact_rejects,
             "retries": result.retries,
+            "units": {**stage_units, "joins": joins_units},
+            **({"lns": dict(result.lns)} if result.lns else {}),
+            **(
+                {"zone_relaxed": result.zone_relaxed + len(repair_relaxed)}
+                if result.partition_zones is not None
+                else {}
+            ),
         },
         "counts": {
             "nets": len(nets),
@@ -788,6 +842,10 @@ def route_file(
                 pour["role"] = roles[pour["layer"]]
         body["planes"] = _planes_json(result)
         body["counts"]["fanout_vias"] = sum(n["fanout_vias"] for n in nets)
+    if result.partition_zones is not None:
+        body["partition_zones"] = partition_zones_json(
+            result.partition_zones, (*result.relaxed, *repair_relaxed)
+        )
     if stitching is not None:
         body["stitching"] = stitching
     if after_drc is not None:
@@ -797,7 +855,7 @@ def route_file(
         new = [t.uuid for t in joined.tracks if t.uuid] + [z.uuid for z in zones]
         new += [v.uuid for v in (*result.vias, *stitched) if v.uuid]
         try:
-            checker = cli or KicadCli()
+            checker = cli or _Timed(KicadCli())
             if after_drc is not None:
                 before = checker.refill_drc(
                     raw, project_json=pj, timeout_s=DRC_TIMEOUT_S, extra_rules=NO_RULES
@@ -826,7 +884,11 @@ def route_file(
         "schema": ROUTE_SCHEMA,
         "envelope": {
             "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "wall_s": round(wall, 3),
+            "wall_s": round(wall + repair_s, 3),
+            "wall_split": {
+                "route_s": round(wall + repair_s, 3),
+                "kicad_s": round(cli.wall if cli is not None else 0.0, 3),
+            },
             "tool": {"name": "copperlint", "version": __version__},
             "native": maze.NATIVE_CALLS[0] > native_before,
             "body_hash": body_hash(body),
@@ -868,6 +930,33 @@ def sim_line(e: Mapping[str, Any]) -> str:
     )
 
 
+def partition_zones_json(plan: ZonePlan, relaxed: Sequence[tuple[str, str, str]]) -> dict[str, Any]:
+    """route@0 ``body.partition_zones``: the plan's summary, the relaxed connections ``(net, zone, cause)`` in
+    commit order, and per net with one of them its counts by cause and, with a yield order, the yield rank,
+    factor and rank source that made it a net that may give way or not."""
+    per_net: dict[str, Counter[str]] = {}
+    for net, _zone, cause in relaxed:
+        per_net.setdefault(net, Counter())[cause] += 1
+    why = plan.yield_of()
+    rows: list[dict[str, Any]] = []
+    for net, c in sorted(per_net.items()):
+        row: dict[str, Any] = {
+            "net": net,
+            "relaxed": sum(c.values()),
+            "yielded": c["yield"],
+            "unzoned": c["unzoned"],
+        }
+        if net in why:
+            rank, factor, source = why[net]
+            row.update(rank=rank, factor=factor, source=source)
+        rows.append(row)
+    return {
+        **plan.summary(),
+        "relaxed": [{"net": net, "zone": zone, "cause": cause} for net, zone, cause in relaxed],
+        "per_net": rows,
+    }
+
+
 def summary_text(doc: Mapping[str, Any]) -> str:
     b = doc["body"]
     c = b["counts"]
@@ -903,6 +992,20 @@ def summary_text(doc: Mapping[str, Any]) -> str:
         if len(sims) > SIM_SUMMARY_ROWS:
             sim_block.append(f"  ... and {len(sims) - SIM_SUMMARY_ROWS} more (body.needs_sim)")
         lines[at:at] = sim_block
+    pz = b.get("partition_zones")
+    if pz is not None:
+        lines.append(
+            f"partition zones ({pz['mode']}): {len(pz['zones'])} zone(s), {pz['walled_pairs']} walled and "
+            f"{pz['priced_pairs']} priced net pair(s), {b['stats'].get('zone_relaxed', 0)} connection(s) "
+            "routed through a wall"
+        )
+        for c in pz["cost_only"]:
+            lines.append(f"  zone {c['zone']}: net {c['net']} priced, not walled ({c['reason']})")
+        why = {"yield": " (it gave way)", "unzoned": " (routed once more without its zones)"}
+        for r in pz.get("relaxed", []):
+            lines.append(
+                f"  zone {r['zone']}: net {r['net']} routed through the wall{why.get(r.get('cause'), '')}"
+            )
     for n in b["nets"]:
         if n["status"] not in ("routed", "poured"):
             lines.append(

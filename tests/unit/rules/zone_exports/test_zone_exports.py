@@ -12,6 +12,7 @@ from routed_board_builder import BoardSpec, PadSpec, PartSpec, poly, rect, zone
 from soft_board_builder import MM, prepared, simple_facts
 
 import copperlint.rules.builtin  # noqa: F401
+from copperlint.core.model import BoardStatic, Placement
 from copperlint.rules.base import RuleContext
 from copperlint.rules.builtin import an_dig_under as adu
 from copperlint.rules.builtin import gnd_policy as gp
@@ -146,9 +147,119 @@ def test_gnd_policy_bridge_exports() -> None:
     wins = gp.bridge_windows(static, pl, it, ctx)
     assert list(wins) == ["analog"] and len(wins["analog"]) == 1
     rings = gp.window_rings(wins["analog"], 1_000_000)
-    assert gp.in_windows(rings, 1_000_000, (30 * MM, 30 * MM))  # inside the courtyard
+    assert rings.margin == 1_000_000  # the margin lives in the windows: one value for box and distance
+    assert gp.in_windows(rings, (30 * MM, 30 * MM))  # inside the courtyard
     edge = 30 * MM + 500_000  # the pad box stands in for the courtyard: it ends 0.5 mm right of the centre
-    assert gp.in_windows(rings, 1_000_000, (edge + 1_000_000, 30 * MM))  # the margin counts
-    assert not gp.in_windows(rings, 1_000_000, (edge + 1_000_001, 30 * MM))
-    assert not gp.in_windows(rings, 1_000_000, (30 * MM, 35 * MM))
-    assert not gp.in_windows([], 1_000_000, (30 * MM, 30 * MM))
+    assert gp.in_windows(rings, (edge + 1_000_000, 30 * MM))  # the margin counts
+    assert not gp.in_windows(rings, (edge + 1_000_001, 30 * MM))
+    assert not gp.in_windows(rings, (30 * MM, 35 * MM))
+    assert not gp.in_windows(gp.window_rings([], 1_000_000), (30 * MM, 30 * MM))
+    wide = gp.window_rings(wins["analog"], 2_000_000)
+    assert gp.in_windows(wide, (edge + 2_000_000, 30 * MM))  # a wider margin widens box and distance together
+    assert not gp.in_windows(wide, (edge + 2_000_001, 30 * MM))
+
+
+def _bridge_board() -> tuple[BoardStatic, Placement]:
+    spec = BoardSpec(
+        parts=[
+            PartSpec("U1", [PadSpec("1", (0, 0), "AGND", size=(1, 1))], at=(30, 30)),
+            PartSpec(
+                "FB1",
+                [PadSpec("1", (0, 0), "AGND", size=(1, 1)), PadSpec("2", (2, 0), "DGND", size=(1, 1))],
+                at=(10, 10),
+            ),
+            PartSpec("U2", [PadSpec("1", (0, 0), "DGND", size=(1, 1))], at=(5, 5)),
+        ],
+        copper=("F.Cu", "B.Cu"),
+        outline=rect(0, 0, 40, 40),
+    )  # fmt: skip
+    static, pl, _ = spec.build()
+    return static, pl
+
+
+def _part(pid: str, kind: str, comps: list[str], **more: object) -> dict[str, object]:
+    return {
+        "id": pid, "kind": kind, "components": comps, "status": "approved",
+        "provenance": {"source": "test"}, **more,
+    }  # fmt: skip
+
+
+def _bridge(parts: list[str], role: str = "analog") -> dict[str, object]:
+    return {
+        "id": "GD1", "provenance": {"source": "test"}, "status": "approved",
+        "domains": [{"name": "a", "role": role, "nets": ["AGND"]}, {"name": "d", "nets": ["DGND"]}],
+        "bridge": {"parts": parts},
+    }  # fmt: skip
+
+
+def test_bridge_windows_cover_partitions_without_ground_policy_or_region() -> None:
+    static, pl = _bridge_board()
+    it = {
+        "partitions": [
+            _part("ana", "analog", ["U1"], boundary_components=["FB1"]),
+            _part("dig", "digital", ["U2"]),
+        ]
+    }
+    ctx = RuleContext("GND-POLICY", 1.0, {}, facts=simple_facts(static))
+    wins = gp.bridge_windows(static, pl, it, ctx)
+    assert list(wins) == ["ana", "dig"]  # keyed by every partition PART-AD sees, no policy or region needed
+    assert len(wins["ana"]) == 1 and wins["dig"] == ()
+
+
+def test_bridge_windows_add_the_ground_domain_bridge_parts_by_role() -> None:
+    static, pl = _bridge_board()
+    solid = {"ground_policy": "solid_partitioned"}
+    parts = [
+        _part("ana", "analog", ["U1"], **solid),
+        _part("dig", "digital", ["U2"], boundary_components=[], **solid),
+    ]
+    ctx = RuleContext("GND-POLICY", 1.0, {}, facts=simple_facts(static))
+    wins = gp.bridge_windows(static, pl, {"partitions": parts, "ground_domains": [_bridge(["FB1"])]}, ctx)
+    assert (
+        len(wins["ana"]) == 1 and wins["dig"] == ()
+    )  # the domain with role analog gives its bridge to analog
+    wins = gp.bridge_windows(
+        static, pl, {"partitions": parts, "ground_domains": [_bridge(["FB1"], "digital")]}, ctx
+    )
+    assert wins["ana"] == () and len(wins["dig"]) == 1
+    both = {
+        "partitions": [_part("ana", "analog", ["U1"], boundary_components=["FB1"], **solid)],
+        "ground_domains": [_bridge(["FB1"])],
+    }
+    assert len(gp.bridge_windows(static, pl, both, ctx)["ana"]) == 1  # one part, one window
+    for more in ({}, {"ground_policy": "split_at_boundary"}):  # no pour opens at a bridge part there
+        it = {"partitions": [_part("ana", "analog", ["U1"], **more)], "ground_domains": [_bridge(["FB1"])]}
+        assert gp.bridge_windows(static, pl, it, ctx)["ana"] == ()
+
+
+def test_relations_none_in_complement_mode_and_own_on_a_boundary_part() -> None:
+    static, pl, it = mixed_board()
+    # B1 is a boundary part of ANA: N5 sits on A2 (member) and B1 (boundary), so it is own to ANA; B1 is not
+    # DIG's, so to DIG it is an analog net, foreign
+    rel = pa.net_relations(static, pl, it, part_ad_ctx(static))
+    assert rel["ANA"]["N5"] == "own" and rel["DIG"]["N5"] == "foreign"
+    static, pl, it = _complement_board()
+    one = pa.net_relations(static, pl, it, part_ad_ctx(static))["ANA"]
+    assert set(one.values()) <= {
+        "own",
+        "crossing",
+        "foreign",
+    }  # complement mode: every net has a pin somewhere
+
+
+def test_one_layout_serves_every_export() -> None:
+    static, pl, it = mixed_board()
+    ctx = part_ad_ctx(static)
+    lay = pa.zone_layout(static, pl, it, ctx)
+    assert pa.relations_of(lay) == pa.net_relations(static, pl, it, part_ad_ctx(static))
+    for pid, nets in pa.mst_inside(static, lay).items():
+        assert set(nets) <= set(pa.foreign_nets(static, pl, it, part_ad_ctx(static))[pid])
+
+
+def test_the_placers_delta_term_is_the_nets_cost() -> None:
+    """``delta_cost`` sums ``1 + depth / L0`` per item; one item of depth d costs ``net_cost(d, L0)``."""
+    static, pl, it = _complement_board()
+    state = prepared(PART_AD, static, pl, intent=it)
+    for depth in (0, 1, 500_000, 7 * MM):
+        assert pa._soft(state, (1, depth, 0, 0)) == pa.net_cost(depth, state.l0)  # pyright: ignore[reportPrivateUsage]
+        assert pa.length_cost(depth, state.l0) + 1.0 == pa.net_cost(depth, state.l0)

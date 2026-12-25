@@ -1,5 +1,5 @@
 {
-  "body_hash": "sha256:590b1471773fd9ec595920034e11dd3e42cf7a79e0cdc8d71f747540c50966fd",
+  "body_hash": "sha256:08002fca7ca784046a670b38a9150041feda93db6657e58fd86a2d6723f78458",
   "counts": {
     "connections": 48,
     "fanout_vias": 14,
@@ -13,7 +13,7 @@
     "nets": 16,
     "partial_nets": 7,
     "routed": 33,
-    "tracks": 92,
+    "tracks": 91,
     "unrouted": 15,
     "vias": 16,
     "zones": 0
@@ -21,13 +21,20 @@
   "fab_hash": "sha256:eddabb73e74a4815baa951177d914fc26ea551c4b577a54f69bd3f504da157fd",
   "input_hash": "sha256:7f3856b716110768c5437a307185a67145d666e101fbe430d96d87a8fef0f335",
   "intent_hash": "sha256:3c5e0c471c7fc6a365572700e87eea09b8b733687a613e49085a987d4cb9f843",
-  "kernel_version": 5,
+  "kernel_version": 14,
   "project_hash": "sha256:6cf3c2ab38543acd6c0e9a982200e6f0b1f22f4d526f0dbd55e6a4f7b016287e",
   "stats": {
     "exact_rejects": 0,
-    "expansions_used": 300000,
-    "iterations_run": 2,
+    "expansions_used": 288000,
+    "iterations_run": 1,
     "overused_final": 0,
-    "retries": 0
+    "retries": 0,
+    "units": {
+      "joins": 0,
+      "legal": 60000,
+      "negotiate": 180000,
+      "retry": 0,
+      "ripup": 48000
+    }
   }
 }
