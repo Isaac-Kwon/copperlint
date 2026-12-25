@@ -1,5 +1,5 @@
 ---
-translates: 1773470faf36
+translates: 526b703abb58
 ---
 
 # Ground-Planes: Lint, Pour und Refill
@@ -140,9 +140,14 @@ dort platziertes digitales Bauteil also einmal gemeldet, von PART-AD.
 
 Ein fremdes Netz, das an einem Bauteil innerhalb der Region von PART-AD endet (ein digitales Bauteil zwischen den analogen
 Bauteilen), lässt sich nicht um sie herum verlegen. Die Meldung von PART-AD nennt dann das Bauteil, und die Abhilfe ist,
-das Bauteil aus der Region heraus zu verschieben (ein `move_out` um die Strecke, die sie freigibt) oder es zu einem Bauteil
-der Partition zu machen; neu verlegen allein behebt sie nicht. Ein gesperrtes Bauteil wird als gesperrt genannt, und Sie
-verschieben es selbst.
+das Bauteil aus der Region heraus zu verschieben (ein `move_out`, das seinen Courtyard herausbringt, mit dem Ziel auf das
+Platzierungsraster `placement_grid_mm` gerundet) oder es zu einem Bauteil der Partition zu machen; neu verlegen allein
+behebt sie nicht. Ein Bauteil, das zugleich ein Eindringling ist, erhält diese Verschiebung einmal, aus seiner
+Eindringling-Meldung. Ein gesperrtes Bauteil wird als gesperrt genannt, und Sie verschieben es selbst. Ein Bauteil, das
+zusätzlich unter den Komponenten einer geteilten Partition steht (etwa auch in der anderen Partition aufgeführt, oder ein
+Isolator, der nur Grenzbauteil der anderen Partition ist), formt die Grenze selbst, sodass keine Verschiebung sie
+freigibt: Die Meldung nennt es gesondert, und die Abhilfe ist, es als Grenzbauteil der Partition einzutragen oder aus
+einer der beiden Listen zu nehmen.
 
 Tragen Sie den Wandler, die Isolatoren und die Bauteile des Versorgungsfilters als `boundary_components` beider Partitionen
 ein, die sie verbinden: Jede Leitung, die kreuzen muss, hat dann auf jeder Seite ein Fenster, und ein geteilter Pour öffnet
@@ -167,8 +172,9 @@ Stitching-Vias, bleiben als Lint-Befunde zum Beheben stehen. Siehe die [Schemas]
   fremdes Netz, das zwischen zwei Clustern verläuft, ohne in eine Hülle einzutreten, liegt außerhalb dieser Region, sodass
   keine der beiden Regeln es meldet. Zeichnen Sie `region_mm` für eine Partition, deren Kreuzungen zählen.
 - Das `move_out` einer Meldung von PART-AD gibt nur die genannte Region frei: Es berücksichtigt weder andere Bauteile noch
-  andere Regionen, und bei einer gezeichneten Region, die nicht konvex ist, gibt es ihre konvexe Hülle frei, sodass die
-  Verschiebung länger als nötig sein kann.
+  andere Regionen. Für eine Region mit einer konvexen Grenze ist es die kürzeste Verschiebung. Bei einer gezeichneten
+  Region, die nicht konvex ist, gibt es ihre konvexe Hülle frei, und bei einer Region aus mehreren Cluster-Hüllen prüft
+  es nur eine Auswahl von Richtungen, sodass die Verschiebung dort länger als nötig sein kann.
 - Schwellen sowie Raster- und Zaunabstände sind heuristische Vorgaben. Sie sind ein Ausgangspunkt, den man pro Board oder
   pro Netz überschreibt, keine Freigabe.
 - Refill und Stitching brauchen `kicad-cli`: `COPPERLINT_KICAD_CLI` setzen, es in den `PATH` legen oder KiCad im

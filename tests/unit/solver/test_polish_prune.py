@@ -103,3 +103,41 @@ def test_polish_gives_the_same_moves_poses_and_counts_with_pruning(monkeypatch: 
     assert pruned0 == 0 and pruned1 > 0
     assert (log1, poses1, cand1) == (log0, poses0, cand0)
     assert cand0 > 100
+
+
+def test_a_part_ad_move_out_survives_the_polish_grid_snap() -> None:
+    """The analog split outline's left edge is at x = -0.93 mm, off the 0.1 mm grid. D1 (2 x 2 mm) has to go
+    11.93 mm left; without rounding the target onto the grid, polish would snap it 0.04 mm back inside."""
+    from soft_board_builder import MM, Part, build, run
+
+    from copperlint.core.model import Routing
+    from copperlint.rules.builtin.part_ad import PartAd
+
+    corners = ((70_000, 0), (20 * MM, 0), (70_000, 20 * MM), (20 * MM, 20 * MM))
+    parts = [
+        Part(f"A{i + 1}", [("1", 0, 0, f"AN{i + 1}")], at=at, half=(MM, MM)) for i, at in enumerate(corners)
+    ]
+    parts += [
+        Part("D1", [("1", 0, 0, "DN")], at=(10 * MM, 10 * MM), half=(MM, MM)),
+        Part("D2", [("1", 0, 0, "DM")], at=(40 * MM, 10 * MM)),
+    ]
+    static, pl, _ = build(parts)
+    ana = {"id": "ANA", "kind": "analog", "components": ["A1", "A2", "A3", "A4"], "status": "approved",
+           "ground_policy": "split_at_boundary", "provenance": {"source": "test"}}  # fmt: skip
+    dig = {"id": "DIG", "kind": "digital", "components": ["D1", "D2"], "status": "approved",
+           "ground_policy": "solid_partitioned", "provenance": {"source": "test"}}  # fmt: skip
+    intent = {"partitions": [ana, dig]}
+    rule = PartAd()
+    (v,) = [v for v in run(rule, static, pl, intent=intent)[0] if v.discriminator == "intruder:ANA"]
+    (fix,) = [f for f in rule.fix_actions(v) if f.tool == "move_out"]
+    assert (fix.args["dx_mm"], fix.args["dy_mm"]) == (-12.0, 0.0)  # target -1.94 mm, rounded to -2.0 mm
+    config = PlaceConfig()
+    rt = Routing()
+    obj = Objective.create(static, pl, rt, intent, FAB, RULESET, simple_facts(static), config)
+    cons = build_constraints(static, pl, rt, intent, {}, config)
+    shapes = Shapes(static)
+    polisher = Polisher(obj, cons, shapes, Mover(obj, cons, shapes), (), Recorder(static, config))
+    (mv,) = polisher._candidates(fix)  # pyright: ignore[reportPrivateUsage]
+    assert isinstance(mv, Move) and mv.x == (-2 * MM,)
+    after = pl.with_pose(mv.rows[0], x=mv.x[0], y=mv.y[0], rot=mv.rot[0], side=mv.side[0])  # type: ignore[arg-type]
+    assert [u for u in run(rule, static, after, intent=intent)[0] if u.discriminator == "intruder:ANA"] == []

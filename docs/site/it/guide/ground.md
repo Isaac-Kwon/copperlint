@@ -1,5 +1,5 @@
 ---
-translates: 1773470faf36
+translates: 526b703abb58
 ---
 
 # Piani di massa: lint, pour e refill
@@ -139,8 +139,14 @@ sono quindi segnalati una volta sola, da PART-AD.
 
 Un net estraneo che termina su un componente posto dentro la regione di PART-AD (un componente digitale tra i componenti
 analogici) non può aggirarla. La segnalazione di PART-AD indica allora il componente, e il rimedio è spostare il
-componente fuori dalla regione (un `move_out` della distanza che lo porta fuori) o farne un componente della partizione;
-un nuovo routing da solo non la elimina. Un componente bloccato è indicato come bloccato, e spetta a voi spostarlo.
+componente fuori dalla regione (un `move_out` che ne porta fuori il courtyard, con la destinazione arrotondata sulla
+griglia di piazzamento `placement_grid_mm`) o farne un componente della partizione; un nuovo routing da solo non la
+elimina. Un componente che è anche un intruso riceve questo spostamento una volta sola, dalla sua segnalazione di intruso.
+Un componente bloccato è indicato come bloccato, e spetta a voi spostarlo. Un componente che figura anche tra i
+componenti di una partizione divisa (per esempio elencato anche nell'altra partizione, o un isolatore che è componente di
+confine solo dell'altra partizione) forma esso stesso il contorno, quindi nessuno spostamento lo porta fuori: la
+segnalazione lo indica a parte, e il rimedio è elencarlo come componente di confine della partizione o toglierlo da una
+delle due liste.
 
 Elencate il convertitore, gli isolatori e i componenti del filtro di alimentazione come `boundary_components` di entrambe le
 partizioni che collegano: ogni linea che deve attraversare ha allora una finestra su ciascun lato, e anche un pour diviso si
@@ -165,8 +171,9 @@ restano come rilievi di lint da correggere. Vedi gli [schemi](../schemas/index.m
   estraneo che passa tra due gruppi senza entrare in un inviluppo è fuori da quella regione: nessuna delle due regole lo
   segnala. Disegnate `region_mm` per una partizione i cui attraversamenti contano.
 - Il `move_out` di una segnalazione di PART-AD porta il componente fuori solo dalla regione che nomina: non guarda gli
-  altri componenti né le altre regioni, e per una regione disegnata non convessa porta fuori dal suo inviluppo convesso,
-  quindi lo spostamento può essere più lungo del necessario.
+  altri componenti né le altre regioni. Per una regione con un solo contorno convesso è lo spostamento più breve. Per una
+  regione disegnata non convessa porta fuori dal suo inviluppo convesso, e per una regione di più inviluppi di gruppo
+  prova solo una scelta di direzioni, quindi lì lo spostamento può essere più lungo del necessario.
 - Soglie, passi di griglia e di recinzione sono valori predefiniti euristici: un punto di partenza da sovrascrivere per
   scheda o per net, non un'approvazione.
 - Riempimento e cucitura richiedono `kicad-cli`: impostate `COPPERLINT_KICAD_CLI`, mettetelo nel `PATH` o lasciate

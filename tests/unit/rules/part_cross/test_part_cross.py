@@ -481,12 +481,14 @@ def test_a_foreign_net_that_ends_on_a_part_inside_the_split_outline_is_part_ad_s
         ("intruder:ANA", ("D5",), 6 * MM),
         ("net:OUTX:ANA", ("D5", "D7"), 5_500_000),
     ]
-    move = {"ref": "D5", "dx_mm": -6.01, "dy_mm": 0.0}
+    # 6 mm out of x = 4.5 mm, plus the margin, the target rounded onto the 0.1 mm grid away from the outline
+    move = {"ref": "D5", "dx_mm": -6.1, "dy_mm": 0.0}
     assert [(f.tool, dict(f.args)) for f in PartAd().fix_actions(vs[0])] == [
         ("move_out", move),
         ("adjust_region", {"region": "ANA", "ref": "D5"}),
     ]
-    assert [(f.tool, dict(f.args)) for f in PartAd().fix_actions(vs[1])][0] == ("move_out", move)
+    # the net finding names D5; the move comes once, from the intruder finding
+    assert PartAd().fix_actions(vs[1]) == []
     assert "D5 is placed inside the region" in PartAd().hint(vs[1])
 
 

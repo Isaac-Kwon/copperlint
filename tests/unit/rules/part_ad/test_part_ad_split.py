@@ -90,31 +90,56 @@ def test_a_part_inside_gets_a_move_out_that_clears_the_region() -> None:
     static, pl, intent = split_board()
     vs, _ = run(RULE, static, pl, intent=intent)
     (intr,) = by_kind(vs, "intruder:ANA")
-    assert (intr.extra["dx"], intr.extra["dy"]) == (-12 * MM - pa.ESCAPE_MARGIN, 0)
+    # 12 mm out, 0.01 mm margin, and the target x (-2.01 mm) rounded away from the region onto the 0.1 mm grid
+    assert (intr.extra["dx"], intr.extra["dy"]) == (-12_100_000, 0)
     fixes = RULE.fix_actions(intr)
     assert [(f.tool, dict(f.args)) for f in fixes] == [
-        ("move_out", {"ref": "D1", "dx_mm": -12.01, "dy_mm": 0.0}),
+        ("move_out", {"ref": "D1", "dx_mm": -12.1, "dy_mm": 0.0}),
         ("adjust_region", {"region": "ANA", "ref": "D1"}),
     ]
     check_actions([{"tool": "move_out", "args": dict(fixes[0].args)}])  # the MCP action schema accepts it
     row = [fp.ref for fp in static.footprints].index("D1")
     after = placed(pl, move_of(pl, row, x=int(pl.x[row]) + intr.extra["dx"], y=int(pl.y[row])))
     assert by_kind(run(RULE, static, after, intent=intent)[0], "intruder:ANA") == []
-    # a net ending on that part cannot be rerouted out of the region: its finding names the part and moves it
+    # a net ending on that part cannot be rerouted out of the region: its finding names the part; the move
+    # comes once, from the intruder finding
     (outx,) = [v for v in vs if v.discriminator == "net:OUTX:ANA"]
     assert [dict(h) for h in outx.extra["inside"]] == [
-        {"ref": "D1", "locked": False, "dx": -12 * MM - pa.ESCAPE_MARGIN, "dy": 0}
+        {"ref": "D1", "locked": False, "dx": -12_100_000, "dy": 0, "intruder": True}
     ]
     hint = RULE.hint(outx)
     assert "D1 is placed inside the region" in hint and "move D1 out of the region" in hint
-    assert [(f.tool, f.args["ref"]) for f in RULE.fix_actions(outx)] == [
-        ("move_out", "D1"),
-        ("adjust_region", "D1"),
-    ]
+    assert RULE.fix_actions(outx) == []
     # a net that only passes through names no part and keeps its own fix
     (dbus,) = [v for v in vs if v.discriminator == "net:DBUS:ANA"]
     assert list(dbus.extra["inside"]) == [] and RULE.hint(dbus).endswith("(its ratsnest runs there).")
     assert [f.tool for f in RULE.fix_actions(dbus)] == ["run_placer"]
+
+
+def unassigned_inside(lock: bool = False) -> tuple[BoardStatic, Placement, dict[str, Any]]:
+    """``split_board`` with D1 in no partition: it intrudes nowhere, but OUTX (to digital D2) ends on it."""
+    static, pl, intent = split_board()
+    intent["partitions"][1]["components"] = ["D2", "D3", "D4"]
+    if lock:
+        row = [fp.ref for fp in static.footprints].index("D1")
+        locked = np.zeros(len(static.footprints), dtype=np.bool_)
+        locked[row] = True
+        pl = Placement(pl.x, pl.y, pl.rot, pl.side, locked, pl.outline)
+    return static, pl, intent
+
+
+def test_a_part_that_is_no_intruder_gets_its_move_from_the_net_finding() -> None:
+    static, pl, intent = unassigned_inside()
+    vs, _ = run(RULE, static, pl, intent=intent)
+    assert by_kind(vs, "intruder:ANA") == []
+    (outx,) = [v for v in vs if v.discriminator == "net:OUTX:ANA"]
+    assert [dict(h) for h in outx.extra["inside"]] == [
+        {"ref": "D1", "locked": False, "dx": -12_100_000, "dy": 0, "intruder": False}
+    ]
+    assert [(f.tool, dict(f.args)) for f in RULE.fix_actions(outx)] == [
+        ("move_out", {"ref": "D1", "dx_mm": -12.1, "dy_mm": 0.0}),
+        ("adjust_region", {"region": "ANA", "ref": "D1"}),
+    ]
 
 
 def test_a_locked_part_inside_is_named_and_not_moved() -> None:
@@ -129,6 +154,10 @@ def test_a_locked_part_inside_is_named_and_not_moved() -> None:
     (outx,) = [v for v in vs if v.discriminator == "net:OUTX:ANA"]
     assert outx.extra["inside"][0]["locked"] is True
     assert "D1 locked: only a person moves a locked part" in RULE.hint(outx)
+    # not an intruder: the net finding itself names it, and only the intent can change
+    static, pl, intent = unassigned_inside(lock=True)
+    (outx,) = [v for v in run(RULE, static, pl, intent=intent)[0] if v.discriminator == "net:OUTX:ANA"]
+    assert "D1 locked" in RULE.hint(outx)
     assert [f.tool for f in RULE.fix_actions(outx)] == ["adjust_region"]
 
 
@@ -165,6 +194,15 @@ def test_a_component_the_other_partition_claims_shapes_the_outline_and_does_not_
     intent["partitions"][0]["id"] = "ZANA"  # sorted after DIG, so DIG claims D1
     vs, ctx = run(RULE, static, pl, intent=intent)
     assert by_kind(vs, "intruder:ZANA") == []
+    # OUTX ends on D1, inside the outline D1 itself shapes: no move clears it, so it is named apart and only
+    # the intent is to change
+    (outx,) = [v for v in vs if v.discriminator == "net:OUTX:ZANA"]
+    assert list(outx.extra["inside"]) == [] and list(outx.extra["shapes"]) == ["D1"]
+    assert "D1 is listed among the components of ZANA and shapes its outline" in RULE.hint(outx)
+    assert "move D1" not in RULE.hint(outx)
+    assert [(f.tool, dict(f.args)) for f in RULE.fix_actions(outx)] == [
+        ("adjust_region", {"region": "ZANA", "ref": "D1"})
+    ]
     assert "PART-AD:overlapping_partitions" in [u.kind for u in ctx.unknowns]
 
 

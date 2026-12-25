@@ -1,5 +1,5 @@
 ---
-translates: 1773470faf36
+translates: 526b703abb58
 ---
 
 # Plans de masse : lint, pour et refill
@@ -140,9 +140,14 @@ numérique placé entre eux sont donc signalés une seule fois, par PART-AD.
 
 Un net étranger qui se termine sur un composant placé à l'intérieur de la région de PART-AD (un composant numérique entre
 les composants analogiques) ne peut pas la contourner. Le signalement de PART-AD nomme alors le composant, et la
-correction est de déplacer le composant hors de la région (un `move_out` de la distance qui l'en sort) ou d'en faire un
-composant de la partition ; un nouveau routage seul ne le supprime pas. Un composant verrouillé est indiqué comme
-verrouillé, et c'est à vous de le déplacer.
+correction est de déplacer le composant hors de la région (un `move_out` qui en sort sa zone d'encombrement, la cible
+arrondie sur la grille de placement `placement_grid_mm`) ou d'en faire un composant de la partition ; un nouveau routage
+seul ne le supprime pas. Un composant qui est aussi un intrus reçoit ce déplacement une seule fois, par son signalement
+d'intrus. Un composant verrouillé est indiqué comme verrouillé, et c'est à vous de le déplacer. Un composant qui figure
+aussi parmi les composants d'une partition coupée (par exemple listé aussi dans l'autre partition, ou un isolateur qui
+n'est composant de limite que de l'autre partition) forme lui-même le contour, si bien qu'aucun déplacement ne l'en
+sort : le signalement le nomme à part, et la correction est de le lister comme composant de limite de la partition ou de
+le retirer de l'une des deux listes.
 
 Listez le convertisseur, les isolateurs et les composants du filtre d'alimentation comme `boundary_components` des deux
 partitions qu'ils relient : chaque ligne qui doit traverser a alors une fenêtre de chaque côté, et un remplissage coupé s'y
@@ -167,8 +172,9 @@ qui gêne un via de couture, restent des constats de lint à corriger. Voir les 
   étranger qui passe entre deux groupes sans entrer dans une enveloppe est hors de cette région : aucune des deux règles
   ne le signale. Dessinez `region_mm` pour une partition dont les traversées comptent.
 - Le `move_out` d'un signalement de PART-AD ne sort le composant que de la région qu'il nomme : il ne regarde ni les
-  autres composants ni les autres régions, et pour une région dessinée qui n'est pas convexe, il sort de son enveloppe
-  convexe, si bien que le déplacement peut être plus long que nécessaire.
+  autres composants ni les autres régions. Pour une région d'un seul contour convexe, c'est le déplacement le plus court.
+  Pour une région dessinée qui n'est pas convexe, il sort de son enveloppe convexe, et pour une région de plusieurs
+  enveloppes de groupes, il n'essaie qu'un choix de directions : là, le déplacement peut être plus long que nécessaire.
 - Les seuils et les pas de grille et de clôture sont des valeurs heuristiques par défaut. C'est un point de départ à remplacer
   par carte ou par net, pas une validation.
 - Le remplissage et la couture demandent `kicad-cli` : définissez `COPPERLINT_KICAD_CLI`, mettez-le dans le `PATH`

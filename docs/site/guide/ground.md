@@ -137,8 +137,12 @@ placed between them, are reported once, by PART-AD.
 
 A foreign net that ends on a part placed inside PART-AD's region (a digital part between the analog parts) cannot be
 routed around it. PART-AD's finding then names the part, and its fix is to move the part out of the region (a
-`move_out` by the distance that clears it) or to make it a part of the partition; a reroute alone does not clear it. A
-locked part is named as locked and is left for you to move.
+`move_out` that takes its courtyard out, with the target rounded onto the placement grid, `placement_grid_mm`) or to
+make it a part of the partition; a reroute alone does not clear it. A part that is also an intruder gets that move once,
+from its intruder finding. A locked part is named as locked and is left for you to move. A part that is listed among
+the components of a split partition as well (for example also listed in the other partition, or an isolator that is a
+boundary part of the other partition only) shapes the outline itself, so no move clears it: the finding names it apart,
+and the fix is to list it as a boundary part of the partition or to take it out of one of the two lists.
 
 List the converter, the isolators and the supply filter parts as `boundary_components` of both partitions they join:
 every line that has to cross then has a window on each side, and a split pour opens there too. A partition that has no
@@ -163,8 +167,9 @@ stay as lint findings for you to fix. See the [schemas](../schemas/index.md).
   that passes between two clusters without entering a hull is outside that region, so neither rule reports it. Draw
   `region_mm` for a partition whose crossings matter.
 - The `move_out` of a PART-AD finding clears only the region it names: it does not look at other parts or other
-  regions, and for a drawn region that is not convex it clears the region's convex hull, so the move can be longer
-  than needed.
+  regions. It is the shortest move for a region of one convex outline. For a drawn region that is not convex it clears
+  the region's convex hull, and for a region of several cluster hulls it tries a set of directions only, so there the
+  move can be longer than needed.
 - The thresholds and the grid and fence pitches are heuristic defaults. They are a starting point to override per
   board or per net, not a sign-off.
 - The refill and the stitching need `kicad-cli`: set `COPPERLINT_KICAD_CLI`, put it on `PATH`, or keep KiCad in its
