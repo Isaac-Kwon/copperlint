@@ -231,7 +231,7 @@ I9_TERMS: Final[tuple[TermRow, ...]] = (
         ("min_excursion_mm",),
         "gate wall or price on the cells from which a move leaves the region outside a window; soft gets "
         "the weight per crossing outside the windows, counted with min_excursion_mm as the rule folds "
-        "(checks outside, unzoned and foreign: none of them has an allowance, so the limit is 0; "
+        "(checks outside and unzoned: neither has an allowance, so the limit is 0; "
         "max_crossings limits the crossings inside the windows, which the router neither walls nor prices)",
         limit_check=False,
         measure_fn="crossings",

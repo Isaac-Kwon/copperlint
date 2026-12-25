@@ -31,7 +31,7 @@ test("boxes centre a moved part on its pose and a quarter turn swaps its sides",
   assert.deepEqual(b[0].box, [19, 18, 21, 22]);
   assert.equal(b[0].moved, true);
   assert.equal(b[1].moved, false);
-  assert.deepEqual(varViewBox(b, null, 0).slice(2), [12, 12]);
+  assert.deepEqual(varViewBox(b, null, 0).slice(2), [11, 12]); // x 10..21, y 10..22
 });
 
 test("heat tiles by level; stale; refusal", () => {

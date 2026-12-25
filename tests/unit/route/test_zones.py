@@ -1000,52 +1000,71 @@ def test_the_cross_section_carries_the_fold_and_the_outline_cells() -> None:
 
 
 def test_a_split_ground_without_a_drawn_region_is_crossed_on_the_pours_outline() -> None:
-    plan = crossing_plan(split=True)
-    ids = [z.id for z in plan.zones]
-    assert "ANA:outline" in ids
-    outline = next(z for z in plan.zones if z.id == "ANA:outline")
-    assert outline.role == "outline" and outline.w_q16 == 0
-    assert {"S", "OWN"} <= gate_nets(plan, "ANA:outline")
-    if "ANA" in ids:
-        assert not gate_nets(plan, "ANA"), "PART-AD's region keeps the foreign nets only"
-    assert not any("pour's outline, not on this region" in n for n in plan.notes)
-
-
-def test_a_foreign_net_of_a_split_outline_gets_a_closed_twin_and_is_never_counted_above_the_rule() -> None:
-    """PART-CROSS judges a net foreign to a split partition without ``region_mm`` on the pour's outline and
-    allows it no crossing there: the builder puts it on a twin ``ANA:foreign`` with no window and the band
-    all round (no PART-AD price), and the kernel's count of a track across it equals the rule's."""
-    from copperlint.solver.route import negotiate as ng
-
-    static, pl, it, facts = _with_foreign(
-        [
-            Part("D2", [("1", 0, 0, "F")], at=(5 * MM, -5 * MM)),
-            Part("D3", [("1", 0, 0, "F")], at=(5 * MM, 13 * MM)),
-        ]
-    )
+    """PART-AD measures a split partition without ``region_mm`` by the pour's outline, the one PART-CROSS
+    walks: one zone ``ANA`` on that outline holds the crossing nets' gate and the foreign nets' inside."""
+    static, pl, it, facts = drawn_pair(split=True)
     lay = pa.zone_layout(static, pl, it, RuleContext("PART-AD", 1.0, {}, facts=facts))
     ctx = RuleContext("GND-POLICY", 1.0, {}, facts=facts)
+    jd = next(j for j in pcr.judged_partitions(static, pl, it, lay, ctx, ctx) if j.spec.pid == "ANA")
+    ana_reg = dict(zip((sp.pid for sp in lay.specs), lay.regions, strict=True))["ANA"]
+    assert jd.on_pour and jd.region is not None and ana_reg is not None
+    assert zmod._same_region(jd.region, ana_reg), "one outline for both rules"
+    plan = crossing_plan(split=True)
+    assert [(z.id, z.role) for z in plan.zones if z.id.startswith("ANA")] == [
+        ("ANA", "inside"),
+        ("ANA:unzoned", "unzoned"),
+    ]
+    ana = next(z for z in plan.zones if z.id == "ANA")
+    assert ana.w_q16 > 0 and ana.w_cross_q16 > 0
+    assert cells(ana.interior) == cells(to_runs(polygon_mask(jd.region.hulls, GRID)))
+    assert gate_nets(plan, "ANA") == {"S", "OWN", "VDDA"}
+    assert not any("another outline" in n for n in plan.notes)
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_a_foreign_net_of_a_split_outline_is_part_ad_s_alone(inside: bool) -> None:
+    """A net foreign to a split partition without ``region_mm`` is PART-AD's alone there (PART-CROSS does not
+    judge it on that partition): on zone ``ANA`` it is walled on the interior, or priced there when a pad of it
+    lies inside, and it has no gate bit on ``ANA``. No ``:foreign`` twin is built. (F stays an own net of DIG,
+    whose drawn outline PART-CROSS judges it on.)"""
+    extra = [
+        Part("D2", [("1", 0, 0, "F")], at=(5 * MM, -5 * MM)),
+        Part("D3", [("1", 0, 0, "F")], at=(5 * MM, 13 * MM)),
+    ]
+    if inside:
+        extra.append(Part("D4", [("1", 0, 0, "F")], at=(5 * MM, 4 * MM)))
+    static, pl, it, facts = _with_foreign(extra)
+    lay = pa.zone_layout(static, pl, it, RuleContext("PART-AD", 1.0, {}, facts=facts))
+    assert "F" in next(sp for sp in lay.specs if sp.pid == "ANA").foreign
+    ctx = RuleContext("GND-POLICY", 1.0, {}, facts=facts)
     judged = {j.spec.pid: dict(j.judges) for j in pcr.judged_partitions(static, pl, it, lay, ctx, ctx)}
-    assert judged["ANA"]["F"] == "foreign"
+    assert "F" not in judged["ANA"] and judged["DIG"]["F"] == "window"
     nets = sorted(n.name for n in static.nets)
     plan = build_zones(
         static, pl, it, grid=GRID, layers=LAYERS, nets=nets, facts=facts, params=ZoneParams(mode="wall")
     )
     assert plan is not None
-    twin = next(z for z in plan.zones if z.id == "ANA:foreign")
-    assert twin.role == "foreign" and twin.window == () and twin.w_q16 == 0 and twin.gate_cells > 0
-    assert gate_nets(plan, "ANA:foreign") == {"F"}
+    assert not any(z.id.endswith(":foreign") for z in plan.zones)
+    assert {z.role for z in plan.zones} <= {"inside", "unzoned", "shared", "body"}
+    ana = next(z for z in plan.zones if z.id == "ANA")
     f = next(nz for nz in plan.nets if nz.net == "F")
-    assert f.wall_gate == 1 << twin.index, "of the gate bands, the twin's alone"
-    n = GRID.nx * GRID.ny
-    zones = ng._parse_zones(plan.payload(), n, 2, len(plan.nets))
-    assert zones is not None
-    zones = ng._parse_cross(plan.cross_payload(), n, zones)
-    assert zones is not None
+    assert not (f.wall_gate | f.price_gate) >> ana.index & 1, "no gate bit: PART-CROSS does not judge F on ANA"
+    if inside:
+        assert f.price_in >> ana.index & 1 and not f.wall_in >> ana.index & 1
+        assert any(c.net == "F" and c.zone == "ANA" for c in plan.cost_only)
+    else:
+        assert f.wall_in >> ana.index & 1 and not f.price_in >> ana.index & 1
+    # PART-CROSS reports no crossing of ANA's outline by F, however it is routed across ANA
     for x in (3.0, 5.0, 6.5):
         path = line(GRID, (x, -5), (x, 13))
-        rule = min(rule_outside(static, pl, it, facts, GRID, "F", [path], m) for m in (False, True))
-        assert rule == 2 and ng._crossings(zones, twin.index, [path], GRID.nx, n, 1000, 1414) == rule
+        n = GRID.nx * GRID.ny
+        ends = [(path[k - 1], path[k]) for k in range(1, len(path))]
+        tracks = [Track(GRID.center(a % n), GRID.center(b % n), 150_000, "F.Cu", "F") for a, b in ends]
+        found = pcr._evaluate(
+            static, pl, Routing(tracks=tuple(tracks)), it, RuleContext("PART-CROSS", 1.0, {}, facts=facts)
+        )
+        assert found is not None
+        assert not [g for g in found.groups if g.net == "F" and "ANA" in g.pids]
 
 
 def _with_foreign(extra: list[Any]) -> tuple[Any, Any, dict[str, Any], dict[str, Any]]:
@@ -1308,9 +1327,11 @@ def test_a_built_crossing_plan_routes_to_the_same_bytes_in_both_kernels(
     if _native.NATIVE is None:
         pytest.skip("copperlint_native is built with another kernel version")
     plan = crossing_plan(split=split, b1=b1)
+    if split:
+        assert not any(z.id == "ANA:outline" for z in plan.zones), "one zone on the pour's outline"
     if b1 == ON_POUR:
-        outline = next(z for z in plan.zones if z.id == "ANA:outline")
-        walled = {nz.net for nz in plan.nets if nz.wall_gate >> outline.index & 1}
+        ana = next(z for z in plan.zones if z.id == "ANA")
+        walled = {nz.net for nz in plan.nets if nz.wall_gate >> ana.index & 1}
         assert walled == {"S", "OWN", "VDDA"}, "walled on the pour's outline"
     for seed in range(2):
         args = plan_call(plan, seed, b1)

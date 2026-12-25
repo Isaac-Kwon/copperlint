@@ -5,11 +5,10 @@
 //
 // Daemon routes: GET variants (table; ?variant=<id> one variant's moves), GET variants/<id>/route, POST variants/run,
 // POST variants/route, POST variants/preview, POST variants/pick (window only).
-import { $, clear, el } from "./dom.js";
+import { $, SVG_NS, clear, el } from "./dom.js";
 import { t } from "./i18n.js";
 import { errorText, varBoxes, varFailedJob, varGhostTracks, varHeatTiles, varKeyAction, varKept, varNeedsSim, varNextPage, varOpenLines, varPercent, varReference, varRefusal, varRouteLine, varRows, varSort, varStale, varStep, varViewBox, varCell } from "./pure.js";
 
-const NS = "http://www.w3.org/2000/svg";
 const POLL_MS = 1500;
 const MAX_PAGES = 30;
 
@@ -38,7 +37,7 @@ const V = {
 };
 
 const svgEl = (tag, attrs = {}) => {
-  const n = document.createElementNS(NS, tag);
+  const n = document.createElementNS(SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
   return n;
 };

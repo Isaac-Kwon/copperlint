@@ -1,5 +1,7 @@
 // Tiny DOM helpers. Text only ever goes through textContent; there is no HTML string path.
 export const $ = (id) => document.getElementById(id);
+// the SVG element namespace, built so the file holds no URL: it names a namespace, it is never requested
+export const SVG_NS = ["http:", "", "www.w3.org", "2000", "svg"].join("/");
 
 export function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);

@@ -1,5 +1,5 @@
 ---
-translates: f0edff5e5cda
+translates: 53ce00240727
 ---
 
 # Eine Kopie routen
@@ -117,7 +117,7 @@ Querungsfenster ferngehalten: Netze, die eine Partitionsgrenze queren müssen (S
 Masseleiterbahnen; gegossene Netze bleiben außen vor), die Netze, die auf einer Partition mit gezeichneter
 `region_mm`-Kontur oder geteilter Masse bleiben, und auf einer analogen Partition die Signalnetze von Bauteilen
 außerhalb jeder Partition, die dort kein Fenster bekommen. Auf einer Partition mit geteilter Masse ohne `region_mm`
-folgt das Band der Kontur der Fläche, an der die Regel misst; die dieser Partition fremden Netze bekommen dort kein Fenster, da die Regel ihnen keine Querung dieser Kontur erlaubt. Das Band wird mit der Geometrie der Regel selbst
+folgt das Band der Kontur der Fläche, an der die Regel misst. Das Band wird mit der Geometrie der Regel selbst
 geschnitten und öffnet sich nur dort, wo eine Leiterbahn die Region in einem Fenster dieser Partition verlässt. Ein
 abgesperrtes Netz ohne Verbindung unter `partition_zones.relaxed` macht deshalb keine Querung, die die Regel außerhalb
 der Fenster meldet (die Suche sieht die Mittellinien der Leiterbahnen zwischen Rasterpunkten, nicht die kurze

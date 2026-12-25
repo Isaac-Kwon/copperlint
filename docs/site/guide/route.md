@@ -110,7 +110,7 @@ While `PART-CROSS` runs, the nets it judges are also kept off the boundary band 
 that must cross a partition boundary (signal, supply and ground tracks; poured nets are left out), the nets that stay
 on a partition with a drawn `region_mm` outline or a split ground, and, on an analog partition, the signal nets of
 parts outside every partition, which get no window there. On a split-ground partition without `region_mm` the band
-follows the pour's outline, where the rule measures; the nets foreign to that partition get no window there, as the rule allows them no crossing of that outline. The band is cut with the rule's own geometry and opens only
+follows the pour's outline, where the rule measures. The band is cut with the rule's own geometry and opens only
 where a track leaves the region inside a window of that partition. So a walled net with no connection under
 `partition_zones.relaxed` makes no crossing that the rule reports outside the windows (the search sees the track
 centre lines between grid points, not the short connection from the grid to a pad). Where two partitions share an

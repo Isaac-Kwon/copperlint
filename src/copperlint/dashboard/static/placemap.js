@@ -8,11 +8,10 @@
 //   hard_down[] (cell indexes), here (cell index | null), clip, exact[] ([cell, [[rule, ds], ...]]), not_repriced[],
 //   pitch_raised_from (nm, optional). A compact `rows` (one char per cell) may replace state and colour.
 // Request body: {ref, rot_mdeg?, pitch_nm?, radius_nm?, centre_nm?, exact_cells?, cluster?, actions?, expected_state_hash?}.
-import { $, clear, el } from "./dom.js";
+import { $, SVG_NS, clear, el } from "./dom.js";
 import { t } from "./i18n.js";
 import { MAP_OPACITY, MAP_PALETTE, MAP_STATE, boxOnPicture, mapCellBox, mapCellFacts, mapCells, mapLegend, mapStale, mapUnavailable, mapValid } from "./pure.js";
 
-const NS = "http://www.w3.org/2000/svg";
 const HATCH = "pm-hatch";
 
 const M = {
@@ -33,7 +32,7 @@ const POLL_MS = 1000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const svgEl = (tag, attrs = {}) => {
-  const n = document.createElementNS(NS, tag);
+  const n = document.createElementNS(SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
   return n;
 };

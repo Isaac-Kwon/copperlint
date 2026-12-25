@@ -1,5 +1,5 @@
 ---
-translates: f0edff5e5cda
+translates: 53ce00240727
 ---
 
 # Router une copie
@@ -117,7 +117,7 @@ des fenêtres de traversée : les nets qui doivent traverser une frontière de p
 d'alimentation et de masse ; les nets coulés en sont exclus), les nets qui restent sur une partition au contour
 `region_mm` dessiné ou à masse séparée, et, sur une partition analogique, les nets de signal des composants hors de
 toute partition, qui n'y ont aucune fenêtre. Sur une partition à masse séparée sans `region_mm`, la bande suit le
-contour de la zone de cuivre, là où la règle mesure ; les nets étrangers à cette partition n'y ont aucune fenêtre, car la règle ne leur permet aucune traversée de ce contour. La bande est découpée avec la géométrie de la règle
+contour de la zone de cuivre, là où la règle mesure. La bande est découpée avec la géométrie de la règle
 elle-même et ne s'ouvre que là où une piste quitte la région dans une fenêtre de cette partition. Un net muré sans
 connexion sous `partition_zones.relaxed` ne fait donc aucune traversée que la règle signale hors des fenêtres (la
 recherche voit les axes des pistes entre les points de la grille, pas la courte liaison de la grille à une pastille).

@@ -56,8 +56,8 @@ from copperlint.rules.builtin._intent import approved
 from copperlint.rules.builtin._mixed import GroundDomain, read_ground_domains
 from copperlint.rules.builtin._prox import facts_nets, fmt_mm
 from copperlint.rules.builtin._routing_only import RoutingOnly
-from copperlint.rules.builtin._soft_common import Pose, convex_hull, courtyard_l0, poses
-from copperlint.rules.builtin.part_ad import Region, cy_polys, make_region, partition_entries
+from copperlint.rules.builtin._soft_common import Pose, courtyard_l0, poses
+from copperlint.rules.builtin.part_ad import Region, cy_polys, make_region, outline_region, partition_entries
 from copperlint.rules.params import with_overrides
 from copperlint.rules.registry import REGISTRY
 from copperlint.rules.tokens import resolve_token
@@ -188,15 +188,8 @@ def _read_parts(
             pts = [(mm_to_nm(float(x)) - ox, mm_to_nm(float(y)) - oy) for x, y in pairs]
             region = make_region([Polygon(np.array(pts, dtype=np.int64))])
         else:
-            cloud = [
-                (int(a), int(b))
-                for r in comp_rows
-                for p in cy_polys(fps[r], pose[r])
-                for a, b in p.pts.tolist()
-            ]
-            hull = convex_hull(cloud)
-            if len(hull) >= 3:
-                region = make_region([Polygon(np.array(hull, dtype=np.int64))])
+            # the hull PART-AD measures a split partition by, so both rules walk one outline
+            region = outline_region([cy_polys(fps[r], pose[r]) for r in comp_rows])
         if region is None:
             ctx.unknown(
                 "GND-POLICY:no_region",
