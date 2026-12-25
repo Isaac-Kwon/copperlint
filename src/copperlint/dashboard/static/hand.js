@@ -3,7 +3,7 @@
 // local score. The pane lives beside the Plan tab's tree (toggle "Placement") and in the Hand tab; both use the tree
 // component of plan.js (`mountTree`, handed in by `initHand`), so this module does not import plan.js. Pure parts
 // are in pure.js (handTreeOrder, handZoomBox, handDimSet, handRatsnest, handExtArrows ...).
-import { $, clear, el } from "./dom.js";
+import { $, SVG_NS, clear, el } from "./dom.js";
 import { t } from "./i18n.js";
 import { fetchMap, mapLegendEl, mapNodes } from "./placemap.js";
 import {
@@ -13,13 +13,12 @@ import {
   handSnap, handStale, mapCellCentre, mapStale, handStepPick, handTreeOrder, handUndo, handZoomBox, handZoomStage, pictureToBoard, pointOnPicture,
 } from "./pure.js";
 
-const NS = ["http:", "", "www.w3.org", "2000", "svg"].join("/"); // the SVG element namespace, not a request
 const REFRESH_MS = 500;
 const ZOOM_STEP = 1.25;
 const BIN_MAX_DIM = 600;
 
 const svg = (tag, attrs = {}, ...kids) => {
-  const node = document.createElementNS ? document.createElementNS(NS, tag) : document.createElement(tag);
+  const node = document.createElementNS ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) if (v !== undefined && v !== null && v !== false) node.setAttribute(k, String(v));
   for (const k of kids) if (k) node.append(k);
   return node;
