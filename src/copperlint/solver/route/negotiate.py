@@ -32,7 +32,9 @@ below ``YIELD_KEEPS`` never gives way:
   first), its walls becoming prices for the rest of the call, and the stall count starts again. With no such
   net: when every
   overused cell lies on the centre line of a walled net that never gives way and no net that gave way
-  holds one, negotiation stops (the legal pass settles the rest); otherwise it runs on;
+  holds one, negotiation stops (the legal pass settles the rest); otherwise it runs on, and stops once
+  ``YIELD_STOP`` iterations have gone by without a smaller overused count and the present cost is at its
+  cap;
 * the rip-up rounds route the nets that never give way before the failed nets that may;
 * the large-neighbourhood search serves the open net with the smaller factor first (plan order among equal
   factors), and among nets with equal shared cells rips the one with the larger factor first.
@@ -220,6 +222,10 @@ YIELD_KEEPS: Final = 1000
 """A net whose factor is below this is last in the yield order: it never gives its wall away."""
 YIELD_STALL: Final = 3
 """Heuristic: negotiation iterations without a smaller overused set before a walled net on it gives way."""
+YIELD_STOP: Final = 2 * YIELD_STALL
+"""Heuristic: negotiation iterations without a smaller overused set after which negotiation stops, once the
+present cost is at its cap and no net gave way (twice the give-way stall, so a walled net on the overuse has
+had more than ``YIELD_STALL`` iterations to give way)."""
 _MAX_ZONES: Final = 16
 _NEIGHBOURS: Final = ((1, 0), (-1, 0), (0, 1), (0, -1))
 _MAX_FACTOR: Final = 1 << 24
@@ -781,6 +787,9 @@ def _route(
 
     lifted: set[int] = set()
     """Nets that gave way in negotiation: their walls are prices for the rest of the call."""
+    capped_at: set[int] = set()
+    """Pins whose connection's walled search with occupancy as a cost (negotiation, the LNS's wished routes)
+    ended on its cap in this call: their later searches go straight to the relaxed retry."""
     top = max(yields, default=1000) if yields is not None else 1000
 
     def route_net(net: int, legal: bool) -> list[_Conn]:
@@ -811,9 +820,28 @@ def _route(
             goal = pin_access(p)
             sources, targets = (goal, {}) if pour else (tree, goal)
             reach = flood is None or not sources or not targets or flood.reaches(sources, targets)
+            # a connection whose walled search ended on its cap earlier in the call skips it (heuristic:
+            # history and the present cost only rise over the iterations, so it would most likely end there
+            # again)
+            skip = not legal and flood is not None and p in capped_at
             found = search(
-                space, k, owner, sources, targets, pour, via_block, legal, stage.left(), zq, reach, ref_q[net]
+                space,
+                k,
+                owner,
+                sources,
+                targets,
+                pour,
+                via_block,
+                legal,
+                stage.left(),
+                zq,
+                reach and not skip,
+                ref_q[net],
             )
+            if skip and reach:
+                found = replace(found, capped=True)
+            if not legal and found.capped:
+                capped_at.add(p)
             used_total += found.used
             stage.spend(found.used)  # a search never uses more than the stage has left
             out.append((p, found))
@@ -907,7 +935,7 @@ def _route(
 
     def give_way(over: set[int], y: list[int]) -> bool | None:
         """See the module docstring (the stop rule): True, a net gave way; False, negotiation stops; None,
-        it runs on."""
+        it runs on (until ``YIELD_STOP`` at the capped present cost)."""
         if zones is None:
             return None
         moving = False
@@ -963,10 +991,9 @@ def _route(
 
         def keeps(net: int) -> bool:
             """The net keeps its route without a search (the kernel's ``Router::keeps``): searched before,
-            every connection routed and none by a relaxed retry that the walled search's cap set off (that
-            search may fit its cap once costs elsewhere have risen), not given way since, no cell of its
-            centre lines under another net's halo now, and no later search freed a cell inside the union of
-            its connections' search boxes."""
+            every connection routed and none by a relaxed retry that a walled search's cap set off (that net
+            is searched again), not given way since, no cell of its centre lines under another net's halo
+            now, and no later search freed a cell inside the union of its connections' search boxes."""
             mine = prints[net]
             if mine is None or not searched_at[net] or (net in lifted) != lifted_at[net]:
                 return False
@@ -1050,7 +1077,7 @@ def _route(
                     gave = give_way(over, yields)
                     if gave is True:
                         least, stall = overused, 0
-                    elif gave is False:
+                    elif gave is False or (stall >= YIELD_STOP and space.pres >= pres_cap):
                         break
             for c in over:
                 hist[c] = min(hist[c] + hist_add, hist_cap)
