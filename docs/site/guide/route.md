@@ -157,6 +157,10 @@ commits the nets that never give way first within their group.
 With `--zones wall`, when the overused cells stop going down, a walled net that may give way and whose route has
 held overused cells on or next to its wall for more than three iterations in a row is routed through its walls (the
 one first in the order; on a tie the later one in the plan).
+Once the price of a shared cell has reached its cap, negotiation stops after six iterations at that price in which
+the overused cells did not go down and no net gave way, unless a walled net that may give way has held overused cells
+on or next to its wall for one to three iterations in a row, as it may still give way. The pass after negotiation,
+which routes each net clear of the ones before it, settles the cells still shared.
 A walled net left with an open connection is routed once more without its zones, unless the yield order is off (`--yield off` or `yield_by_speed: off`; that
 step belongs to the yield step; the search with its zones, described above, runs whatever `--yield` says). The result lists such
 connections under `partition_zones.relaxed` with the cause `yield` or `unzoned`, and `partition_zones.per_net`

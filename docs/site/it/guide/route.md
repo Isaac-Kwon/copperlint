@@ -1,5 +1,5 @@
 ---
-translates: 53ce00240727
+translates: 900b4d1e9b1f
 ---
 
 # Routing di una copia
@@ -167,7 +167,13 @@ mai.
 Con `--zones wall`, quando le celle sovrautilizzate smettono di diminuire, un net murato che può cedere e il cui
 percorso ha occupato celle sovrautilizzate sul suo muro o accanto per più di tre iterazioni di fila viene
 instradato attraverso i suoi muri (il primo nell'ordine; a parità, il più tardo
-nel piano). Un net murato rimasto con una connessione aperta viene instradato ancora una volta senza le sue zone, salvo se l'ordine di cessione è disattivato (`--yield off` o `yield_by_speed: off`; questo passo appartiene alla cessione di precedenza; la
+nel piano).
+Quando il prezzo di una cella condivisa ha raggiunto il suo tetto, la negoziazione si ferma dopo sei iterazioni a
+quel prezzo in cui le celle sovrautilizzate non sono diminuite e nessun net ha ceduto, salvo se un net murato che
+può cedere ha occupato celle sovrautilizzate sul suo muro o accanto per una a tre iterazioni di fila, perché può
+ancora cedere. Il passaggio dopo la negoziazione, che instrada ogni net lontano da quelli che lo precedono, risolve
+le celle ancora condivise.
+Un net murato rimasto con una connessione aperta viene instradato ancora una volta senza le sue zone, salvo se l'ordine di cessione è disattivato (`--yield off` o `yield_by_speed: off`; questo passo appartiene alla cessione di precedenza; la
 ricerca con le sue zone, descritta sopra, gira comunque, qualunque sia `--yield`). Il
 risultato elenca tali connessioni sotto `partition_zones.relaxed` con la causa `yield` o `unzoned`, e
 `partition_zones.per_net` le conta per net con il rango del net, il suo fattore e il motivo di quel rango;

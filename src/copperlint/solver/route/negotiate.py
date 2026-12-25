@@ -33,8 +33,10 @@ below ``YIELD_KEEPS`` never gives way:
   net: when every
   overused cell lies on the centre line of a walled net that never gives way and no net that gave way
   holds one, negotiation stops (the legal pass settles the rest); otherwise it runs on, and stops once
-  ``YIELD_STOP`` iterations have gone by without a smaller overused count and the present cost is at its
-  cap;
+  ``YIELD_STOP`` iterations at the capped present cost have gone by without a smaller overused count or a
+  give-way (iterations before the cap do not count: a rising present cost may still shrink the overuse),
+  unless a walled net that may give way and has not has a count in 1..``YIELD_STALL`` (it may give way in
+  a few iterations);
 * the rip-up rounds route the nets that never give way before the failed nets that may;
 * the large-neighbourhood search serves the open net with the smaller factor first (plan order among equal
   factors), and among nets with equal shared cells rips the one with the larger factor first.
@@ -223,9 +225,10 @@ YIELD_KEEPS: Final = 1000
 YIELD_STALL: Final = 3
 """Heuristic: negotiation iterations without a smaller overused set before a walled net on it gives way."""
 YIELD_STOP: Final = 2 * YIELD_STALL
-"""Heuristic: negotiation iterations without a smaller overused set after which negotiation stops, once the
-present cost is at its cap and no net gave way (twice the give-way stall, so a walled net on the overuse has
-had more than ``YIELD_STALL`` iterations to give way)."""
+"""Heuristic: negotiation iterations at the capped present cost without a smaller overused set or a give-way
+after which negotiation stops, unless a walled net that may give way is still counting towards it (twice the
+give-way stall; only iterations at the cap count, as before it a rising present cost may still shrink the
+overuse)."""
 _MAX_ZONES: Final = 16
 _NEIGHBOURS: Final = ((1, 0), (-1, 0), (0, 1), (0, -1))
 _MAX_FACTOR: Final = 1 << 24
@@ -935,7 +938,7 @@ def _route(
 
     def give_way(over: set[int], y: list[int]) -> bool | None:
         """See the module docstring (the stop rule): True, a net gave way; False, negotiation stops; None,
-        it runs on (until ``YIELD_STOP`` at the capped present cost)."""
+        it runs on (until the stall stop: ``YIELD_STOP`` iterations at the capped present cost)."""
         if zones is None:
             return None
         moving = False
@@ -979,8 +982,9 @@ def _route(
             kept[mine[1]] += 1
         space.occ = memoryview(kept)
     elif mode == 0:
-        # with NET_YIELD: the smallest overused count so far and the iterations since it
-        least, stall = -1, 0
+        # with NET_YIELD: the smallest overused count so far, the iterations since it (or since the last
+        # give-way), and those of them run at the capped present cost
+        least, stall, at_cap = -1, 0, 0
         # with ZONES, selective rip-up (``keeps``): per net the search count at its last search (0: none yet)
         # and whether it had given way then; per search that freed cells, its count and their box
         selective = zones is not None
@@ -1069,15 +1073,21 @@ def _route(
                 break
             if yields is not None and zones is not None:
                 if least < 0 or overused < least:
-                    least, stall = overused, 0
+                    least, stall, at_cap = overused, 0, 0
                 else:
                     stall += 1
+                    if space.pres >= pres_cap:
+                        at_cap += 1
                 count_near_wall(over, yields)
                 if stall >= YIELD_STALL:
                     gave = give_way(over, yields)
                     if gave is True:
-                        least, stall = overused, 0
-                    elif gave is False or (stall >= YIELD_STOP and space.pres >= pres_cap):
+                        least, stall, at_cap = overused, 0, 0
+                    elif gave is False:
+                        break
+                    # the stall stop: not while a walled net that may give way is counting towards it
+                    # (``count_near_wall`` counts only those)
+                    elif at_cap >= YIELD_STOP and not any(0 < k <= YIELD_STALL for k in near_wall):
                         break
             for c in over:
                 hist[c] = min(hist[c] + hist_add, hist_cap)
