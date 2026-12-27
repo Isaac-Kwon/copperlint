@@ -4,6 +4,10 @@ User-facing changes per release.
 
 ## Unreleased
 
+### Pins shut in at the board edge
+
+- New lint rule EDGE-EXIT (SOFT, placement stage): a pin whose neighbours leave no gap for a track, so that its only way out runs between its part's pads and the board edge, is reported when that strip has less than `min_room_mm` (0.2 mm, heuristic) of room for the track centre. Typical case: the outer row of a 1.27 mm header placed about 1 mm from the edge, whose pins no router can connect. Track width, clearance and copper-to-edge clearance are parameters (0.2, 0.2 and 0.5 mm, KiCad's defaults); set them to your board's rules. Pins on plane nets are left out. The placer reads the rule like any other, so a free part is moved off the edge.
+
 ### Room around a part while its group is built
 
 - Assembly: a group built beside the board is improved a second time with free space on every side when a part is still too far from its pin. The first pass packs into a slot sized by area, so an IC could end against the slot's edge with no room for a decoupling capacitor at the pins on that side. The better of the two results is kept.

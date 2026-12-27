@@ -114,6 +114,9 @@ rules:
   EDGE-COURTYARD:
     src: 43ddc409610d
     text: 모든 패드 동박은 보드 안에 있지만 코트야드가 보드 가장자리 밖으로 돌출되어 있다.
+  EDGE-EXIT:
+    src: 0e984c61df1d
+    text: 보드 가장자리를 따라서만 나갈 수 있는 핀인데, 그 통로가 트랙이 지나가기에 너무 좁다.
   EDGE-PITCH:
     src: 580db2baa3bf
     text: 보드 가장자리 레일의 커넥터들이 레일의 피치와 직선 정렬을 유지한다.
