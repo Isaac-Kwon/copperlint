@@ -18,7 +18,7 @@ from copperlint.solver.place.constraints import Constraints, build_constraints, 
 from copperlint.solver.place.edge_tabs import off_edge_rows, tab_site
 from copperlint.solver.place.evaluator import Key, Pose
 from copperlint.solver.place.explain import Recorder, StageRecord
-from copperlint.solver.place.geom import Box, Shapes, outline_box
+from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.groups import Group, derive
 from copperlint.solver.place.initial import initial_stage
 from copperlint.solver.place.legalise import fence_strays, legalise
@@ -153,6 +153,72 @@ def snap_edge_tabs(obj: Objective, cons: Constraints, rec: Recorder) -> tuple[li
     return done, notes
 
 
+def spread_on_edges(
+    obj: Objective, cons: Constraints, shapes: Shapes, rec: Recorder
+) -> tuple[list[int], list[str]]:
+    """Move edge-anchored parts without a position (``Constraints.slide``) along their edge until their
+    courtyard boxes are clear of the frozen parts, the edge tabs and each other: each to the nearest free
+    place on the edge, the longest part first. A part clear at its turn stays; one with no free place stays
+    too, with a note."""
+    ob = outline_box(obj.base.outline)
+    fps = obj.static.footprints
+
+    def box(r: int) -> Box | None:
+        return shapes.both(r, *obj.pose(r))
+
+    entry = {a.row: a.entry for a in cons.anchors}
+    size: dict[int, int] = {}
+    for r, (axis, _value) in cons.slide.items():
+        b = box(r)
+        if b is not None and "out_of_scope" not in cons.reasons[r]:
+            size[r] = b[3 - axis] - b[1 - axis]
+    taken: list[Box] = []
+    for r in range(obj.n):
+        if r in size or not (cons.reasons[r] or r in cons.slide or fps[r].edge_tab is not None):
+            continue
+        b = box(r)
+        if b is not None:
+            taken.append(b)
+    done: list[int] = []
+    notes: list[str] = []
+    for r in sorted(size, key=lambda q: (-size[q], q)):
+        b = box(r)
+        assert b is not None
+        near = [t for t in taken if _across(b, t, cons.slide[r][0])]
+        if any(boxes_overlap(b, t) for t in near):
+            k = 1 - cons.slide[r][0]  # the axis along the edge
+            x, y, rot, side = obj.pose(r)
+            v = (x, y)[k]
+            ceil, floor = (cons.ceil_x, cons.floor_x) if k == 0 else (cons.ceil_y, cons.floor_y)
+            tries = [ceil(v + ob[k] - b[k]), floor(v + ob[k + 2] - b[k + 2])]
+            for t in near:
+                tries += [ceil(v + t[k + 2] - b[k]), floor(v + t[k] - b[k + 2])]
+            free: list[tuple[int, int]] = []
+            for u in tries:
+                lo, hi = b[k] + u - v, b[k + 2] + u - v
+                if lo >= ob[k] and hi <= ob[k + 2] and all(hi <= t[k] or lo >= t[k + 2] for t in near):
+                    free.append((abs(u - v), u))
+            if free:
+                from copperlint.rules.base import Move
+
+                u = min(free)[1]
+                x, y = (u, y) if k == 0 else (x, u)
+                mv = Move((r,), (x,), (y,), (rot,), (side,))
+                rec.commit(obj, "anchor", mv, obj.evaluate(mv, exact=False))
+                done.append(r)
+                b = box(r)
+                assert b is not None
+            else:
+                notes.append(f"{fps[r].ref}: anchor {entry.get(r, '')} leaves no free place on its edge")
+        taken.append(b)
+    return done, notes
+
+
+def _across(a: Box, b: Box, axis: int) -> bool:
+    """Whether two boxes share a stretch of ``axis``."""
+    return a[axis] < b[axis + 2] and a[axis + 2] > b[axis]
+
+
 def snap_sites(
     static: BoardStatic,
     placement: Placement,
@@ -164,16 +230,20 @@ def snap_sites(
     config: PlaceConfig,
 ) -> tuple[dict[int, tuple[int, int, int]], list[str]]:
     """Stage 0 alone: the poses that put anchored parts on their anchors and edge tabs on the board edge
-    (rows frozen by lock, intent lock, hold or scope are left alone), and the notes of what was not done."""
+    (rows frozen by lock, intent lock, hold or scope are left alone), and the notes of what was not done.
+    Parts whose anchor names only an edge are spread along it (``spread_on_edges``), as the caller keeps them
+    where this puts them; ``place`` slides them in its later stages instead."""
     cons = build_constraints(static, placement, routing, intent, facts, config)
     obj = Objective.create(static, placement, routing, intent, fab, ruleset, facts, config)
     rec = Recorder(static, config, None, 0.0)
     rec.attach(obj)
     rec.begin("anchor_snap", obj)
-    snapped, notes = snap_anchors(obj, cons, Shapes(static), rec)
+    shapes = Shapes(static)
+    snapped, notes = snap_anchors(obj, cons, shapes, rec)
     tabbed, tab_notes = snap_edge_tabs(obj, cons, rec)
-    out = {r: obj.pose(r)[:3] for r in sorted({*snapped, *tabbed})}
-    return out, notes + tab_notes
+    spread, spread_notes = spread_on_edges(obj, cons, shapes, rec)
+    out = {r: obj.pose(r)[:3] for r in sorted({*snapped, *tabbed, *spread})}
+    return out, notes + tab_notes + spread_notes
 
 
 def _neighbours(static: BoardStatic, rows: set[int], plane: set[str]) -> set[int]:

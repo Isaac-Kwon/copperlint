@@ -4,6 +4,10 @@ User-facing changes per release.
 
 ## Unreleased
 
+### Connectors that share a board edge
+
+- Assembly: parts anchored to a board edge without a position no longer end on top of each other, a mounting hole or a locked part. The anchor step moves each one along its edge to the nearest free place, and says so in its note when the edge has none.
+
 ### Faster routing under zone walls
 
 - Routing with `--zones wall`: a walled connection whose search with its walls closed ended on the per-search cap is no longer searched that way again in the same call; its later searches during negotiation and the large-neighbourhood search go straight to the search with its walls as prices. The passes that route each net clear of the others (after negotiation, and in the large-neighbourhood search) still try the walled search first.
