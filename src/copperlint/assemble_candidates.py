@@ -3,8 +3,8 @@
 Candidate 0 is the assembly as it runs without this module. Every further one assembles the same plan again
 with a floorplan's target per top cluster (``solver.assemble.floorplan``, one seed each, made from candidate
 0's result). Each placed copy is then routed into ``<out>/candidates/<n>/`` and the candidates are ordered by
-quantities the lint reports: runs that finished first, then the HARD count, the open connections and the SOFT
-cost of the routed copy, then the number. Candidate 0 is one of them, so the choice never routes worse than
+what the router and the lint report: runs that finished first, then the HARD count, the open connections and
+the SOFT cost of the routed copy, then the number. Candidate 0 is one of them, so the choice never routes worse than
 it under the same routing options.
 
 The candidates run in worker processes; which one is chosen does not depend on how many. Each folder holds the
@@ -171,11 +171,16 @@ def _route(copy: Path, intent: Path | None, fab: str | None, lns: bool) -> dict[
         lint_after=True,
         overwrite_copy=True,
     )
-    body = out.result["body"]
+    return route_numbers(out.result["body"])
+
+
+def route_numbers(body: Mapping[str, Any]) -> dict[str, Any]:
+    """The numbers a routed candidate is judged by. ``open`` counts connections, as KiCad's unconnected items
+    do; the lint's ROUTE-OPEN count would count nets, and leaves out nets whose zone is not filled."""
     after, counts = body["lint_after"], body["counts"]
     return {
         "connections": int(counts["connections"]),
-        "open": int(after["ROUTE-OPEN"]),
+        "open": int(counts["unrouted"]),
         "hard": int(after["hard"]),
         "soft": float(after["soft_cost"]),
     }

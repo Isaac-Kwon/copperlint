@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from assembly_support import stripped_board
 
-from copperlint.assemble_candidates import Candidate, make_targets
+from copperlint.assemble_candidates import Candidate, make_targets, route_numbers
 from copperlint.assemble_cli import OfflineBackend
 from copperlint.assembling import Assembler, StrategyHooks
 from copperlint.cli import main
@@ -41,6 +41,14 @@ def _candidate(
 )
 def test_which_candidate_is_kept(rows: list[tuple[int, int, float] | None], kept: int) -> None:
     assert min((_candidate(i, r) for i, r in enumerate(rows)), key=Candidate.key).index == kept
+
+
+def test_open_counts_connections_not_nets() -> None:
+    body = {
+        "counts": {"connections": 242, "routed": 229, "unrouted": 13},
+        "lint_after": {"ROUTE-OPEN": 9, "hard": 0, "soft_cost": 1.5},
+    }
+    assert route_numbers(body) == {"connections": 242, "open": 13, "hard": 0, "soft": 1.5}
 
 
 def test_an_unfinished_run_loses() -> None:
