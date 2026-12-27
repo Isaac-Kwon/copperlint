@@ -1,5 +1,5 @@
 ---
-translates: d6b2e4693614
+translates: 646981085087
 ---
 
 # Assemblaggio a stadi di schede grandi
@@ -210,10 +210,33 @@ politica predefinita e scrive nella cartella di output:
 | `--seed N` | seed del piano; lo stesso seed dà lo stesso risultato |
 | `--time-cap S` | smette di avviare nuovi passi dopo S secondi (il risultato non è allora riproducibile) |
 | `--intent PATH`, `--fab NAME` | design intent e profilo del fornitore, come per `copperlint place` |
+| `--candidates N` | assembla la scheda in N modi (da 1 a 8), sbroglia ciascuno e tiene quello che si sbroglia meglio (vedi sotto) |
+| `--candidates-lns` | sbroglia i candidati con la ricerca a grande vicinato, come `copperlint route --lns` |
 | `--overwrite-copy` | sostituisce una copia di output esistente |
 
 Il codice di uscita è 0 quando nessuna violazione HARD riguarda un componente mobile, 1 quando ne è presente almeno una, e 2 per un
 errore di utilizzo o di input.
+
+### Più candidati
+
+```bash
+copperlint assemble BOARD.kicad_pcb --out build/assembled --candidates 4
+```
+
+Il primo candidato è l'assemblaggio così come viene eseguito senza l'opzione. Per ciascuno degli altri, copperlint prende i
+blocchi finiti del primo, li dispone di nuovo sulla scheda per avere collegamenti corti (un piccolo floorplan, ogni volta con
+un seme diverso) e assembla di nuovo cercando prima ogni blocco vicino al suo posto in quel floorplan. Un blocco con un
+componente bloccato o ancorato, o con una regione, resta dov'è; un blocco che non trova un sito pulito vicino al suo posto
+viene piazzato come al solito.
+
+Ogni candidato viene poi sbrogliato. Viene tenuto il primo in quest'ordine: esecuzione finita, meno violazioni HARD, meno
+connessioni aperte, costo SOFT più basso della copia sbrogliata. L'assemblaggio ordinario è uno dei candidati, quindi con le
+stesse opzioni di sbroglio la scheda tenuta non lascia mai aperte più connessioni di quello, a meno che elimini una violazione
+HARD. Il rapporto li elenca tutti, e `candidates/0`, `candidates/1`, ... nella cartella di output contengono la copia piazzata
+e la copia sbrogliata di ciascuno.
+
+Richiede più volte il tempo di un assemblaggio, perché ogni candidato viene assemblato e sbrogliato; fino a quattro sono
+eseguiti insieme. Giudica con `--candidates-lns` se poi userai `--lns`: l'ordine può cambiare.
 
 ## Nel flusso e nella finestra
 

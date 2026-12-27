@@ -1,5 +1,5 @@
 ---
-translates: d6b2e4693614
+translates: 646981085087
 ---
 
 # Assemblage par étapes des grandes cartes
@@ -218,10 +218,33 @@ sortie qui est le dossier même de la carte. Elle fait un plan avec le proposeur
 | `--seed N` | graine du plan ; la même graine donne le même résultat |
 | `--time-cap S` | ne plus lancer de nouvelles étapes après S secondes (le résultat n'est alors pas reproductible) |
 | `--intent PATH`, `--fab NAME` | intention de conception et profil de fabricant, comme pour `copperlint place` |
+| `--candidates N` | assembler la carte de N façons (1 à 8), router chacune et garder celle qui se route le mieux (voir ci-dessous) |
+| `--candidates-lns` | router les candidats avec la recherche à grand voisinage, comme `copperlint route --lns` |
 | `--overwrite-copy` | remplacer une copie de sortie existante |
 
 Le code de sortie est 0 quand aucun constat HARD ne concerne un composant mobile, 1 s'il en existe au moins un, et 2 en cas
 d'erreur d'utilisation ou d'entrée.
+
+### Plusieurs candidats
+
+```bash
+copperlint assemble BOARD.kicad_pcb --out build/assembled --candidates 4
+```
+
+Le premier candidat est l'assemblage tel qu'il s'exécute sans l'option. Pour chacun des suivants, copperlint prend les blocs
+terminés du premier, les dispose à nouveau sur la carte pour obtenir des liaisons courtes (un petit plan d'implantation, avec
+une graine différente à chaque fois) et assemble de nouveau en cherchant d'abord chaque bloc près de sa place dans ce plan. Un
+bloc qui contient un composant verrouillé ou ancré, ou qui a une région, reste où il est ; un bloc qui ne trouve pas de site
+propre près de sa place est placé comme d'habitude.
+
+Chaque candidat est ensuite routé. Celui qui est gardé est le premier dans cet ordre : exécution terminée, moins de constats
+HARD, moins de connexions ouvertes, coût SOFT le plus bas de la copie routée. L'assemblage ordinaire est l'un des candidats :
+avec les mêmes options de routage, la carte gardée ne laisse donc jamais plus de connexions ouvertes que lui, sauf si elle
+supprime un constat HARD. Le rapport les liste tous, et `candidates/0`, `candidates/1`, ... dans le dossier de sortie
+contiennent la copie placée et la copie routée de chacun.
+
+Cela prend plusieurs fois le temps d'un assemblage, car chaque candidat est assemblé et routé ; jusqu'à quatre s'exécutent en
+même temps. Jugez avec `--candidates-lns` si vous routerez avec `--lns` : l'ordre peut différer.
 
 ## Dans le parcours et dans la fenêtre
 

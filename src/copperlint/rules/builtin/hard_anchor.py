@@ -6,7 +6,8 @@ coordinates in mm (file frame, y down); they are converted with the board origin
 mount-side courtyard, so a part without one is listed as unknown for that check.
 
 In an entry with both ``edge`` and ``at_mm``, ``edge`` sets the coordinate across the edge and ``at_mm`` only
-the one along it (x for N / S, y for E / W): ``pos`` measures the along-edge distance of the origin.
+the one along it (x for N / S, y for E / W): ``pos`` measures the along-edge distance of the origin. The
+courtyard meets the edge line itself, reaches ``overhang_mm`` past it or stops ``inset_mm`` short of it.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ from copperlint.rules.base import (
     Violation,
 )
 from copperlint.rules.builtin._courtyard import Piece, ShapeCache, group_box
-from copperlint.rules.builtin._intent import approved, resolve_token
+from copperlint.rules.builtin._intent import approved, edge_overhang, resolve_token
 from copperlint.rules.builtin._outline import round_sqrt
 from copperlint.rules.params import part_key, with_overrides
 from copperlint.rules.registry import REGISTRY
@@ -57,7 +58,7 @@ class Anchor:
     row: int | None
     at: tuple[int, int] | None  # board-local nm
     edge: str | None
-    overhang: int
+    overhang: int  # nm past the edge; negative = that far inside it (``inset_mm``)
     rot: int | None  # mdeg
     side: int | None
     tol: int | None  # nm; None = rule default
@@ -97,7 +98,6 @@ def parse_anchors(static: BoardStatic, intent: Mapping[str, Any]) -> list[Anchor
             if x is not None and y is not None:
                 at = (mm_to_nm(x) - ox, mm_to_nm(y) - oy)
         edge = e.get("edge") if e.get("edge") in _EDGES else None
-        ov = _number(e.get("overhang_mm"))
         rot = _number(e.get("rot_deg"))
         tol = _number(e.get("tolerance_mm"))
         side_name = e.get("side") if e.get("side") in ("top", "bottom") else None
@@ -108,7 +108,7 @@ def parse_anchors(static: BoardStatic, intent: Mapping[str, Any]) -> list[Anchor
                 row=resolve_token(static, intent, token),
                 at=at,
                 edge=edge,
-                overhang=mm_to_nm(ov) if ov is not None else 0,
+                overhang=edge_overhang(e),
                 rot=deg_to_mdeg(rot) if rot is not None else None,
                 side=None if side_name is None else (0 if side_name == "top" else 1),
                 tol=mm_to_nm(tol) if tol is not None else None,
@@ -121,7 +121,7 @@ def parse_anchors(static: BoardStatic, intent: Mapping[str, Any]) -> list[Anchor
 
 def edge_offset(a: Anchor, mount_box: Sequence[int], outline_box: tuple[int, int, int, int]) -> int:
     """The shift across the anchor's edge (y for N / S, x for E / W) that puts the mount-side courtyard box
-    on the edge line with the anchor's overhang. The rule and the placer both use it."""
+    on the edge line with the anchor's overhang or inset. The rule and the placer both use it."""
     k = "WNES".index(a.edge or "")
     target = outline_box[k] - a.overhang if k < 2 else outline_box[k] + a.overhang
     return target - mount_box[k]
@@ -419,10 +419,9 @@ class HardAnchor:
                 f"({nm_to_mm(f['at'][0]):g}, {nm_to_mm(f['at'][1]):g}) mm."
             )
         elif f["check"] == "edge":
-            text = (
-                f"{ref} should sit on the {f['edge']} edge (overhang {nm_to_mm(f['overhang']):g} mm); "
-                f"off by {measured} mm."
-            )
+            ov = f["overhang"]
+            how = f"overhang {nm_to_mm(ov):g} mm" if ov >= 0 else f"{nm_to_mm(-ov):g} mm inside it"
+            text = f"{ref} should sit on the {f['edge']} edge ({how}); off by {measured} mm."
         elif f["check"] == "rot":
             text = f"{ref} rotation {mdeg_to_deg(f['rot_now']):g} deg, anchor wants {f['rot_deg']:g} deg."
         else:

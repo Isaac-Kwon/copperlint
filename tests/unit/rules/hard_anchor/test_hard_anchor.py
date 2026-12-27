@@ -121,6 +121,23 @@ def test_edge_with_overhang_both_directions(edge: str) -> None:
     assert "edge" in by_check(run(RULE, static, placement, intent)[0])
 
 
+@pytest.mark.parametrize("edge", ["N", "E", "S", "W"])
+def test_inset_stops_the_courtyard_inside_the_edge(edge: str) -> None:
+    inset = 500_000
+
+    def part(shift: int) -> Part:
+        near, far = inset + shift + MM // 2, 10 * MM - inset - shift - MM // 2
+        x, y = {"N": (5 * MM, near), "S": (5 * MM, far), "W": (near, 5 * MM), "E": (far, 5 * MM)}[edge]
+        return Part("A", x=x, y=y)
+
+    intent = anchor(edge=edge, inset_mm=0.5)
+    for shift, mag in ((0, None), (TOL, None), (TOL + 1, 1), (-TOL - 1, 1), (-inset, inset - TOL)):
+        static, placement, _ = build([part(shift)], BOARD)
+        vs, _ = run(RULE, static, placement, intent)
+        assert (vs[0].magnitude if vs else None) == mag, (edge, shift)
+    assert f"on the {edge} edge (0.5 mm inside it); off by 0.5 mm" in RULE.hint(vs[0])
+
+
 def test_edge_fix_and_hint() -> None:
     static, placement, _ = build([Part("A", x=5 * MM, y=3 * MM)], BOARD)
     (v,), _ = run(RULE, static, placement, anchor(edge="N", overhang_mm=0))

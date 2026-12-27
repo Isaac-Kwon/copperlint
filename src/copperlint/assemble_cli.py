@@ -6,6 +6,10 @@ board, the plan file (``DIR/copperlint/assembly.yaml``) and a short report (Mark
 The source board is only read. Every step is one commit with the HARD gate: a step that would raise the
 HARD count is rolled back, as in a live session (I-12).
 
+``--candidates N`` assembles N - 1 further times towards floorplans of the first result, routes every
+placement and keeps the one that routes best (``copperlint.assemble_candidates``); the placed and routed
+copies of all of them stay in ``DIR/candidates/<n>/``.
+
 Exit codes: 0 no HARD finding involves a movable part, 1 some does, 2 usage or input error.
 """
 
@@ -22,7 +26,7 @@ from typing import Any, Final
 
 import numpy as np
 
-from copperlint import __version__
+from copperlint import __version__, assemble_candidates
 from copperlint.assembling import Assembler, AssemblyError, Commit, Pose, Snapshot
 from copperlint.core.model import Placement
 from copperlint.intent.assembly import model
@@ -79,6 +83,19 @@ def add_parser(sub: Any) -> None:
         "--intent", type=Path, help="design intent YAML (default: <board dir>/copperlint/design_intent.yaml)"
     )
     p.add_argument("--fab", help="fab profile name or path")
+    p.add_argument(
+        "--candidates",
+        type=int,
+        default=1,
+        metavar="N",
+        help=f"assemble N ways (1..{assemble_candidates.MAX}), route each and keep the one that routes best; "
+        "takes several times as long (default: 1, no routing)",
+    )
+    p.add_argument(
+        "--candidates-lns",
+        action="store_true",
+        help="route the candidates with the large-neighbourhood search, as `route --lns` does",
+    )
     p.add_argument("--overwrite-copy", action="store_true", help="replace an existing output copy")
 
 
@@ -223,6 +240,10 @@ def assemble_board(ns: argparse.Namespace) -> dict[str, Any]:
         raise PipelineError("give --plan or --propose, not both")
     if ns.max_steps < 1:
         raise PipelineError("--max-steps must be at least 1")
+    if not 1 <= ns.candidates <= assemble_candidates.MAX:
+        raise PipelineError(f"--candidates must be 1..{assemble_candidates.MAX}")
+    if ns.candidates_lns and ns.candidates == 1:
+        raise PipelineError("--candidates-lns needs --candidates 2 or more")
     intent_path = ns.intent
     if intent_path is None:
         cand = board.parent / PLAN_DIR / "design_intent.yaml"
@@ -243,12 +264,19 @@ def assemble_board(ns: argparse.Namespace) -> dict[str, Any]:
         if ns.seed is not None:
             asm.propose(start=None, replace=False, ops=[{"op": "params", "params": {"seed": ns.seed}}],
                         expected=None, dry_run=False)  # fmt: skip
+        first_plan = copy.deepcopy(be.plan or {})
         cap = ns.time_cap
         res = asm.auto(
             ns.max_steps, cancelled=(lambda: time.monotonic() - t0 > cap) if cap is not None else None
         )
     except AssemblyError as exc:
         raise PipelineError(f"{exc.code}: {exc.message}") from exc
+    choice = None
+    if ns.candidates > 1:
+        choice = _choose(ns, be, first_plan, intent_path, res, time.monotonic() - t0)
+        res = choice.chosen.run
+        be.placement = assemble_candidates.with_poses(be.start, choice.chosen.poses)
+        be.write_plan(choice.chosen.plan)
     wall = time.monotonic() - t0
     body = be.lint_body()
     hard1 = int(body["summary"]["hard"])
@@ -285,6 +313,8 @@ def assemble_board(ns: argparse.Namespace) -> dict[str, Any]:
         # way the result depends on the machine's speed and load
         "time_capped": res["stopped"] == "cancelled" or bool(res["time_capped"]),
     }
+    if choice is not None:
+        report["candidates"] = {**assemble_candidates.report_rows(choice), "lns": bool(ns.candidates_lns)}
     (ns.out / "assembly-report.json").write_text(
         json.dumps(report, sort_keys=True, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
@@ -292,6 +322,49 @@ def assemble_board(ns: argparse.Namespace) -> dict[str, Any]:
     )
     (ns.out / "assembly-report.md").write_text(report_markdown(report), encoding="utf-8", newline="\n")
     return report
+
+
+def _choose(
+    ns: argparse.Namespace,
+    be: OfflineBackend,
+    first_plan: dict[str, Any],
+    intent_path: Path | None,
+    res: dict[str, Any],
+    wall: float,
+) -> assemble_candidates.Choice:
+    """Candidate 0 is the run just made; the others start from the same plan and board."""
+    ac = assemble_candidates
+    root = ns.out.resolve() / ac.FOLDER
+    board = ns.board.resolve()
+    first = ac.Candidate(0, ac.poses_of(be.placement), copy.deepcopy(be.plan or {}), res, wall)
+    text = patch_board(be.raw, be.static, be.start, be.placement)
+    first_copy = ac.write_copy(root / "0", board, text)
+    aims = ac.make_targets(Assembler(be), ns.candidates - 1)
+    jobs = [
+        ac.Job(board, intent_path, ns.fab, first_plan, aim, root / str(i), ns.max_steps, ns.time_cap)
+        for i, aim in enumerate(aims, start=1)
+    ]
+    return ac.choose(first, first_copy, jobs, intent=intent_path, fab=ns.fab, lns=ns.candidates_lns)
+
+
+def candidate_lines(r: Mapping[str, Any]) -> list[str]:
+    """One line per candidate, the kept one marked."""
+    cands = r.get("candidates")
+    if cands is None:
+        return []
+    out = [f"candidates routed{' with the large-neighbourhood search' if cands['lns'] else ''}:"]
+    for c in cands["rows"]:
+        q = c["route"]
+        if "same_as" in c:
+            text = f"same placement as {c['same_as']}"
+        elif q is None:
+            text = f"not routed: {c.get('error', 'no result')}"
+        else:
+            text = f"HARD {q['hard']}, open {q['open']} of {q['connections']}, SOFT {q['soft']:.1f}"
+        stop = "" if c["stopped"] == "done" else f", run stopped: {c['stopped']}"
+        kept = " <- kept" if c["index"] == cands["chosen"] else ""
+        out.append(f"{c['index']} ({c['from']}): {text}{stop}{kept}")
+    return out
 
 
 def _pose(p: Placement, i: int) -> tuple[int, int, int]:
@@ -322,6 +395,9 @@ def report_markdown(r: Mapping[str, Any]) -> str:
         )
     if s["stopped"] == "copper":
         lines.append(f"- {COPPER_STOP}")
+    head, *rows = candidate_lines(r) or [""]
+    if rows:
+        lines += [f"- {head[0].upper()}{head[1:]}", *(f"  - {x}" for x in rows)]
     return "\n".join([*lines, ""])
 
 
@@ -330,12 +406,14 @@ COPPER_STOP = "Tracks hold every part the run could move; remove those tracks in
 
 def summary_text(r: Mapping[str, Any]) -> str:
     s, c, h = r["steps"], r["clusters"], r["hard"]
+    head, *rows = candidate_lines(r) or [""]
+    cands = "\n".join([head, *(f"  {x}" for x in rows)]) + "\n" if rows else ""
     return (
         f"assembled {r['board']}: {s['steps']} steps ({s['committed']} placed, {s['skipped']} skipped, "
         f"{s['rolled_back']} rolled back), stopped: {s['stopped']}\n"
         f"clusters {c['total']}, skipped {len(c['skipped'])}; parts moved {r['parts_moved']}\n"
         f"HARD {h['before']} -> {h['after']}   movable HARD {h['movable_before']} -> {h['movable_after']}   "
-        f"time {r['wall_s']} s\n" + (f"{COPPER_STOP}\n" if s["stopped"] == "copper" else "")
+        f"time {r['wall_s']} s\n" + cands + (f"{COPPER_STOP}\n" if s["stopped"] == "copper" else "")
     )
 
 

@@ -103,6 +103,23 @@ def test_snapped_edge_and_position_anchor_satisfies_the_rule(edge: str, rot: int
     assert _fired(full_lint(static, done, rt, facts, intent), "HARD-ANCHOR", ref) == []
 
 
+@pytest.mark.parametrize("edge", ["N", "E", "S", "W"])
+@pytest.mark.parametrize("at", [{"at_mm": [6.0, 5.0]}, {}])
+def test_a_placed_part_stops_its_inset_inside_the_edge(edge: str, at: dict[str, Any]) -> None:
+    static, pl, rt, facts = synth(16, 3, off_board=True)
+    (row,) = _rows(static, "R")
+    ref = static.footprints[row].ref
+    intent = {"anchors": [approved(id="A", component=ref, edge=edge, inset_mm=0.5, **at)]}
+    res = run(static, pl, rt, facts, intent, mode="scratch", seed=1)
+    assert _fired(full_lint(static, res.placement, rt, facts, intent), "HARD-ANCHOR", ref) == []
+    end = res.placement
+    box = Shapes(static).mount_box(row, int(end.x[row]), int(end.y[row]), int(end.rot[row]), 0)
+    assert box is not None
+    k = "WNES".index(edge)
+    inside = (box[k] - outline_box(end.outline)[k]) * (1 if k < 2 else -1)
+    assert abs(inside - 500_000) <= 50_000  # the anchor tolerance
+
+
 def test_one_run_places_an_edge_and_position_anchor_from_off_the_board() -> None:
     static, pl, rt, facts = synth(16, 3, off_board=True)
     (row,) = _rows(static, "U")
