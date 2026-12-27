@@ -148,6 +148,14 @@ def test_delta_equals_full_evaluation(side: int) -> None:
     check_deltas(RULE, static, placement, moves)
 
 
+def test_instances_are_the_pins_that_need_a_track() -> None:
+    static, placement = board(header(nets={"2": None}))
+    ctx = RuleContext(RULE.id, 3.0, {})
+    found = RULE.violations(static, placement, _routing(), {}, ctx)
+    # nine header pins and the nine pads of the far part
+    assert RULE.instance_counts(static, placement, _routing(), {}, ctx, found) == (18, len(found))
+
+
 def test_declared_invariants() -> None:
     static, placement = board(header())
     model: Model = (static, placement, _routing())

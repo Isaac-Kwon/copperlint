@@ -463,6 +463,20 @@ class EdgeExit:
                 )
         return out
 
+    def instance_counts(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+        violations: Sequence[Violation],
+    ) -> tuple[int, int]:
+        """Instances are the pins that need a track, on every part without an edge tab."""
+        st = self.prepare(static, placement, routing, intent, ctx)
+        assert isinstance(st, _State)
+        return sum(len(p.pins) for p in st.parts), len(violations)
+
     def _new(self, st: _State, move: Move) -> list[Mapping[int, int]]:
         return [
             _rooms(st.static.footprints[r], st.parts[r], st.lims[r], st.idx, x, y, rot, sd)
