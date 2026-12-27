@@ -51,6 +51,9 @@ SLOT_GAP_NM = 1_000_000
 GROW = (5, 4)
 """Slot growth step 1.25 (heuristic) when the slot's HARD-OUTLINE fails."""
 GROW_STEPS = 2
+ROOM_NM = 3_000_000
+"""Free width on every side of a built cluster when it is improved again with room around it (heuristic: a
+small capacitor and its gap)."""
 SIDES = "ESWN"
 LIFT_GAP_NM = 20_000_000
 """Gap between the outline and parts lifted beside it (heuristic)."""
@@ -394,6 +397,10 @@ def lift_rows(pl: Placement, rows: Sequence[int], gap_nm: int = LIFT_GAP_NM) -> 
     for r in rows:
         x[r] = int(pl.x[r]) + dx
     return Placement(x, pl.y.copy(), pl.rot.copy(), pl.side, pl.locked, pl.outline)
+
+
+def _pose_at(pl: Placement, r: int) -> tuple[int, int, int]:
+    return int(pl.x[r]), int(pl.y[r]), int(pl.rot[r])
 
 
 def _on_board(pl: Placement, rows: Sequence[int]) -> bool:
@@ -787,6 +794,44 @@ def stage_cluster(
         side = side * GROW[0] // GROW[1]
         notes.append("slot grown after a HARD-OUTLINE finding")
     assert best is not None
+    if req.slot_origin_nm is None and best[0][0] == 0 and any(k.startswith("PROX-") for k in best[2]):
+        # the slot is sized by area, so the packing can end with the main part against its wall and no room
+        # for a part at the pins on that side: improve once more with free room all round
+        key0, out, by0, slot0, sb0, capped0, spent0 = best
+        at = {r: _pose_at(out, sb0.sub_row(r)) for r in body_rows}
+        b = body_box(shapes, _sides(placement, body_rows), at)
+        w, h = b[2] - b[0], b[3] - b[1]
+        room: Box | None = None
+        try:
+            room = _find_slot(
+                static, placement, shapes, set(members), max(w, h) + 2 * (ROOM_NM + SLOT_GAP_NM), req
+            )
+        except NoStagingSpace:
+            pass
+        if room is not None:
+            grid = grid_of(static, intent)[0]
+            dx = ((room[0] + room[2] - w) // 2 - b[0]) // grid * grid
+            dy = ((room[1] + room[3] - h) // 2 - b[1]) // grid * grid
+            start = {r: (x + dx, y + dy, rot) for r, (x, y, rot) in at.items()}
+            sb = sub_board(static, placement, facts, body_rows, room, poses=start, strict=False)
+            out1, key1, by1, capped1, spent1, _ = _run(
+                sb.static, sb.placement, sb.routing, strip_frozen_intent(intent), fab, ruleset, sb.facts,
+                [fps[r].key for r in body_rows], (), _child_specs(fps, req.children, frozen), (), "improve",
+                req, clock, deadline,
+            )  # fmt: skip
+            if key1 < key0:
+                best = (key1, out1, by1, room, sb, capped0 or capped1, spent1)
+                notes.append("improved with room around it")
+            elif capped1:
+                best = (
+                    key0,
+                    out,
+                    by0,
+                    slot0,
+                    sb0,
+                    True,
+                    spent0,
+                )  # cut by the clock: another run may do better
     key, out, by_rule, slot, sb, capped, spent = best
     poses: dict[int, tuple[int, int, int]] = {}
     for r in members:

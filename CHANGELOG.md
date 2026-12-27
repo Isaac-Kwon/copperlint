@@ -4,6 +4,10 @@ User-facing changes per release.
 
 ## Unreleased
 
+### Room around a part while its group is built
+
+- Assembly: a group built beside the board is improved a second time with free space on every side when a part is still too far from its pin. The first pass packs into a slot sized by area, so an IC could end against the slot's edge with no room for a decoupling capacitor at the pins on that side. The better of the two results is kept.
+
 ### Connectors that share a board edge
 
 - Assembly: parts anchored to a board edge without a position no longer end on top of each other, a mounting hole or a locked part. The anchor step moves each one along its edge to the nearest free place, and says so in its note when the edge has none.
