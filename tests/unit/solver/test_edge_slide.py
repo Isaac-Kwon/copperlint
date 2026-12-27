@@ -11,7 +11,7 @@ from placer_helpers import FAB, RULESET, approved, full_lint, poses, run
 from copperlint.core.model import BoardStatic, Placement
 from copperlint.solver.place import PlaceConfig
 from copperlint.solver.place.constraints import Constraints, build_constraints
-from copperlint.solver.place.geom import Shapes, outline_box
+from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.moves import Mover
 from copperlint.solver.place.objective import Objective
 from copperlint.solver.place.run import snap_sites
@@ -113,3 +113,45 @@ def test_one_run_places_an_edge_and_position_anchor_from_off_the_board() -> None
     assert _fired(body, "HARD-ANCHOR", ref) == [] and _fired(body, "HARD-OUTLINE", ref) == []
     assert int(res.placement.x[row]) == 10_000_000
     _assert_on_edge(static, res.placement, row, "N")
+
+
+def test_the_anchor_step_spreads_parts_that_share_an_edge() -> None:
+    static, pl, rt, facts = synth(16, 3, off_board=True)
+    rows = _rows(static, "U", "R", "C")
+    x, y = pl.x.copy(), pl.y.copy()
+    ob = outline_box(pl.outline)
+    for r in rows:  # all in front of the same point of the edge
+        x[r], y[r] = ob[2] + 5_000_000, (ob[1] + ob[3]) // 2
+    pl = Placement(x=x, y=y, rot=pl.rot, side=pl.side, locked=pl.locked, outline=pl.outline)
+    intent = _anchors(static, **{static.footprints[r].ref: "E" for r in rows})
+    sites, notes = snap_sites(static, pl, rt, intent, FAB, RULESET, facts, PlaceConfig())
+    assert notes == []
+    shapes = Shapes(static)
+    boxes: list[Box] = []
+    for r in rows:
+        done = pl.with_pose(r, x=sites[r][0], y=sites[r][1], rot=sites[r][2])
+        _assert_on_edge(static, done, r, "E")
+        b = shapes.both(r, *sites[r], 0)
+        assert b is not None
+        boxes.append(b)
+    assert not any(boxes_overlap(a, b) for i, a in enumerate(boxes) for b in boxes[i + 1 :])
+    again = snap_sites(static, pl, rt, intent, FAB, RULESET, facts, PlaceConfig())
+    assert again == (sites, notes)
+
+
+def test_the_anchor_step_moves_an_edge_part_off_a_locked_one() -> None:
+    static, pl, rt, facts = synth(16, 3, off_board=True)
+    a, b = _rows(static, "U", "R")
+    ob = outline_box(pl.outline)
+    x, y, locked = pl.x.copy(), pl.y.copy(), pl.locked.copy()
+    x[a], y[a] = ob[0] + 2_000_000, (ob[1] + ob[3]) // 2
+    x[b], y[b] = ob[0] - 5_000_000, y[a]
+    locked[a] = True
+    pl = Placement(x=x, y=y, rot=pl.rot, side=pl.side, locked=locked, outline=pl.outline)
+    intent = _anchors(static, **{static.footprints[b].ref: "W"})
+    sites, notes = snap_sites(static, pl, rt, intent, FAB, RULESET, facts, PlaceConfig())
+    assert notes == [] and a not in sites
+    shapes = Shapes(static)
+    fixed = shapes.both(a, int(x[a]), int(y[a]), int(pl.rot[a]), 0)
+    moved = shapes.both(b, *sites[b], 0)
+    assert fixed is not None and moved is not None and not boxes_overlap(fixed, moved)
