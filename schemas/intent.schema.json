@@ -514,14 +514,16 @@
       "unevaluatedProperties": false,
       "properties": {
         "component": {"$ref": "#/$defs/componentToken"},
-        "edge": {"description": "The board edge the part's courtyard meets, with `overhang_mm`.", "enum": ["N", "E", "S", "W"]},
+        "edge": {"description": "The board edge the part's courtyard meets, with `overhang_mm` or `inset_mm`.", "enum": ["N", "E", "S", "W"]},
         "at_mm": {"description": "Position of the footprint origin (KiCad board coordinates). With `edge` in the same entry only the coordinate along the edge counts (x for N / S, y for E / W).", "type": "array", "prefixItems": [{"type": "number"}, {"type": "number"}], "minItems": 2, "maxItems": 2},
         "rot_deg": {"type": "number"},
         "side": {"enum": ["top", "bottom"]},
         "overhang_mm": {"description": "Allowed courtyard overhang beyond the outline at this anchor (connectors).", "type": "number", "minimum": 0, "default": 0},
+        "inset_mm": {"description": "How far inside the board edge the part's courtyard stops, for a connector whose outer pins need room for a track between their pads and the edge. Only with `edge`, not with `overhang_mm`.", "type": "number", "minimum": 0},
         "external": {"description": "The component is a connector to the outside world (cable, header, antenna feed); protection and return-path rules start from it.", "type": "boolean", "default": false},
         "tolerance_mm": {"type": "number", "minimum": 0}
       },
+      "dependentSchemas": {"inset_mm": {"required": ["edge"], "not": {"required": ["overhang_mm"]}}},
       "anyOf": [{"required": ["edge"]}, {"required": ["at_mm"]}]
     },
     "partition": {

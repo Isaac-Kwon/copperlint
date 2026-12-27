@@ -75,6 +75,20 @@ def test_the_outer_row_of_a_header_near_the_edge_is_shut_in() -> None:
     assert RULE.fix_actions(v) == []
 
 
+def test_the_hint_names_the_edge_anchor_that_holds_the_part() -> None:
+    static, placement = board(header())
+    entry = {"id": "A1", "component": "J1", "edge": "N", "status": "approved"}
+
+    def hint(e: dict[str, Any]) -> str:
+        ctx = RuleContext(RULE.id, 3.0, {}, facts={})
+        return RULE.hint(RULE.violations(static, placement, _routing(), {"anchors": [e]}, ctx)[0])
+
+    assert "Its anchor A1 holds it there" in hint(entry) and "inset_mm" in hint(entry)
+    assert "inset_mm" not in hint({**entry, "status": "proposed"})
+    by_place = {k: v for k, v in entry.items() if k != "edge"} | {"at_mm": [10, 1.5]}
+    assert "inset_mm" not in hint(by_place)
+
+
 @pytest.mark.parametrize(("gap", "shut"), [(1_100_000 - 2, True), (1_100_000, False), (3 * MM, False)])
 def test_the_limit(gap: int, shut: bool) -> None:
     assert bool(lint(*board(header(), gap=gap))) is shut

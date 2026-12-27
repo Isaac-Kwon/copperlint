@@ -88,6 +88,13 @@ def test_every_kind_in_a_fixed_order_and_only_approved_entries() -> None:
     assert intent_shapes(static, placement, reordered) == shapes
 
 
+def test_an_inset_anchor_line_is_drawn_inside_the_edge() -> None:
+    static, placement = _board()
+    intent = {"anchors": [_ok(id="J", component="U1", edge="W", inset_mm=0.5)]}
+    wire = to_wire(static, intent_shapes(static, placement, intent))
+    assert [w["points_mm"] for w in wire if not w["closed"]] == [[[100.5, 54.0], [100.5, 56.0]]]
+
+
 def test_frames_and_wire_form() -> None:
     static, placement = _board()
     wire = {

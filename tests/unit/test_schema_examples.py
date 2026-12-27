@@ -135,6 +135,8 @@ INVALID = [
     ("intent", ["anchors", 0, "status"], "maybe"),
     ("intent", ["anchors", 0, "provenance", "by"], "robot"),
     ("intent", ["anchors", 0, "overhang_mm"], -1),
+    ("intent", ["anchors", 0, "inset_mm"], 0.5),  # beside overhang_mm
+    ("intent", ["anchors", 1, "inset_mm"], 0.5),  # no edge
     ("intent", ["hot_loops", 0, "pins"], ["C_IN1.1", "U_BUCK.VIN"]),
     ("intent", ["partitions", 0, "ground_policy"], "whatever"),
     ("intent", ["groups", 0, "unknown_key"], 1),

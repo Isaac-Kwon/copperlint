@@ -19,7 +19,7 @@ from copperlint.core.model import BoardStatic, Placement, Point, Polygon
 from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.intent.evidence import stale_parts
 from copperlint.rules.builtin._extent import cover, hull_points
-from copperlint.rules.builtin._intent import approved, as_map, resolve_token
+from copperlint.rules.builtin._intent import approved, as_map, edge_overhang, resolve_token
 
 __all__ = ["Shape", "intent_shapes", "to_wire"]
 
@@ -112,7 +112,7 @@ def _anchors(b: _Board) -> list[Shape]:
         pts = [(int(u), int(v)) for p in b.cover(row) for u, v in p.pts.tolist()]
         if edge not in ("N", "E", "S", "W") or not pts:
             continue
-        ov = mm_to_nm(_number(e.get("overhang_mm")) or 0.0)
+        ov = edge_overhang(e)
         xs, ys = [p[0] for p in pts], [p[1] for p in pts]
         if edge in ("N", "S"):
             at_y = ey0 - ov if edge == "N" else ey1 + ov

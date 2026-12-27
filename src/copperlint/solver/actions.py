@@ -32,7 +32,7 @@ from copperlint.core.model import BoardStatic, Placement, Point
 from copperlint.core.units import FULL_TURN_MDEG, KERNEL_LIMIT_NM, deg_to_mdeg, div_round, mm_to_nm
 from copperlint.rules.base import Move
 from copperlint.rules.builtin._courtyard import has_courtyard, stand_in_courtyard
-from copperlint.rules.builtin._intent import approved
+from copperlint.rules.builtin._intent import approved, edge_overhang
 from copperlint.rules.builtin.dfa_space import FAB_VALUE as DFA_FAB_VALUE
 from copperlint.rules.builtin.dfa_space import PARAMS as DFA_PARAMS
 from copperlint.rules.tokens import resolve_token
@@ -239,9 +239,7 @@ def frozen_rows(static: BoardStatic, placement: Placement, intent: Mapping[str, 
 def _anchor_overhang(static: BoardStatic, intent: Mapping[str, Any], row: int) -> int:
     for entry in approved(intent, "anchors"):
         if resolve_token(static, intent, str(entry.get("component", ""))) == row:
-            ov = entry.get("overhang_mm")
-            if isinstance(ov, int | float) and not isinstance(ov, bool):
-                return mm_to_nm(ov)
+            return edge_overhang(entry)
     return 0
 
 

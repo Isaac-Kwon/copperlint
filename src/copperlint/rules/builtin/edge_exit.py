@@ -37,6 +37,7 @@ from copperlint.rules.base import (
     Tier,
     Violation,
 )
+from copperlint.rules.builtin._intent import approved, resolve_token
 from copperlint.rules.builtin._outline import OutlineIndex
 from copperlint.rules.builtin._pad_copper import Pt, Rounded, rounded_pad
 from copperlint.rules.builtin._return_common import plane_nets
@@ -436,6 +437,11 @@ class EdgeExit:
     ) -> list[Violation]:
         st = self.prepare(static, placement, routing, intent, ctx)
         assert isinstance(st, _State)
+        on_edge: dict[int, str] = {}
+        for e in approved(intent, "anchors"):
+            r = resolve_token(static, intent, str(e.get("component", ""))) if e.get("edge") else None
+            if r is not None:
+                on_edge.setdefault(r, str(e.get("id", "")))
         out: list[Violation] = []
         for i, fp in enumerate(static.footprints):
             lim = st.lims[i]
@@ -457,7 +463,11 @@ class EdgeExit:
                         cost=(lim.room - room) / lim.room,
                         nets=(str(pad.net),),
                         pins=(name,),
-                        extra={"pin": name, "locked": bool(placement.locked[i])},
+                        extra={
+                            "pin": name,
+                            "locked": bool(placement.locked[i]),
+                            "anchor": on_edge.get(i),
+                        },
                         limit_ref=lim.ref,
                     )
                 )
@@ -506,6 +516,8 @@ class EdgeExit:
             f"{nm_to_mm(v.measured):g} mm of room for the track centre, {nm_to_mm(limit):g} mm wanted. "
             f"Move {v.refs[0]} at least {nm_to_mm(limit - v.measured):g} mm away from the edge."
         )
+        if v.extra.get("anchor"):
+            text += f" Its anchor {v.extra['anchor']} holds it there: give the anchor an `inset_mm`."
         return text + (" (locked)" if v.extra.get("locked") else "")
 
     def fix_actions(self, v: Violation) -> list[FixAction]:
