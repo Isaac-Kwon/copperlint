@@ -1,5 +1,5 @@
 ---
-translates: d6b2e4693614
+translates: 646981085087
 ---
 
 # Schrittweiser Zusammenbau großer Boards
@@ -218,10 +218,33 @@ die Standardstrategie aus und schreibt in den Ausgabeordner:
 | `--seed N` | Seed des Plans; derselbe Seed liefert dasselbe Ergebnis |
 | `--time-cap S` | nach S Sekunden keine neuen Schritte mehr beginnen (das Ergebnis ist dann nicht reproduzierbar) |
 | `--intent PATH`, `--fab NAME` | Design-Intent und Fertigerprofil, wie bei `copperlint place` |
+| `--candidates N` | das Board auf N Arten zusammenbauen (1 bis 8), jede routen und die am besten routbare behalten (siehe unten) |
+| `--candidates-lns` | die Kandidaten mit der Large-Neighbourhood-Suche routen, wie `copperlint route --lns` |
 | `--overwrite-copy` | eine vorhandene Ausgabekopie ersetzen |
 
 Der Exit-Code ist 0, wenn kein HARD-Befund ein bewegliches Bauteil betrifft, 1, wenn doch, und 2 bei einem Aufruf- oder
 Eingabefehler.
+
+### Mehrere Kandidaten
+
+```bash
+copperlint assemble BOARD.kicad_pcb --out build/assembled --candidates 4
+```
+
+Der erste Kandidat ist der Zusammenbau, wie er ohne die Option läuft. Für jeden weiteren nimmt copperlint die fertigen
+Blöcke des ersten, ordnet sie für kurze Verbindungen neu auf dem Board an (ein kleiner Floorplan, jedes Mal mit einem
+anderen Seed) und baut erneut zusammen; jeder Block wird zuerst nahe seinem Platz in diesem Floorplan gesucht. Ein Block
+mit einem gesperrten oder verankerten Bauteil oder mit einem Bereich bleibt, wo er ist, und ein Block, der nahe seinem
+Platz keine saubere Stelle findet, wird wie gewohnt platziert.
+
+Danach wird jeder Kandidat geroutet. Behalten wird der erste in dieser Reihenfolge: Lauf beendet, wenigste
+HARD-Befunde, wenigste offene Verbindungen, niedrigste SOFT-Kosten der gerouteten Kopie. Der gewöhnliche Zusammenbau ist
+einer der Kandidaten; das behaltene Board lässt daher bei gleichen Routing-Optionen nie mehr Verbindungen offen als er, es
+sei denn, es beseitigt dafür einen HARD-Befund. Der Bericht führt alle auf, und `candidates/0`, `candidates/1`, ... im
+Ausgabeordner enthalten die platzierte und die geroutete Kopie jedes Kandidaten.
+
+Das dauert mehrmals so lange wie ein Zusammenbau, weil jeder Kandidat zusammengebaut und geroutet wird; bis zu vier laufen
+gleichzeitig. Bewerten Sie mit `--candidates-lns`, wenn Sie mit `--lns` routen werden: Die Reihenfolge kann abweichen.
 
 ## Im Ablauf und im Fenster
 

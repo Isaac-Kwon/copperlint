@@ -5,20 +5,22 @@ annealer moves them over the board's box to shorten the wires between them and t
 a block with a pinned part (a lock, an anchor, an edge connector) or a region stays where it is. The result is
 only a place to search first (``BodyRequest.target``): the assembly runs again with it and the lint judges
 what comes out, so nothing here is a score of a board (I-9). All lengths are int nm and the cost is an exact
-integer; one seed gives one result.
+integer; the draws and the acceptance are the placer's own (``solver.rng``, ``place.accept``), so one seed
+gives one result on every platform.
 """
 
 from __future__ import annotations
 
 import math
-import random
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
 from copperlint.core.model import BoardStatic, Placement
 from copperlint.intent.assembly.model import Plan
+from copperlint.solver.place.accept import accept
 from copperlint.solver.place.geom import Box, Shapes, outline_box
+from copperlint.solver.rng import Rng
 
 GAP: Final = 1_000_000
 """Free space wanted between two blocks."""
@@ -34,10 +36,12 @@ FILL_NUM, FILL_DEN = 16, 10
 """Such a block is taken as a square of this many times its parts' area."""
 MOVES_PER_BLOCK: Final = 300
 MOVES_MIN, MOVES_MAX = 6_000, 60_000
-T_START: Final = 60_000_000
-T_END_RATIO: Final = 0.003
+LEVELS: Final = 100
+T_START: Final = 60_000_000.0
+ALPHA: Final = 0.9436
+"""Cooling per level: the last level is at about 0.3 % of the first."""
 STEP_START, STEP_END = 40_000_000, 700_000
-SWAP_SHARE: Final = 0.15
+SWAP_PERCENT: Final = 15
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,20 +111,23 @@ def arrange(blocks: Sequence[Block], wires: Sequence[Wire], board: Box, seed: in
                     out += OVERLAP_WEIGHT * _overlap(blocks[i], at[i], blocks[j], at[j])
         return out
 
-    rng = random.Random(seed)
+    rng = Rng(seed)
     for i in free:
         at[i] = held(i, *at[i])
     moves = min(MOVES_MAX, max(MOVES_MIN, MOVES_PER_BLOCK * len(free)))
     now = low = 0  # cost against the start
     best = list(at)
+    heat = T_START
+    level = 0
     for m in range(moves):
-        u = m / moves
-        heat = T_START * T_END_RATIO**u
-        step = max(float(STEP_END), STEP_START * (1 - u))
-        i = free[rng.randrange(len(free))]
+        if m * LEVELS // moves > level:
+            level += 1
+            heat *= ALPHA
+        step = max(STEP_END, STEP_START * (moves - m) // moves)
+        i = free[rng.below(len(free))]
         rows: tuple[int, ...] = (i,)
-        if len(free) > 1 and rng.random() < SWAP_SHARE:
-            j = free[rng.randrange(len(free))]
+        if len(free) > 1 and rng.below(100) < SWAP_PERCENT:
+            j = free[rng.below(len(free))]
             if j == i:
                 continue
             rows = (i, j)
@@ -129,10 +136,11 @@ def arrange(blocks: Sequence[Block], wires: Sequence[Wire], board: Box, seed: in
         if len(rows) == 2:
             at[rows[0]], at[rows[1]] = held(rows[0], *old[1]), held(rows[1], *old[0])
         else:
-            dx, dy = round(rng.gauss(0, step)), round(rng.gauss(0, step))
+            # the sum of two even draws: short moves are likelier than long ones
+            dx, dy = (rng.below(step + 1) - rng.below(step + 1) for _ in range(2))
             at[i] = held(i, old[0][0] + dx, old[0][1] + dy)
         d = cost(rows) - before
-        if d <= 0 or rng.random() < math.exp(-d / heat):
+        if accept(float(d), heat, rng.next() >> 48):
             now += d
             if now < low:
                 low, best = now, list(at)
