@@ -210,9 +210,31 @@ policy, and writes into the output folder:
 | `--seed N` | seed of the plan; the same seed gives the same result |
 | `--time-cap S` | stop starting new steps after S seconds (the result is then not reproducible) |
 | `--intent PATH`, `--fab NAME` | design intent and fab profile, as for `copperlint place` |
+| `--candidates N` | assemble the board N ways (1 to 8), route each and keep the one that routes best (see below) |
+| `--candidates-lns` | route the candidates with the large-neighbourhood search, as `copperlint route --lns` does |
 | `--overwrite-copy` | replace an existing output copy |
 
 The exit code is 0 when no HARD finding involves a movable part, 1 when one does, and 2 for a usage or input error.
+
+### Several candidates
+
+```bash
+copperlint assemble BOARD.kicad_pcb --out build/assembled --candidates 4
+```
+
+The first candidate is the assembly as it runs without the option. For each further one, copperlint takes the finished
+blocks of the first, arranges them on the board anew for short wires (a small floorplan, a different seed each time)
+and assembles again with each block searched first near its place in that floorplan. A block with a locked or anchored
+part, or with a region, stays where it is, and a block that finds no clean site near its place is placed as usual.
+
+Every candidate is then routed. The one kept is the first in this order: the run finished, fewest HARD findings, fewest
+open connections, lowest SOFT cost of the routed copy. The ordinary assembly is one of the candidates, so the kept
+board never leaves more connections open than it does with the same routing options, unless the other one removes a
+HARD finding. The report lists all of them, and `candidates/0`, `candidates/1`, ... in the output folder hold the
+placed and the routed copy of each.
+
+This takes several times as long as one assembly, because each candidate is assembled and routed; up to four run at
+the same time. Judge with `--candidates-lns` when you will route with `--lns`: the order can differ.
 
 ## In the flow and in the window
 

@@ -133,6 +133,10 @@ class BodyRequest:
     quarter_order: tuple[int, ...] = (0, 1, 2, 3)
     """The quarter turns from the lead's rotation the sites try, in this order (a strategy hook: it changes
     which sites come first, never what a site scores)."""
+    target: tuple[int, int, int] | None = None
+    """``(x, y, radius)``, board-local nm: only sites whose body box is centred within ``radius`` of the point
+    are candidates (a floorplan's place for the body). It never changes what a site scores, and when no site
+    there settles without a new HARD finding the search runs as without it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -390,9 +394,32 @@ def _sites(
             return ((mx - cx) ** 2 + (my - cy) ** 2, fy, fx)
 
         lattice.sort(key=away)
+    if req.target is not None:
+        tx, ty, radius = req.target
+        step = max(grid, radius // 4)
+        for dy in range(-radius, radius + 1, step):
+            for dx in range(-radius, radius + 1, step):
+                if dx * dx + dy * dy > radius * radius:
+                    continue
+                for rot_b in rots:
+                    b = rel_box[rot_b]
+                    fx, fy = tx + dx - (b[0] + b[2]) // 2, ty + dy - (b[1] + b[3]) // 2
+                    frame = (_snap(fx, gox, grid), _snap(fy, goy, grid), rot_b)
+                    if inside(frame):
+                        add(frame, None)
     for frame, near in lattice:
         add(frame, near)
+    if req.target is not None:
+        near_target = [s for s in out if _on_target(rel_box[s[0][2]], s[0], req.target)]
+        kept = set(near_target)
+        out = near_target + [s for s in out if s not in kept]
     return out[: req.sites_max]
+
+
+def _on_target(box: Box, frame: Frame, target: tuple[int, int, int]) -> bool:
+    """Whether a body box placed at ``frame`` is centred within the target's radius."""
+    mx, my = frame[0] + (box[0] + box[2]) // 2, frame[1] + (box[1] + box[3]) // 2
+    return (mx - target[0]) ** 2 + (my - target[1]) ** 2 <= target[2] ** 2
 
 
 def centroid(
@@ -433,7 +460,30 @@ def body_candidates(
     *,
     clock: Callable[[], float] | None = None,
 ) -> tuple[Candidate, ...]:
-    """Up to ``req.k`` distinct frames for the body, best first (see the module docstring)."""
+    """Up to ``req.k`` distinct frames for the body, best first (see the module docstring); those on
+    ``req.target`` when one of them brings no new HARD finding, else those of the whole search."""
+    args = (static, placement, routing, intent, fab, ruleset, facts)
+    if req.target is not None:
+        found = _body_candidates(*args, req, clock=clock)
+        if any(c.new_hard == 0 for c in found):
+            return found
+        req = replace(req, target=None)
+    return _body_candidates(*args, req, clock=clock)
+
+
+def _body_candidates(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    fab: Mapping[str, Any],
+    ruleset: RuleSet,
+    facts: Mapping[str, Any],
+    req: BodyRequest,
+    *,
+    clock: Callable[[], float] | None = None,
+) -> tuple[Candidate, ...]:
+    """``body_candidates`` for one request, as it is (none when no site is on its target)."""
     body = req.body
     rows = tuple(sorted(body.rows))
     keys = [static.footprints[r].key for r in rows]
@@ -467,6 +517,13 @@ def body_candidates(
         ev = obj.evaluate(mv, exact=False)
         scored.append(((ev.dc, ev.dm, ev.dsoft), order, frame, near))
     scored.sort(key=lambda s: (s[0], s[1]))
+    if req.target is not None and not pinned:
+        sides = {r: int(placement.side[r]) for r in rows}
+        rel_box = {
+            rot: body_box(shapes, sides, rigid_poses((0, 0, rot), body.rel))
+            for rot in {s[2][2] for s in scored}
+        }
+        scored = [s for s in scored if _on_target(rel_box[s[2][2]], s[2], req.target)]
     short = min(
         min(b[2] - b[0], b[3] - b[1])
         for b in [body_box(shapes, {r: int(placement.side[r]) for r in rows}, rigid_poses(lead, body.rel))]

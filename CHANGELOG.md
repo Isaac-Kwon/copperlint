@@ -4,6 +4,10 @@ User-facing changes per release.
 
 ## Unreleased
 
+### Several assemblies, the best routed one kept
+
+- `copperlint assemble --candidates N` assembles the board N ways, routes each placement and keeps the one that routes best: fewest HARD findings, then fewest open connections, then the lowest SOFT cost of the routed copy. The first candidate is the ordinary assembly; the others aim each block at its place in a floorplan of the first one's blocks. `--candidates-lns` judges with the large-neighbourhood search. All placed and routed copies stay in the output folder. Without the option nothing changes.
+
 ### Anchors a little inside the board edge
 
 - Design intent: an anchor with `edge` can carry `inset_mm`, the distance inside the edge at which the part's courtyard stops. Lint, the placer, the assembly and the drawn anchor lines follow it. It is refused without `edge` and together with `overhang_mm`; existing files mean what they meant. EDGE-EXIT names it when an edge anchor holds the part it reports.

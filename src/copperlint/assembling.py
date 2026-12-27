@@ -734,6 +734,8 @@ class StrategyHooks:
     """Per fill / refine / compact mode: place on the sites nearest the parts' ties."""
     region: Callable[[Cluster], Region | None] | None = None
     """A region the floor search holds a cluster's body in, besides the plan's own regions."""
+    target: Callable[[Cluster], tuple[int, int, int] | None] | None = None
+    """``(x, y, radius)`` in board-local nm: where a floorplan wants a cluster (``BodyRequest.target``)."""
     floor_skip: Callable[[Cluster], int] | None = None
     """How many of the HARD-clean candidates of a cluster's floor search, best first, are left off its card
     (0: none). The rest keep their order; the gate and the rank still judge what is chosen."""
@@ -1879,6 +1881,7 @@ class Assembler:
             body=body,
             region=self.hooks.region(c) if self.hooks is not None and self.hooks.region is not None else None,
             quarter_order=self._quarters(c),
+            target=self.hooks.target(c) if self.hooks is not None and self.hooks.target is not None else None,
             regions=regions,
             edge_rows=tuple(sorted(self._edge_rows(snap) & set(body.rows))),
             fences=self._fences(ctx),
