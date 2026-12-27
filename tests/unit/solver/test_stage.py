@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 from dataclasses import replace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -13,6 +14,7 @@ from place_boards import synth
 
 from copperlint.pipeline import load_intent
 from copperlint.rules.engine import lint
+from copperlint.solver.assemble import stage
 from copperlint.solver.assemble.body import ChildBody, make_rel
 from copperlint.solver.assemble.stage import NoStagingSpace, StageRequest, stage_cluster
 from copperlint.solver.assemble.subboard import local_lint, strip_frozen_intent, sub_board
@@ -118,6 +120,33 @@ def test_a_part_whose_nets_all_leave_the_cluster_still_counts_its_overlaps() -> 
     assert all(any(p.net for p in fp.pads) for fp in sb.static.footprints)
     sub = lint(sb.static, sb.placement, sb.routing, strip_frozen_intent(intent), FAB, RULESET, facts=sb.facts)
     assert overlaps(sub["body"]) == full
+
+
+def test_a_cluster_packed_against_its_slot_is_improved_with_room_around_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (static, pl, rt, facts), rows, ic = ic_cluster(6, 7)
+    req = StageRequest(rows, ic, seed=1)
+    res = stage_cluster(static, pl, rt, {}, FAB, RULESET, facts, req)
+    assert "improved with room around it" in res.notes
+    assert res.local_key == (0, 0, 0.0)
+    assert res.slot_box is not None
+    assert not boxes_overlap(res.slot_box, outline_box(pl.outline))
+    b, s = res.body_box, res.slot_box
+    assert s[0] <= b[0] and s[1] <= b[1] and b[2] <= s[2] and b[3] <= s[3]
+    assert stage_cluster(static, pl, rt, {}, FAB, RULESET, facts, req) == res
+    # with no free area for the larger slot the first packing stands, a capacitor short of its pin
+    find, calls = stage._find_slot, []  # pyright: ignore[reportPrivateUsage]
+
+    def once(*args: Any) -> Any:
+        calls.append(1)
+        if len(calls) > 1:
+            raise NoStagingSpace("full")
+        return find(*args)
+
+    monkeypatch.setattr(stage, "_find_slot", once)
+    first = stage_cluster(static, pl, rt, {}, FAB, RULESET, facts, req)
+    assert set(first.local_by_rule) == {"PROX-DECAP"} and first.local_key > res.local_key
 
 
 def test_stage_ic_decaps_and_crystal_beside_a_50mm_board() -> None:
