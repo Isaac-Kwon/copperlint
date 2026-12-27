@@ -4,8 +4,8 @@ Candidate 0 is the assembly as it runs without this module. Every further one as
 with a floorplan's target per top cluster (``solver.assemble.floorplan``, one seed each, made from candidate
 0's result). Each placed copy is then routed into ``<out>/candidates/<n>/`` and the candidates are ordered by
 what the router and the lint report: runs that finished first, then the HARD count, the open connections and
-the SOFT cost of the routed copy, then the number. Candidate 0 is one of them, so the choice never routes worse than
-it under the same routing options.
+the SOFT cost of the routed copy, then the number. Candidate 0 is one of them, so the choice never
+routes worse than it under the same routing options.
 
 The candidates run in worker processes; which one is chosen does not depend on how many. Each folder holds the
 placed board, its plan, the project files the router reads, and the routed copy with its route result.
