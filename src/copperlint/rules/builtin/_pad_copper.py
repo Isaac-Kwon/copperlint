@@ -140,3 +140,8 @@ def depth2(a: Rounded, b: Rounded, dx2: int, dy2: int) -> int:
         return a.r2 + b.r2 - _round_sqrt(n, d)
     assert best is not None
     return a.r2 + b.r2 + _round_sqrt(*best)
+
+
+def segment_shape(a: Pt, b: Pt) -> Rounded:
+    """The segment ``ab`` (doubled nm) as a shape without width, to measure a pad's gap to a line."""
+    return Rounded((a, b), 0, _axes((a, b)))

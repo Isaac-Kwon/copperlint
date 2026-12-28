@@ -60,6 +60,7 @@ def _ids(entry: Any) -> list[str]:
 
 def _restrict_facts(facts: Mapping[str, Any], keys: set[str], strict: bool) -> dict[str, Any]:
     out: dict[str, Any] = dict(facts)
+    out["slot_outline"] = True  # the outline is a building slot, not a board edge (EDGE-COPPER)
     out["components"] = [c for c in facts.get("components", ()) if str(c["id"]) in keys]
     decaps: list[dict[str, Any]] = []
     for d in facts.get("decap_candidates", ()):
