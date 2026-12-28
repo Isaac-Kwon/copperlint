@@ -4,6 +4,10 @@ User-facing changes per release.
 
 ## Unreleased
 
+### Plane vias under many-pin parts
+
+- Routing on boards with inner planes: on a part with 16 pads or more, the via that takes a power or ground pin down to its plane goes on the inner side of the pin row, under the body, when it fits there. Outside the row it stood in the way of the neighbouring signals. On eight placements of a 100-part four-layer test board the open connections fell from 135 to 112 in total; on eight of a 43-part board they stayed level (40 and 39). Boards without inner planes are unchanged.
+
 ### Pads too close to the board edge
 
 - New lint rule EDGE-COPPER (SOFT, placement stage): a part whose nearest pad is closer to the board edge or a cut-out than `clearance_mm` (0.5 mm, KiCad's default; set it to your project's value, also per part) is reported before the design-rule check refuses it. The placer and the assembly read it and keep free parts out of that strip. Connectors and mechanical parts (`skip_roles`), anchored parts and card-edge parts are left out. HARD-OUTLINE and its optional `edge_inset_mm` are unchanged.

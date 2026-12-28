@@ -288,3 +288,36 @@ def test_items_are_added_to_the_obstacles() -> None:
     before = len(obs.items)
     res = fanout(static, pl, obs, (GND,), origin=(0, 0))
     assert len(obs.items) == before + len(res.tracks) + 2 * len(res.vias)
+
+
+def two_rows(ref: str, at: tuple[float, float], per_row: int) -> PartSpec:
+    """Two rows of pins 6 mm apart, every pad of the first column on GND."""
+    pads = [
+        PadSpec(
+            f"{r * per_row + k + 1}", (-3.0 + 6.0 * r, k * 1.27), "GND" if k == 1 else f"S{r}{k}", (1.5, 0.6)
+        )
+        for r in range(2)
+        for k in range(per_row)
+    ]
+    return PartSpec(ref, pads, at=at)
+
+
+@pytest.mark.parametrize(("per_row", "inside"), [(8, True), (7, False)])
+def test_vias_of_a_many_pin_part_go_under_its_body(per_row: int, inside: bool) -> None:
+    static, pl, rt = board([two_rows("U1", (20, 10), per_row)])
+    res, model, _ = run(static, pl, rt)
+    assert len(res.vias) == 2 and not res.misses
+    assert_exact(static, pl, rt, res, frozenset())
+    by_id = {v.uuid: v for v in res.vias}
+    for ref in res.pads:
+        pad, via = model.pad(ref).center, by_id[res.via_of[ref]].at
+        middle = int(pl.x[0])
+        assert (abs(via[0] - middle) < abs(pad[0] - middle)) is inside
+
+
+def test_a_blocked_inner_side_falls_back_to_the_outside() -> None:
+    wall = PartSpec("X1", [PadSpec("1", (0, 0), "S9", (4.0, 12.0))], at=(20, 14))
+    static, pl, rt = board([two_rows("U1", (20, 10), 8), wall])
+    res, _, _ = run(static, pl, rt)
+    assert len(res.vias) == 2 and not res.misses
+    assert_exact(static, pl, rt, res, frozenset())

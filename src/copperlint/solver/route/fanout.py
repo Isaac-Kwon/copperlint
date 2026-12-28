@@ -13,7 +13,10 @@ Order and candidates (all integer arithmetic, so the result does not depend on f
 * pads in pin-key order (footprint key, pad number);
 * directions: the pad axis pointing most outward from the part centroid (ties: the long axis), then
   the other axis pointing away, then
-  the two remaining directions (the other axis toward the centroid, the long axis toward it);
+  the two remaining directions (the other axis toward the centroid, the long axis toward it). On a part
+  with ``INWARD_PADS`` pads or more (there the long axis of an oblong pad counts as the outward one) the
+  axis toward the centroid goes first and the outward one last: a via
+  outside a pin row stands where the signals of its neighbours leave, one under the body does not;
 * each direction at ``d = half extent of the pad + via radius + clearance + margin + k * pitch``,
   ``k = 0 .. K`` (heuristic ``K = 4``), while ``d <= max_nm``;
 * a pad that may take a via in the pad (``via_in_pad``) tries its centre first and then the same list.
@@ -41,6 +44,8 @@ Pt = tuple[int, int]
 
 MAX_NM: Final = 2_000_000
 """Default ``fanout_max_mm``: furthest a via may sit from its pad centre."""
+INWARD_PADS: Final = 16
+"""Heuristic: a part with this many pads gets its vias on the inner side of its pin rows where they fit."""
 STEPS: Final = 5
 """Heuristic: distances ``k = 0 .. STEPS - 1`` per direction."""
 DEFAULT_PITCH_NM: Final = 100_000
@@ -189,8 +194,15 @@ def fanout(
         ang = pad_abs_angle(pad.angle, int(placement.rot[row]), int(placement.side[row]))
         ax, ay = rotate((_UNIT, 0), ang), rotate((0, _UNIT), ang)
         long_axis, short_axis = (ax, ay) if pad.size[0] >= pad.size[1] else (ay, ax)
-        if abs(_dot(short_axis, away)) > abs(_dot(long_axis, away)):
+        inward = len(fp.pads) >= INWARD_PADS
+        pin = (
+            inward and pad.size[0] != pad.size[1]
+        )  # an oblong pin points out of its row, also at the row's end
+        if not pin and abs(_dot(short_axis, away)) > abs(_dot(long_axis, away)):
             long_axis, short_axis = short_axis, long_axis  # the axis that points outward goes first
+        dirs = _directions(long_axis, short_axis, away)
+        if inward:
+            dirs = [dirs[3], dirs[1], dirs[2], dirs[0]]  # leave the space outside the row to signals
         layer = pc.layers[0]
         clearance = obs.rules.for_net(net.name).clearance + obs.rules.margin
         stub_w = min(net.width, min(pad.size))
@@ -201,7 +213,7 @@ def fanout(
 
         if ref in via_in_pad and _legal(obs, net, ref, layer, c, c, stub_w, span, allow):
             found = c
-        for u in () if found else _directions(long_axis, short_axis, away):
+        for u in () if found else dirs:
             reach = max(_dot(p, u) for p in pc.ring.pts) - _dot(c, u)
             half = -(-reach // _UNIT)
             base = half + net.via // 2 + clearance
