@@ -255,8 +255,8 @@ def test_the_walk_waits_for_the_source_and_the_copy_keeps_the_source_shape(tmp_p
     _answer(asm)
     want, extra = _expect(be, key, {}, _src(be, key))
     # rot_deg is the copy's start orientation (an open owner decision): on this board, with this seed, the
-    # stage turns the whole copy half a turn further. If rot_deg becomes the final orientation, this is 0.
-    assert extra == 180_000
+    # stage does not turn the copy further. If rot_deg becomes the final orientation, this is always 0.
+    assert extra == 0
     for ref, pose in want.items():
         assert _pose(be, key[ref]) == pose  # to the nm
     assert asm.card()["phase"] == "floor" or asm.card()["step_id"].startswith("st:")

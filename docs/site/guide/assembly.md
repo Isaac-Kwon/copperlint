@@ -132,6 +132,14 @@ part of it inside the board's bounding box is checked. When a region is too smal
 and the fill waits for you rather than place a part outside. The summary lists the parts that lie outside their
 regions.
 
+## Room for tracks between parts
+
+The steps do not pack parts courtyard to courtyard: they ask for 0.4 mm between neighbouring courtyards, so that a
+track fits between the pads of two parts instead of changing layers. It is a preference, not a limit: where a
+decoupling capacitor has to sit close to its pin, or the board is full, parts end closer. The value is the plan
+parameter `place.part_gap_mm` (0 packs as tightly as the HARD rules allow). A `gap_mm` your intent sets for the rule
+DFA-SPACE is used instead. Lint reports do not change: DFA-SPACE itself still asks for no extra gap by default.
+
 ## Same input, same board
 
 Every step has a *work budget*: the most candidate placements its search may try (scaled by the number of parts for

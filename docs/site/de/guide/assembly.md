@@ -1,5 +1,5 @@
 ---
-translates: 646981085087
+translates: 58e4bd213fd9
 ---
 
 # Schrittweiser Zusammenbau großer Boards
@@ -135,6 +135,15 @@ schreibt). Der Lauf hält in jedem Schritt das Courtyard jedes Bauteils innerhal
 absichtlich über den Board-Rand ragt, wird nur der Teil innerhalb der Bounding-Box des Boards geprüft. Ist ein Bereich zu
 klein für das, was er enthält, meldet der Schritt dies, und der Füllschritt wartet auf Sie, statt ein Bauteil außerhalb zu
 platzieren. Die Zusammenfassung listet die Bauteile, die außerhalb ihrer Bereiche liegen.
+
+## Platz für Leiterbahnen zwischen Bauteilen
+
+Die Schritte packen Bauteile nicht Courtyard an Courtyard: Sie streben 0,4 mm zwischen benachbarten Courtyards an, damit
+eine Leiterbahn zwischen den Pads zweier Bauteile hindurchpasst, statt die Lage zu wechseln. Das ist eine Vorliebe, kein
+Grenzwert: Wo ein Entkopplungskondensator nah an seinem Pin sitzen muss oder das Board voll ist, liegen Bauteile enger.
+Der Wert ist der Planparameter `place.part_gap_mm` (0 packt so eng, wie es die HARD-Regeln erlauben). Legt Ihr Intent für
+die Regel DFA-SPACE ein `gap_mm` fest, gilt stattdessen dieses. Die Lint-Berichte ändern sich nicht: DFA-SPACE selbst
+verlangt standardmäßig weiterhin keinen zusätzlichen Abstand.
 
 ## Gleiche Eingabe, gleiches Board
 

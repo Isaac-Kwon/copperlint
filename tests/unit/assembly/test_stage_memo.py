@@ -221,6 +221,8 @@ def test_a_pick_inside_a_root_keeps_the_roots_body_so_no_part_is_held(tmp_path: 
         {**one, "parent": "blk"},
         {**two, "parent": "blk"},
     ]
+    # packed tight, C2 has free room for the 1 mm move below
+    doc["params"]["place"]["part_gap_mm"] = 0
     be.write_plan(model.normalize(doc, be.static))
     assert asm.auto(200)["stopped"] == "done"
     doc = be.read_plan()
