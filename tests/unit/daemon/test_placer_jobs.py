@@ -313,6 +313,7 @@ def test_the_placer_keeps_the_track_gap_on_an_assembled_board(
     monkeypatch.setattr(place_mod, "place", record)
     try:
         store = s._assembly()._store_for()
+        assert s._read is not None and s._ruleset is not None
         fp = s._read.static.footprints[0]
         leaf = {"id": "cl-a", "members": [{"id": fp.key, "ref": fp.ref}], "status": status}
         store.write({"board": {"file": board.name}, "clusters": [leaf]})
