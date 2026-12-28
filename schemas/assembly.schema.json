@@ -107,7 +107,7 @@
             "sites_max": {"type": "integer", "minimum": 1},
             "settle_budget": {"type": "integer", "minimum": 1},
             "floor_order": {"enum": ["connected", "plan"], "description": "Which root goes next (default plan; written only when connected)."},
-            "part_gap_mm": {"description": "Courtyard gap the steps ask for between neighbouring parts, room for a track (default 0.4, written only when not it): the base gap of DFA-SPACE while the assembly runs, unless the intent or the rule set gives that rule one.", "type": "number", "minimum": 0, "maximum": 5}
+            "part_gap_mm": {"description": "Courtyard gap the steps ask for between neighbouring parts, room for a track: the base gap of DFA-SPACE while the assembly runs and for the placer on the assembled board. Default: track width plus clearance of the project's Default net class, 0.4 without a project; written only when given. Not used when the intent or the rule set gives that rule one.", "type": "number", "minimum": 0, "maximum": 5}
           }
         },
         "fill_with_slack": {"type": "boolean"},

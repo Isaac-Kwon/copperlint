@@ -1012,6 +1012,7 @@ TOOLS: tuple[ToolDef, ...] = (
                     "warning": _S,
                     "patterns_held": _STRS,
                     "pattern_notes": _STRS,
+                    "part_gap_mm": _N,
                 },
                 ["job", "movable", "held"],
             ),

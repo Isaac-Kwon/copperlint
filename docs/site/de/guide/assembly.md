@@ -1,5 +1,5 @@
 ---
-translates: 58e4bd213fd9
+translates: f7e26d989bbe
 ---
 
 # Schrittweiser Zusammenbau großer Boards
@@ -138,11 +138,13 @@ platzieren. Die Zusammenfassung listet die Bauteile, die außerhalb ihrer Bereic
 
 ## Platz für Leiterbahnen zwischen Bauteilen
 
-Die Schritte packen Bauteile nicht Courtyard an Courtyard: Sie streben 0,4 mm zwischen benachbarten Courtyards an, damit
-eine Leiterbahn zwischen den Pads zweier Bauteile hindurchpasst, statt die Lage zu wechseln. Das ist eine Vorliebe, kein
+Die Schritte packen Bauteile nicht Courtyard an Courtyard: Sie streben zwischen benachbarten Courtyards die Breite einer
+Leiterbahn plus deren Abstand an, damit eine Leiterbahn zwischen den Pads zweier Bauteile hindurchpasst, statt die Lage zu
+wechseln. Beide Werte stammen aus der Netzklasse Default des KiCad-Projekts neben dem Board; ohne Projekt sind es 0,4 mm. Das ist eine Vorliebe, kein
 Grenzwert: Wo ein Entkopplungskondensator nah an seinem Pin sitzen muss oder das Board voll ist, liegen Bauteile enger.
 Der Wert ist der Planparameter `place.part_gap_mm` (0 packt so eng, wie es die HARD-Regeln erlauben). Legt Ihr Intent für
-die Regel DFA-SPACE ein `gap_mm` fest, gilt stattdessen dieses. Die Lint-Berichte ändern sich nicht: DFA-SPACE selbst
+die Regel DFA-SPACE ein `gap_mm` fest, gilt stattdessen dieses. Der [Placer](placer.md) hält
+auf dem zusammengebauten Board denselben Abstand ein und schließt den Platz also nicht wieder. Die Lint-Berichte ändern sich nicht: DFA-SPACE selbst
 verlangt standardmäßig weiterhin keinen zusätzlichen Abstand.
 
 ## Gleiche Eingabe, gleiches Board

@@ -31,6 +31,7 @@ from copperlint.assembling import Assembler, AssemblyError, Commit, Pose, Snapsh
 from copperlint.core.model import Placement
 from copperlint.intent.assembly import model
 from copperlint.io.kicad_file.writer import patch_board
+from copperlint.part_gap import board_gap
 from copperlint.pipeline import (
     PipelineError,
     _board_provider,  # pyright: ignore[reportPrivateUsage]
@@ -150,6 +151,7 @@ class OfflineBackend:
         return Snapshot(
             self.static, self.placement, self.routing, self.intent, self.fab, self.ruleset, self.facts,
             frozenset(), frozenset(), str(body["state_hash"]), int(body["summary"]["hard"]), self.board.name,
+            track_gap_nm=board_gap(self.board),
         )  # fmt: skip
 
     def read_plan(self) -> dict[str, Any] | None:
@@ -283,6 +285,10 @@ def assemble_board(ns: argparse.Namespace) -> dict[str, Any]:
     movable1 = be.movable_hard()
     patched = patch_board(be.raw, be.static, be.start, be.placement)
     copy_path.write_bytes(patched.encode("utf-8"))
+    for suffix in assemble_candidates.PROJECT_SUFFIXES:  # the placer and the router read them beside the copy
+        src, dst = board.with_suffix(suffix), copy_path.with_suffix(suffix)
+        if src.is_file() and (ns.overwrite_copy or not dst.exists()):
+            dst.write_bytes(src.read_bytes())
     final = be.plan or {}
     clusters = final.get("clusters", [])
     skipped = [c["id"] for c in clusters if c.get("status") == "skipped"]

@@ -6,7 +6,9 @@ User-facing changes per release.
 
 ### Assembly leaves room for tracks
 
-- The assembly steps ask for 0.4 mm between neighbouring courtyards instead of packing them edge to edge, so that a track fits between two parts without changing layers. The value is the plan parameter `place.part_gap_mm`; 0 gives the old packing. A `gap_mm` the design intent sets for DFA-SPACE wins, and lint reports are unchanged. On four placements each, the open connections after routing fell from 18 to 6 in total on a 43-part test board and from 75 to 23 on a 100-part one, both on two layers. Existing plans get the new gap on their next run.
+- The assembly steps ask for room for one track between neighbouring courtyards instead of packing them edge to edge, so that a track fits between two parts without changing layers. The gap is the track width plus the clearance of the project's Default net class, or 0.4 mm without a project. The plan parameter `place.part_gap_mm` sets another value; 0 gives the old packing. A `gap_mm` the design intent sets for DFA-SPACE wins, and lint reports are unchanged. On four placements each, the open connections after routing fell from 18 to 6 in total on a 43-part test board and from 75 to 23 on a 100-part one, both on two layers. Existing plans get the new gap on their next run.
+- `copperlint place` and the placer in the window keep the same gap on a board that was assembled in steps, so they do not push the parts together again. The result names it (`part_gap_mm`). Boards without an assembly plan are placed as before.
+- `copperlint assemble` puts a copy of the project files (`.kicad_pro`, `.kicad_dru`) beside the placed copy, so the placer and the router read the same track rules there. Files already in the output folder are replaced only with `--overwrite-copy`.
 
 ### Plane vias under many-pin parts
 

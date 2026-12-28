@@ -297,3 +297,29 @@ def test_no_mode_picks_scratch_while_the_switch_is_on(tmp_path: Path) -> None:
         )  # a given mode wins
     finally:
         s.close()
+
+
+@pytest.mark.parametrize(("status", "gap"), [("placed", 0.4), ("todo", None)])
+def test_the_placer_keeps_the_track_gap_on_an_assembled_board(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str, gap: float | None
+) -> None:
+    s, _ev, board = _unrouted_session(tmp_path)
+    seen: dict[str, Any] = {}
+
+    def record(static: Any, placement: Any, routing: Any, intent: Any, fab: Any, rs: Any, *a: Any, **k: Any):
+        seen["gap"] = rs.param_overrides.get("DFA-SPACE", {}).get("gap_mm")
+        raise ValueError("seen enough")
+
+    monkeypatch.setattr(place_mod, "place", record)
+    try:
+        store = s._assembly()._store_for()
+        fp = s._read.static.footprints[0]
+        leaf = {"id": "cl-a", "members": [{"id": fp.key, "ref": fp.ref}], "status": status}
+        store.write({"board": {"file": board.name}, "clusters": [leaf]})
+        monkeypatch.setattr(s, "_hand_fixed_for", lambda actor: frozenset())
+        j = _job_done(s, s.run_placer("improve", 1, "human:ui"))
+        assert j["status"] == "failed" and "seen enough" in j["error"]["message"]
+        assert seen["gap"] == gap and j["launch"].get("part_gap_mm") == gap
+        assert s._ruleset.param_overrides.get("DFA-SPACE", {}).get("gap_mm") is None
+    finally:
+        s.close()
