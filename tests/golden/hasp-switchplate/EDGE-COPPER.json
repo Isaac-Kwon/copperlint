@@ -1,0 +1,109 @@
+{
+  "by_rule": {
+    "cost": 1.26,
+    "count": 2,
+    "instances_checked": 5,
+    "instances_fired": 2
+  },
+  "rule": "EDGE-COPPER",
+  "ruleset_entry": {
+    "params": {
+      "clearance_mm": {
+        "source": "KiCad's default copper to board edge clearance; set it to the project's value",
+        "value": 0.5
+      },
+      "skip_roles": {
+        "source": "part roles the rule leaves out: most pads within 0.5 mm of the edge on 31 public boards belong to connectors and mounting holes, which are put there on purpose",
+        "value": "connector,mechanical"
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": [
+    {
+      "at_mm": [
+        147.0,
+        130.57
+      ],
+      "cost": 0.69,
+      "fix": [],
+      "hint": "U1.2 copper is 0.385 mm from the board edge; 0.5 mm wanted.",
+      "id": "EDGE-COPPER:fe9184b4aa69",
+      "ids": [
+        "/00000000-0000-0000-0000-000059e37a8b"
+      ],
+      "limit": 0.5,
+      "limit_source": {
+        "keys": [
+          "part:/00000000-0000-0000-0000-000059e37a8b"
+        ],
+        "layer": "default",
+        "param": "clearance_mm"
+      },
+      "measured": 0.385,
+      "nets": [
+        "/AC_N"
+      ],
+      "pins": [
+        "U1.2"
+      ],
+      "priority": "P2",
+      "refs": [
+        "U1"
+      ],
+      "rule": "EDGE-COPPER",
+      "side": "both",
+      "tier": "SOFT",
+      "unit": "mm"
+    },
+    {
+      "at_mm": [
+        147.0,
+        135.65
+      ],
+      "cost": 0.57,
+      "fix": [
+        {
+          "args": {
+            "dx_mm": 0.0,
+            "dy_mm": 0.096,
+            "ref": "U3"
+          },
+          "tool": "move_inward"
+        }
+      ],
+      "hint": "U3.16 copper is 0.405 mm from the board edge; 0.5 mm wanted.",
+      "id": "EDGE-COPPER:b13098f2b3e4",
+      "ids": [
+        "/00000000-0000-0000-0000-00005c2ff5d5"
+      ],
+      "limit": 0.5,
+      "limit_source": {
+        "keys": [
+          "part:/00000000-0000-0000-0000-00005c2ff5d5"
+        ],
+        "layer": "default",
+        "param": "clearance_mm"
+      },
+      "measured": 0.405,
+      "nets": [
+        "/AC_L"
+      ],
+      "pins": [
+        "U3.16"
+      ],
+      "priority": "P2",
+      "refs": [
+        "U3"
+      ],
+      "rule": "EDGE-COPPER",
+      "side": "both",
+      "tier": "SOFT",
+      "unit": "mm"
+    }
+  ]
+}

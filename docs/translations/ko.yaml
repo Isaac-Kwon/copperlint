@@ -111,6 +111,9 @@ rules:
   DIFF-POLARITY:
     src: a3bdffe2f52b
     text: 차동 쌍이 처음부터 끝까지 극성을 유지한다.
+  EDGE-COPPER:
+    src: e63f5d837361
+    text: 일반 부품의 패드 동박이 보드 가장자리에 동박-가장자리 간격보다 가깝다.
   EDGE-COURTYARD:
     src: 43ddc409610d
     text: 모든 패드 동박은 보드 안에 있지만 코트야드가 보드 가장자리 밖으로 돌출되어 있다.

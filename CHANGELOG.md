@@ -4,6 +4,10 @@ User-facing changes per release.
 
 ## Unreleased
 
+### Pads too close to the board edge
+
+- New lint rule EDGE-COPPER (SOFT, placement stage): a part whose nearest pad is closer to the board edge or a cut-out than `clearance_mm` (0.5 mm, KiCad's default; set it to your project's value, also per part) is reported before the design-rule check refuses it. The placer and the assembly read it and keep free parts out of that strip. Connectors and mechanical parts (`skip_roles`), anchored parts and card-edge parts are left out. HARD-OUTLINE and its optional `edge_inset_mm` are unchanged.
+
 ### Several assemblies, the best routed one kept
 
 - `copperlint assemble --candidates N` assembles the board N ways, routes each placement and keeps the one that routes best: fewest HARD findings, then fewest open connections, then the lowest SOFT cost of the routed copy. The first candidate is the ordinary assembly; the others aim each block at its place in a floorplan of the first one's blocks. `--candidates-lns` judges with the large-neighbourhood search. All placed and routed copies stay in the output folder. Without the option nothing changes.

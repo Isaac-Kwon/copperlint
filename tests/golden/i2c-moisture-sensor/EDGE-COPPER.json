@@ -1,0 +1,27 @@
+{
+  "by_rule": {
+    "cost": 0.0,
+    "count": 0,
+    "instances_checked": 20,
+    "instances_fired": 0
+  },
+  "rule": "EDGE-COPPER",
+  "ruleset_entry": {
+    "params": {
+      "clearance_mm": {
+        "source": "KiCad's default copper to board edge clearance; set it to the project's value",
+        "value": 0.5
+      },
+      "skip_roles": {
+        "source": "part roles the rule leaves out: most pads within 0.5 mm of the edge on 31 public boards belong to connectors and mounting holes, which are put there on purpose",
+        "value": "connector,mechanical"
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}
