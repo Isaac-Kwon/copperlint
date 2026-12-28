@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from copperlint.core.geometry import pad_copper_on_board
@@ -143,6 +143,23 @@ class _Part:
     """``(room, pad, pad)`` of the pairs with less room than the limit, by room (nm)."""
     reach: int
     """No pad copper lies farther than this from the origin, at any rotation (nm)."""
+    turns: dict[tuple[int, int], _Turn] = field(default_factory=lambda: {}, compare=False, repr=False)
+    """What depends on rotation and side only, kept between poses."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Turn:
+    """The pads around the footprint origin at one rotation and side (doubled nm)."""
+
+    cores: Mapping[int, Rounded]
+    boxes: Mapping[int, tuple[int, int, int, int]]
+    gaps: tuple[tuple[Pt, Pt], ...]
+    """Where each tight pair is closest. ``_nearest`` works on differences: the points move with the part."""
+    clear: dict[tuple[int, str], tuple[int, ...]]
+    """``(pin, layer)`` -> the tight pairs that count as a wall for that pin, filled when asked for."""
+
+
+TURNS_KEPT = 64
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,6 +284,24 @@ def _shuts(links: Sequence[_Link], pin: Pt, far: Pt) -> int | None:
     return None
 
 
+def _turn(fp: Footprint, part: _Part, rot: int, side: int) -> _Turn:
+    found = part.turns.get((rot, side))
+    if found is None:
+        cores = {k: _core(fp, k, rot, side) for k in part.pads}
+        gaps = tuple(_nearest(cores[i].core, cores[j].core)[1:] for _, i, j in part.tight)
+        found = _Turn(cores, {k: _box(c, 0) for k, c in cores.items()}, gaps, {})
+        if len(part.turns) >= TURNS_KEPT:
+            part.turns.clear()
+        part.turns[(rot, side)] = found
+    return found
+
+
+def _wall_for(fp: Footprint, part: _Part, pin: int, layer: str, pads: tuple[int, ...]) -> bool:
+    """Do ``pads`` block a track of ``pin``'s net on ``layer``?"""
+    net = fp.pads[pin].net
+    return all(fp.pads[n].net != net and layer in part.layers[n] for n in pads)
+
+
 def _rooms(
     fp: Footprint, part: _Part, lim: _Limits, idx: OutlineIndex, x: int, y: int, rot: int, side: int
 ) -> dict[int, int]:
@@ -274,8 +309,8 @@ def _rooms(
     need = lim.wall + lim.room
     if not part.pins or not idx.near_edges((x, y, x, y), part.reach + need):
         return {}
-    cores = {k: _core(fp, k, rot, side) for k in part.pads}
-    local = [_box(c, 0) for c in cores.values()]
+    turn = _turn(fp, part, rot, side)
+    cores, local = turn.cores, turn.boxes.values()
     x0, y0 = min(b[0] for b in local) // 2 + x, min(b[1] for b in local) // 2 + y
     x1, y1 = -(-max(b[2] for b in local) // 2) + x, -(-max(b[3] for b in local) // 2) + y
     if not idx.near_edges((x0, y0, x1, y1), need):
@@ -298,48 +333,78 @@ def _rooms(
             prev = v
     edge_links: list[_Link] = []
     for k, c in at.items():
+        b, g = turn.boxes[k], 2 * need
+        bx0, by0, bx1, by1 = b[0] + 2 * x - g, b[1] + 2 * y - g, b[2] + 2 * x + g, b[3] + 2 * y + g
         for node, s, t in walls:
+            if (
+                (s[0] < bx0 and t[0] < bx0)
+                or (s[0] > bx1 and t[0] > bx1)
+                or (s[1] < by0 and t[1] < by0)
+                or (s[1] > by1 and t[1] > by1)
+            ):
+                continue  # farther than the limit
             d, p, q = _nearest(c.core, (s, t))
             room = (d - c.r2) // 2 - lim.wall
             if room < lim.room:
                 edge_links.append(_Link(room, k, node, (mid[k], p, q), (p, q)))
     if not edge_links:
         return {}
-    pad_links: list[_Link] = []
-    for room, i, j in part.tight:
-        _, p, q = _nearest(at[i].core, at[j].core)
-        pad_links.append(_Link(room, i, j, (mid[i], p, q, mid[j]), (p, q)))
     far = mm_to_nm(FAR_MM)
     outline = _all_edges(idx)
+    pad_links: list[_Link] | None = None
     out: dict[int, int] = {}
     for k in part.pins:
+        me = at[k]
+        by_edge: dict[str, list[_Link]] = {}
+        for layer in sorted(part.layers[k]):
+            by_edge[layer] = [
+                ln
+                for ln in edge_links
+                if _wall_for(fp, part, k, layer, (ln.a,)) and _nearest(ln.gap, me.core)[0] > me.r2
+            ]
+            if not by_edge[layer]:
+                break
+        if not all(by_edge.values()):
+            continue  # on that layer only the pads could shut the pin in, not the board edge
         px, py = mid[k]
         spots: list[Pt] = []
         for q in ((x0 - far, py // 2), (x1 + far, py // 2), (px // 2, y0 - far), (px // 2, y1 + far)):
             if idx.near_edges((*q, *q), far) or not idx.inside_region(q):
                 continue
             spot = (2 * q[0], 2 * q[1])
-            if not any(_cuts(mid[k], spot, s, t) for _, s, t in outline):
+            u0, u1 = min(mid[k][0], spot[0]), max(mid[k][0], spot[0])
+            v0, v1 = min(mid[k][1], spot[1]), max(mid[k][1], spot[1])
+            if not any(
+                _cuts(mid[k], spot, s, t)
+                for _, s, t in outline
+                if not (
+                    (s[0] < u0 and t[0] < u0)
+                    or (s[0] > u1 and t[0] > u1)
+                    or (s[1] < v0 and t[1] < v0)
+                    or (s[1] > v1 and t[1] > v1)
+                )
+            ):
                 spots.append(spot)
         if not spots:
             continue
-        net = fp.pads[k].net
-        me = at[k]
-
-        def usable(
-            links: Sequence[_Link], layer: str, net: str | None = net, me: Rounded = me
-        ) -> list[_Link]:
-            return [
-                ln
-                for ln in links
-                if all(n < 0 or (fp.pads[n].net != net and layer in part.layers[n]) for n in (ln.a, ln.b))
-                and _nearest(ln.gap, me.core)[0] > me.r2
+        if pad_links is None:
+            pad_links = [
+                _Link(room, i, j, (mid[i], p, q, mid[j]), (p, q))
+                for (room, i, j), gap in zip(part.tight, turn.gaps, strict=True)
+                for p, q in [[(v[0] + 2 * x, v[1] + 2 * y) for v in gap]]
             ]
-
         best: int | None = None
-        for layer in sorted(part.layers[k]):
-            pads = usable(pad_links, layer)
-            both = sorted([*pads, *usable(edge_links, layer)], key=lambda ln: (ln.room, ln.a, ln.b, ln.path))
+        for layer, by_wall in by_edge.items():
+            clear = turn.clear.get((k, layer))
+            if clear is None:
+                own = cores[k]
+                clear = turn.clear[(k, layer)] = tuple(
+                    n
+                    for n, (_, i, j) in enumerate(part.tight)
+                    if _wall_for(fp, part, k, layer, (i, j)) and _nearest(turn.gaps[n], own.core)[0] > own.r2
+                )
+            pads = [pad_links[n] for n in clear]
+            both = sorted([*pads, *by_wall], key=lambda ln: (ln.room, ln.a, ln.b, ln.path))
             shut = [_shuts(both, mid[k], s) for s in spots]
             closed = [r for r in shut if r is not None]
             if len(closed) < len(spots) or any(_shuts(pads, mid[k], s) is not None for s in spots):
