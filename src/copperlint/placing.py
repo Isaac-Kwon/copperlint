@@ -18,7 +18,10 @@ from typing import Any, Final
 from copperlint import __version__
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import nm_to_mm, round_cost
+from copperlint.intent.assembly.model import PlanError, validate
+from copperlint.intent.assembly.model import loads as load_plan_text
 from copperlint.io.kicad_file.writer import lock_footprints, patch_board, split_edge_tabs, strip_copper
+from copperlint.part_gap import assembled_gap, spaced
 from copperlint.pipeline import (
     ROOT,
     PipelineError,
@@ -220,6 +223,20 @@ def build_body(
     }
 
 
+def _assembled_gap(board: Path) -> tuple[int | None, tuple[str, ...]]:
+    """``(gap between parts, warnings)`` from ``copperlint/assembly.yaml`` beside ``board``, where
+    ``copperlint assemble`` leaves its plan; no gap without a plan of this board that has placed parts."""
+    path = board.parent / "copperlint" / "assembly.yaml"
+    if not path.is_file():
+        return None, ()
+    try:
+        doc = load_plan_text(path.read_text(encoding="utf-8"))
+        validate(doc)
+        return assembled_gap(doc, board), ()
+    except (OSError, UnicodeDecodeError, PlanError, ValueError) as exc:
+        return None, (f"cannot read {path}, so no gap for tracks is kept between parts: {exc}",)
+
+
 def place_board(
     board: Path,
     out: Path,
@@ -261,6 +278,7 @@ def place_board(
     rs = default_ruleset()
     facts = _board_provider(raw, read, None)(static, start, routing, intent_doc)
     cfg, pattern_notes = with_pattern_bodies(static, start, intent_doc, cfg, patterns)
+    gap, gap_warnings = _assembled_gap(board)
     t0 = time.monotonic()
     clock = time.monotonic if cfg.time_cap_s is not None else None
     res = place(
@@ -269,7 +287,7 @@ def place_board(
         routing,
         intent_doc,
         fab_doc,
-        rs,
+        rs if gap is None else spaced(rs, gap),  # the search only: both reports keep ``rs``
         facts,
         cfg,
         clock=clock,
@@ -286,6 +304,8 @@ def place_board(
         routing = _without_nets(routing, set(nets))
     after = lint(static, res.placement, routing, intent_doc, fab_doc, rs, facts=facts)
     body = build_body(static, res, cfg, before, after)
+    if gap is not None:
+        body["part_gap_mm"] = nm_to_mm(gap)
     body["routing"] = _routing_json(strip, removed)
     body["routing_rules_worsened"] = _routing_worsened(body)
     if split_edge_tabs_in_copy:
@@ -317,7 +337,7 @@ def place_board(
     log = res.recorder.move_log_bytes()
     if moves_path is not None:
         moves_path.write_bytes(log)
-    warnings = _decap_warnings(after["body"]) if cfg.mode == "scratch" else ()
+    warnings = (*gap_warnings, *(_decap_warnings(after["body"]) if cfg.mode == "scratch" else ()))
     return PlaceOutcome(doc, out, rp, log, patched, pattern_notes, warnings)
 
 
@@ -384,6 +404,8 @@ def summary_text(doc: Mapping[str, Any]) -> str:
         f"HARD {s0['hard']} -> {s1['hard']}   magnitude {s0['hard_magnitude']} -> {s1['hard_magnitude']} mm"
         f"   SOFT {s0['soft_cost']} -> {s1['soft_cost']}",
     ]
+    if "part_gap_mm" in b:
+        lines.append(f"assembled board: the search asked for {b['part_gap_mm']} mm between parts")
     sp = b["hard_split"]["after"]
     lines.append(
         f"HARD findings after: {len(sp['movable'])} involving a movable part, "

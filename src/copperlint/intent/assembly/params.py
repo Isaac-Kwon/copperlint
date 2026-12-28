@@ -40,8 +40,9 @@ PARAM_DOCS: Final[dict[str, str]] = {
     "place.floor_order": "which root goes next after those with a pinned seed or a large part: connected "
     "(the most signal and local-rail pins to what is on the board) or plan (the plan order, the default)",
     "place.part_gap_mm": "(heuristic) courtyard gap the steps ask for between neighbouring parts, mm, room "
-    "for a track between them: the base gap of DFA-SPACE while the assembly runs. A value the intent or the "
-    "rule set gives that rule wins; 0 packs parts courtyard to courtyard",
+    "for a track between them: the base gap of DFA-SPACE while the assembly runs, and for the placer on the "
+    "assembled board. Not given: track width plus clearance of the project's Default net class (0.4 without "
+    "a project). A value the intent or the rule set gives that rule wins; 0 packs parts edge to edge",
     "work.compact_budget": "(heuristic) candidates the compact step may try; 0 turns the step off",
     "work.fill_budget": "(heuristic) candidates the fill step may spend, at least (a work budget)",
     "work.refine_budget": "(heuristic) candidates each placer run of the refine step may spend, at least (a "
@@ -71,7 +72,6 @@ OLD_STAGE_CAP_MS: Final = 30_000
 """The stage cap's default before the work budgets: plan files written then carry it
 (``Params.old_stage_cap``)."""
 OLD_STAGE_CAP_NOTE: Final = "old 30 s stage limit read as the 3600 s safety stop"
-_PART_GAP_DEFAULT: Final = 400_000
 """(heuristic) with the usual 0.2 mm track and clearance a track between two parts needs 0.6 mm from pad to
 pad; parts packed courtyard to courtyard leave about 0.5 mm."""
 _WORK_DEFAULT: Final = {"fill_budget": 400_000, "refine_budget": 1_000_000, "part_budget": 4000}
@@ -102,8 +102,8 @@ class Params:
     place_settle_budget: int = 50_000
     place_floor_order: str = "plan"
     """Written and hashed only when not ``plan``."""
-    place_part_gap_nm: int = _PART_GAP_DEFAULT
-    """Written and hashed only when not the default."""
+    place_part_gap_nm: int | None = None
+    """None: the board's track width plus clearance. Written and hashed only when given."""
     work_compact_budget: int = _COMPACT_DEFAULT
     """In the ``work`` group of the file; written and hashed only when not the default, on its own."""
     fill_with_slack: bool = False
@@ -178,7 +178,7 @@ class Params:
                 **({"floor_order": self.place_floor_order} if self.place_floor_order != "plan" else {}),
                 **(
                     {"part_gap_mm": nm_to_mm(self.place_part_gap_nm)}
-                    if self.place_part_gap_nm != _PART_GAP_DEFAULT
+                    if self.place_part_gap_nm is not None
                     else {}
                 ),
             },
@@ -225,7 +225,7 @@ class Params:
             **({"placement": self.placement} if self.placement != "trusted" else {}),
             **({"work": list(w.values())} if (w := self._work()) else {}),
             **self._compact(),
-            **({"part_gap": self.place_part_gap_nm} if self.place_part_gap_nm != _PART_GAP_DEFAULT else {}),
+            **({"part_gap": self.place_part_gap_nm} if self.place_part_gap_nm is not None else {}),
         }
 
 

@@ -1,5 +1,5 @@
 ---
-translates: 58e4bd213fd9
+translates: f7e26d989bbe
 ---
 
 # Assemblage par étapes des grandes cartes
@@ -139,11 +139,14 @@ placer un composant à l'extérieur. Le résumé liste les composants qui se tro
 
 ## De la place pour les pistes entre les composants
 
-Les étapes ne serrent pas les composants courtyard contre courtyard : elles visent 0,4 mm entre courtyards voisins, pour
-qu'une piste passe entre les pastilles de deux composants au lieu de changer de couche. C'est une préférence, pas une
+Les étapes ne serrent pas les composants courtyard contre courtyard : elles visent, entre courtyards voisins, la
+largeur d'une piste plus son isolation, pour qu'une piste passe entre les pastilles de deux composants au lieu de changer
+de couche. Les deux valeurs viennent de la classe de nets Default du projet KiCad à côté de la carte ; sans projet,
+l'espace est de 0,4 mm. C'est une préférence, pas une
 limite : là où un condensateur de découplage doit rester près de sa broche, ou quand la carte est pleine, les composants
 sont plus proches. La valeur est le paramètre de plan `place.part_gap_mm` (0 serre autant que les règles HARD le
-permettent). Si votre intention fixe un `gap_mm` pour la règle DFA-SPACE, c'est lui qui est utilisé. Les rapports de lint
+permettent). Si votre intention fixe un `gap_mm` pour la règle DFA-SPACE, c'est lui qui est utilisé. Le
+[placeur](placer.md) garde le même espace sur la carte assemblée et ne referme donc pas la place. Les rapports de lint
 ne changent pas : DFA-SPACE elle-même ne demande toujours aucun espace supplémentaire par défaut.
 
 ## Mêmes entrées, même carte

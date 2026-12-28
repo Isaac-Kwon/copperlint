@@ -123,6 +123,7 @@ export function jobRows(result, launch = {}) {
     [t("why.job.frozen", "Parts kept in place, by reason"), Object.entries(r.frozen || {}).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, n]) => `${k} ${n}`).join(", ")],
     [t("why.job.patterns", "Patterns held rigid"), list(r.patterns_held)],
     [t("why.job.pattern-notes", "Pattern notes"), (r.pattern_notes || []).join("; ")],
+    [t("why.job.part-gap", "Gap kept between parts"), typeof r.part_gap_mm === "number" ? `${fmt(r.part_gap_mm)} mm` : null],
     [t("why.job.unplaceable", "Could not be placed"), list(r.unplaceable)],
   ];
   return rows.filter(([, v]) => v !== undefined && v !== null && v !== "");

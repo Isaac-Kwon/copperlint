@@ -1712,6 +1712,7 @@ export default {
   "why.job.head": "{job}: {status}",
   "why.job.mode": "모드",
   "why.job.moved": "옮긴 부품 수",
+  "why.job.part-gap": "부품 사이에 둔 간격",
   "why.job.pattern-notes": "패턴 메모",
   "why.job.patterns": "한 덩어리로 유지한 패턴",
   "why.job.seed": "시드",

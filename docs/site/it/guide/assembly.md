@@ -1,5 +1,5 @@
 ---
-translates: 58e4bd213fd9
+translates: f7e26d989bbe
 ---
 
 # Assemblaggio a stadi di schede grandi
@@ -134,11 +134,13 @@ componente fuori. Il riepilogo elenca i componenti che stanno fuori dalle loro r
 
 ## Spazio per le piste tra i componenti
 
-I passi non stipano i componenti courtyard contro courtyard: puntano a 0,4 mm tra courtyard vicini, così una pista passa
-tra le piazzole di due componenti invece di cambiare layer. È una preferenza, non un limite: dove un condensatore di
+I passi non stipano i componenti courtyard contro courtyard: tra courtyard vicini puntano alla larghezza di una
+pista più il suo isolamento, così una pista passa tra le piazzole di due componenti invece di cambiare layer. I due valori
+vengono dalla classe di net Default del progetto KiCad accanto alla scheda; senza progetto lo spazio è di 0,4 mm. È una preferenza, non un limite: dove un condensatore di
 disaccoppiamento deve stare vicino al suo pin, o la scheda è piena, i componenti finiscono più vicini. Il valore è il
 parametro di piano `place.part_gap_mm` (0 stipa quanto consentono le regole HARD). Se il tuo intento imposta un `gap_mm`
-per la regola DFA-SPACE, si usa quello. I report di lint non cambiano: DFA-SPACE di per sé continua a non chiedere
+per la regola DFA-SPACE, si usa quello. Il [placer](placer.md) mantiene lo stesso spazio
+sulla scheda assemblata e quindi non richiude il posto. I report di lint non cambiano: DFA-SPACE di per sé continua a non chiedere
 alcuno spazio aggiuntivo per impostazione predefinita.
 
 ## Stessi input, stessa scheda

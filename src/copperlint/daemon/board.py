@@ -3016,6 +3016,7 @@ class BoardSession:
                 self._ensure_fresh()
             assert self._read is not None and self._live is not None and self._session is not None
             from copperlint.flow.inputs import off_board_rows
+            from copperlint.part_gap import assembled_gap
             from copperlint.placing import DEFAULT_BUDGET, choose_mode, with_pattern_bodies
             from copperlint.solver.place import PlaceConfig
             from copperlint.solver.place.constraints import build_constraints
@@ -3060,6 +3061,11 @@ class BoardSession:
                 launch["patterns_held"] = [b.id for b in cfg.bodies]
             if notes:
                 launch["pattern_notes"] = list(notes)
+            has_plan = self.assembly_plan_path() is not None
+            plan_doc = self._assembly()._store_for().read() if has_plan else None
+            gap = assembled_gap(plan_doc, self._board_path)
+            if gap is not None:
+                launch["part_gap_mm"] = nm_to_mm(gap)
             start = str(self._report["body"]["state_hash"])
             job = self._jobs.new("place", self.sid, mode=cfg.mode, seed=seed, actor=actor, launch=launch)
             self._place_running = job.id
@@ -3067,7 +3073,19 @@ class BoardSession:
             self._emit("job", job=job.id, kind="place", status="running")
             threading.Thread(
                 target=self._place_job,
-                args=(job, cfg, static, placement, self._read.routing, start, actor, parked, note, preview),
+                args=(
+                    job,
+                    cfg,
+                    static,
+                    placement,
+                    self._read.routing,
+                    start,
+                    actor,
+                    parked,
+                    note,
+                    preview,
+                    gap,
+                ),
                 daemon=True,
                 name=f"copperlint-place-{job.id}",
             ).start()
@@ -3087,10 +3105,14 @@ class BoardSession:
         parked: frozenset[str] = frozenset(),
         note: str | None = None,
         preview: bool = False,
+        gap_nm: int | None = None,
     ) -> None:
+        """``gap_nm``: the gap between parts the search keeps on an assembled board; lint is not changed."""
+        from copperlint.part_gap import spaced
         from copperlint.solver.place import place
 
         assert self._ruleset is not None
+        rs = self._ruleset if gap_nm is None else spaced(self._ruleset, gap_nm)
         t0 = time.monotonic()
         recs: list[Any] = []
 
@@ -3111,7 +3133,7 @@ class BoardSession:
                 routing,
                 self._lint_intent,
                 self._fab_doc,
-                self._ruleset,
+                rs,
                 self._facts,
                 cfg,
                 clock=time.monotonic if cfg.time_cap_s is not None else None,
@@ -3622,6 +3644,7 @@ class BoardSession:
     def assembly_snapshot(self) -> Any:
         """The board as the assembly runner needs it (worker thread): static, poses, inputs, frozen rows."""
         from copperlint.assembling import Snapshot
+        from copperlint.part_gap import board_gap
 
         def run() -> Any:
             self._require_board()
@@ -3641,6 +3664,7 @@ class BoardSession:
                 str(self._report["body"]["state_hash"]),
                 int(self._report["body"]["summary"]["hard"]),
                 self._board_path.name if self._board_path is not None else "",
+                track_gap_nm=board_gap(self._board_path),
             )  # fmt: skip
 
         return self._call(run, AGENT_PRIORITY)

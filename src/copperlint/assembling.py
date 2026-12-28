@@ -87,6 +87,7 @@ from copperlint.intent.assembly.params import OLD_STAGE_CAP_NOTE, Params
 from copperlint.intent.assembly.params import from_doc as params_from_doc
 from copperlint.intent.assembly.propose import part_area, propose_plan
 from copperlint.intent.found import found_placement
+from copperlint.part_gap import FALLBACK_NM, plan_gap, spaced
 from copperlint.rules.builtin import _pattern as pat
 from copperlint.rules.registry import RuleSet
 from copperlint.solver.actions import frozen_rows
@@ -243,6 +244,8 @@ class Snapshot:
     run_copper: Mapping[str, tuple[Pose4, frozenset[CopperItem]]] = field(default_factory=dict)
     """Copper a committed step put a part onto, per part key: the pose it committed and the copper on its pads
     then (the plan's ``progress.on_copper``, read by the runner)."""
+    track_gap_nm: int = FALLBACK_NM
+    """Track width plus clearance of the board: the gap between parts of a plan that gives none."""
 
     @cached_property
     def copper_held(self) -> frozenset[int]:
@@ -772,14 +775,9 @@ class Assembler:
 
     @staticmethod
     def _spaced(snap: Snapshot, params: Params) -> Snapshot:
-        """``snap`` with the plan's ``place.part_gap_mm`` as the base gap of DFA-SPACE, for the steps only:
-        the backend's lint, and so the HARD gate and every report, keeps its own rule set. A gap the rule set
-        already carries stays, and an approved one of the intent beats both."""
-        rs = snap.ruleset
-        if "gap_mm" in rs.param_overrides.get("DFA-SPACE", {}) or all(r.id != "DFA-SPACE" for r in rs.rules):
-            return snap
-        gap = nm_to_mm(params.place_part_gap_nm)
-        return replace(snap, ruleset=rs.with_param_overrides({"DFA-SPACE": {"gap_mm": gap}}))
+        """``snap`` with the gap between parts (``part_gap``) in its rule set, for the steps only: the
+        backend's lint, and so the HARD gate and every report, keeps its own rule set."""
+        return replace(snap, ruleset=spaced(snap.ruleset, plan_gap(params, snap.track_gap_nm)))
 
     def _load(self, *, repair: bool = True) -> _Ctx | None:
         snap = self.backend.snapshot()
