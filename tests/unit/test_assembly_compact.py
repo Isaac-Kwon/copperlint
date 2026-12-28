@@ -160,7 +160,11 @@ def test_a_resumed_plan_with_the_fill_done_gets_no_compact_step(tmp_path: Path) 
 def test_new_params_round_trip_and_leave_default_hashes_alone() -> None:
     assert "work" not in DEFAULT.to_doc() and "floor_order" not in DEFAULT.to_doc()["place"]
     assert from_doc({"place": {"floor_order": "plan"}}).hash_form() == DEFAULT.hash_form()
-    for p in (replace(DEFAULT, place_floor_order="connected"), replace(DEFAULT, work_compact_budget=7)):
+    for p in (
+        replace(DEFAULT, place_floor_order="connected"),
+        replace(DEFAULT, work_compact_budget=7),
+        replace(DEFAULT, place_part_gap_nm=0),
+    ):
         assert from_doc(p.to_doc()) == p
         assert p.hash_form() != DEFAULT.hash_form()
     # a compact budget alone says nothing about the old 30 s stage cap

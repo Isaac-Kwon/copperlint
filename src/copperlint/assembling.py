@@ -770,6 +770,17 @@ class Assembler:
             return replace(plan, params=replace(plan.params, placement="untrusted")), True
         return plan, False
 
+    @staticmethod
+    def _spaced(snap: Snapshot, params: Params) -> Snapshot:
+        """``snap`` with the plan's ``place.part_gap_mm`` as the base gap of DFA-SPACE, for the steps only:
+        the backend's lint, and so the HARD gate and every report, keeps its own rule set. A gap the rule set
+        already carries stays, and an approved one of the intent beats both."""
+        rs = snap.ruleset
+        if "gap_mm" in rs.param_overrides.get("DFA-SPACE", {}) or all(r.id != "DFA-SPACE" for r in rs.rules):
+            return snap
+        gap = nm_to_mm(params.place_part_gap_nm)
+        return replace(snap, ruleset=rs.with_param_overrides({"DFA-SPACE": {"gap_mm": gap}}))
+
     def _load(self, *, repair: bool = True) -> _Ctx | None:
         snap = self.backend.snapshot()
         doc = self.backend.read_plan()
@@ -783,6 +794,7 @@ class Assembler:
         except PlanError as exc:
             raise AssemblyError(exc.code, f"{exc.path}: {exc.message}") from exc
         plan, over = self._effective(plan, snap)
+        snap = self._spaced(snap, plan.params)
         ctx = self._with_hand(_Ctx(snap, copy.deepcopy(dict(doc)), plan, overridden=over))
         if repair and self._repair(ctx):
             plan = model.load_plan(ctx.doc, snap.static, snap.intent, board_file=snap.board_file)

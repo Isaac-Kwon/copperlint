@@ -4,6 +4,10 @@ User-facing changes per release.
 
 ## Unreleased
 
+### Assembly leaves room for tracks
+
+- The assembly steps ask for 0.4 mm between neighbouring courtyards instead of packing them edge to edge, so that a track fits between two parts without changing layers. The value is the plan parameter `place.part_gap_mm`; 0 gives the old packing. A `gap_mm` the design intent sets for DFA-SPACE wins, and lint reports are unchanged. On four placements each, the open connections after routing fell from 18 to 6 in total on a 43-part test board and from 75 to 23 on a 100-part one, both on two layers. Existing plans get the new gap on their next run.
+
 ### Plane vias under many-pin parts
 
 - Routing on boards with inner planes: on a part with 16 pads or more, the via that takes a power or ground pin down to its plane goes on the inner side of the pin row, under the body, when it fits there. Outside the row it stood in the way of the neighbouring signals. On eight placements of a 100-part four-layer test board the open connections fell from 135 to 112 in total; on eight of a 43-part board they stayed level (40 and 39). Boards without inner planes are unchanged.

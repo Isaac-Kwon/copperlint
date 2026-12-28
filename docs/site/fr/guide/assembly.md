@@ -1,5 +1,5 @@
 ---
-translates: 646981085087
+translates: 58e4bd213fd9
 ---
 
 # Assemblage par étapes des grandes cartes
@@ -136,6 +136,15 @@ groupe qui la nomme et tous les groupes en dessous ([planification](planning.md#
 qui déborde exprès du bord de la carte, seule la partie à l'intérieur de la boîte englobante de la carte est vérifiée.
 Quand une région est trop petite pour ce qu'elle contient, l'étape le dit et le remplissage vous attend plutôt que de
 placer un composant à l'extérieur. Le résumé liste les composants qui se trouvent hors de leurs régions.
+
+## De la place pour les pistes entre les composants
+
+Les étapes ne serrent pas les composants courtyard contre courtyard : elles visent 0,4 mm entre courtyards voisins, pour
+qu'une piste passe entre les pastilles de deux composants au lieu de changer de couche. C'est une préférence, pas une
+limite : là où un condensateur de découplage doit rester près de sa broche, ou quand la carte est pleine, les composants
+sont plus proches. La valeur est le paramètre de plan `place.part_gap_mm` (0 serre autant que les règles HARD le
+permettent). Si votre intention fixe un `gap_mm` pour la règle DFA-SPACE, c'est lui qui est utilisé. Les rapports de lint
+ne changent pas : DFA-SPACE elle-même ne demande toujours aucun espace supplémentaire par défaut.
 
 ## Mêmes entrées, même carte
 

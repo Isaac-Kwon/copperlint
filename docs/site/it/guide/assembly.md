@@ -1,5 +1,5 @@
 ---
-translates: 646981085087
+translates: 58e4bd213fd9
 ---
 
 # Assemblaggio a stadi di schede grandi
@@ -131,6 +131,15 @@ scriverne una). L'esecuzione tiene il courtyard di ogni componente dentro la sua
 che sporge di proposito dal bordo della scheda viene controllata solo la parte che sta dentro il bounding box della scheda.
 Quando una regione è troppo piccola per ciò che contiene, il passo lo dice e il fill attende te invece di piazzare un
 componente fuori. Il riepilogo elenca i componenti che stanno fuori dalle loro regioni.
+
+## Spazio per le piste tra i componenti
+
+I passi non stipano i componenti courtyard contro courtyard: puntano a 0,4 mm tra courtyard vicini, così una pista passa
+tra le piazzole di due componenti invece di cambiare layer. È una preferenza, non un limite: dove un condensatore di
+disaccoppiamento deve stare vicino al suo pin, o la scheda è piena, i componenti finiscono più vicini. Il valore è il
+parametro di piano `place.part_gap_mm` (0 stipa quanto consentono le regole HARD). Se il tuo intento imposta un `gap_mm`
+per la regola DFA-SPACE, si usa quello. I report di lint non cambiano: DFA-SPACE di per sé continua a non chiedere
+alcuno spazio aggiuntivo per impostazione predefinita.
 
 ## Stessi input, stessa scheda
 
