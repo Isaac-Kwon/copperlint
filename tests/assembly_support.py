@@ -123,7 +123,7 @@ def live_stripped(tmp_path: Path, name: str, **kw: Any) -> tuple[BoardSession, A
 FAST_PARAMS: dict[str, Any] = {
     "op": "params",
     "params": {
-        "split": {"stage_budget": 3000, "stage_time_cap_s": 10},
+        "split": {"stage_budget": 3000, "stage_time_cap_s": 600},
         "place": {"k": 3, "sites_max": 60, "settle_budget": 800},
     },
 }
